@@ -1,7 +1,7 @@
 from openai import OpenAI
 
 from app.core.config import settings
-
+from app.tool_calling import STUDY_TOOL, run_with_tools
 
 client = OpenAI(
     api_key=settings.llm_api_key.get_secret_value(),
@@ -11,22 +11,29 @@ client = OpenAI(
 )
 
 
-def generate_reply(
-    messages: list[dict[str, str]]
-) -> str:
-
+def _request(messages, tool_choice):
     response = client.chat.completions.create(
         model=settings.llm_model,
         messages=messages,
+        tools=[STUDY_TOOL],
+        tool_choice=tool_choice,
+        extra_body={
+            "thinking": {
+                "type": "disabled"
+            }
+        },
         stream=False,
     )
 
     if not response.choices:
         raise ValueError("模型没有返回候选回复")
 
-    content = response.choices[0].message.content
+    return response.choices[0].message.model_dump(
+        include={"role", "content", "tool_calls"},
+        exclude_none=True,
+    )
 
-    if not content or not content.strip():
-        raise ValueError("模型返回了空内容")
-
-    return content
+def generate_reply(
+    messages: list[dict[str, str]]
+) -> str:
+    return run_with_tools(messages, _request)
