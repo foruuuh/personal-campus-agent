@@ -1,6 +1,7 @@
 from openai import OpenAIError
-from app.llm.client import chat
-from app.memory.short_term import ShortTermMemory
+
+from app.agent import CampusAgent
+from app.llm.client import generate_reply
 
 def read_input() -> str:
     lines = []
@@ -21,7 +22,10 @@ def read_input() -> str:
     return "\n".join(lines).strip()
 
 def main():
-    memory = ShortTermMemory(max_turns=5)
+    agent = CampusAgent(
+        generate=generate_reply,
+        max_turns=5
+    )
 
     print("========== Personal Campus Agent ==========")
     print("校园助手已启动")
@@ -37,7 +41,7 @@ def main():
             break
 
         if question == "/clear":
-            memory.clear()
+            agent.clear_memory()
             print("短期记忆已清空")
             continue
 
@@ -46,20 +50,14 @@ def main():
             continue
 
         try:
-            answer = chat(
-                user_input=question,
-                history=memory.get_messages()
-            )
+            answer = agent.chat(question)
 
         except (OpenAIError, ValueError) as e:
             print(f"本轮请求失败：{type(e).__name__}")
             continue
 
-        memory.add_turn(question, answer)
-
         print(f"\n校园助手：{answer}")
-        print(f"\n当前记忆轮数：{len(memory)}")
-
+        print(f"\n当前记忆轮数：{agent.turn_count}")
 
 
 if __name__ == "__main__":
