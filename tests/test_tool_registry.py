@@ -1,14 +1,14 @@
 import json
+import logging
 
 import pytest
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from app.tool_registry import Tool, ToolRegistry
-from app.tool_calling import registry, run_with_tools
+
 
 def test_new_tool():
-
     class Args(BaseModel):
         hours: int
 
@@ -18,24 +18,28 @@ def test_new_tool():
     local = ToolRegistry()
 
     tool = Tool(
-        name="to_minutes",
-        description="将小时转换为分钟",
-        args_model=Args,
-        handler=to_minutes
+        name="to_minutes", description="将小时转换为分钟", args_model=Args, handler=to_minutes
     )
 
     local.register(tool)
 
     assert local.schemas()[0]["function"]["name"] == "to_minutes"
 
-    result = local.execute(
-        "to_minutes",
-        '{"hours": 2}'
-    )
+    result = local.execute("to_minutes", '{"hours": 2}')
 
-    assert json.loads(result) == {
-        "minutes": 120
-    }
+    assert json.loads(result) == {"minutes": 120}
 
     with pytest.raises(ValueError, match="已注册"):
         local.register(tool)
+
+
+def test_new_tool_trace_only_shows_name(caplog):
+    class Args(BaseModel):
+        note: str
+
+    local = ToolRegistry()
+    local.register(Tool("read_note", "读取笔记", Args, lambda args: {"text": args.note}))
+    caplog.set_level(logging.INFO, logger="campus.trace")
+    result = local.execute("read_note", '{"note":"私人笔记"}')
+    assert json.loads(result) == {"text": "私人笔记"}
+    assert caplog.messages == ["\n[Tool Call] read_note"]

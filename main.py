@@ -1,57 +1,97 @@
+import argparse
+import logging
+import sys
+from datetime import date
+
 from openai import OpenAIError
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.agent import CampusAgent
-from app.llm.client import generate_reply
+from app.db.database import open_database
+from app.profile_commands import local_command
+from app.tool_calling import AgentLoopError
 
-def read_input() -> str:
-    lines = []
-
-    print("\n请输入你的问题，单独输入 /send 发送：")
-
-    while True:
-        line = input()
-
-        if not lines and line.strip() in {"/clear", "/exit"}:
-            return line.strip()
-
-        if line.strip() == "/send":
-            break
-
-        lines.append(line)
-
-    return "\n".join(lines).strip()
 
 def main():
-    agent = CampusAgent(
-        generate=generate_reply,
-        max_turns=5
+    parser = argparse.ArgumentParser(description="个人校园助手")
+    parser.add_argument(
+        "--trace", action="store_true", help="显示模型请求轮次、工具名及已允许展示的参数和结果"
     )
+    parser.add_argument(
+        "--local", action="store_true", help="只使用本地资料、偏好和学习计算，无需模型密钥"
+    )
+    args = parser.parse_args()
+    if args.trace:
+        logging.basicConfig(format="%(message)s", stream=sys.stdout)
+        logging.getLogger("campus.trace").setLevel(logging.INFO)
 
+    agent = None
+    if not args.local:
+        from app.llm.client import generate_reply
+
+        agent = CampusAgent(generate=generate_reply, max_turns=5)
+    with open_database() as sessions:
+        chat_loop(agent, sessions)
+
+
+def confirm(message: str) -> bool:
+    try:
+        return input(f"{message}。输入“确认”继续，其他输入取消：").strip() == "确认"
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
+def chat_loop(agent, sessions):
     print("========== Personal Campus Agent ==========")
-    print("校园助手已启动")
-    print("/send   发送消息")
-    print("/clear  清空记忆")
+    if agent is None:
+        print("本地模式 · 不调用模型")
+    else:
+        print("Enter   发送消息")
+        print("/clear  清空短期对话，保留本地资料")
+    print("/help   个人资料、学习偏好和时长计算")
     print("/exit   退出程序")
 
     while True:
-        question = read_input()
+        try:
+            question = input("\n你：").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\n再见！")
+            break
 
         if question == "/exit":
             print("再见！")
             break
 
-        if question == "/clear":
+        if question == "/clear" and agent is not None:
             agent.clear_memory()
             print("短期记忆已清空")
             continue
 
         if not question:
-            print("输入不能为空")
+            continue
+
+        if question.startswith("/"):
+            try:
+                with sessions.begin() as session:
+                    result = local_command(session, question, today=date.today(), confirm=confirm)
+            except ValueError as exc:
+                print(f"输入有误，{exc}")
+            except SQLAlchemyError:
+                print("本地数据库操作失败，未提交本次修改。")
+            else:
+                print(result)
+            continue
+
+        if agent is None:
+            print("本地模式仅接受命令。输入 /help 查看用法。")
             continue
 
         try:
             answer = agent.chat(question)
 
+        except AgentLoopError as e:
+            print(f"本轮已停止，{e}")
+            continue
         except (OpenAIError, ValueError) as e:
             print(f"本轮请求失败：{type(e).__name__}")
             continue
