@@ -1,7 +1,7 @@
 from openai import OpenAI
 
 from app.core.config import settings
-from app.tool_calling import STUDY_TOOL, run_with_tools
+from app.tool_calling import registry, run_with_tools
 
 client = OpenAI(
     api_key=settings.llm_api_key.get_secret_value(),
@@ -15,7 +15,7 @@ def _request(messages, tool_choice):
     response = client.chat.completions.create(
         model=settings.llm_model,
         messages=messages,
-        tools=[STUDY_TOOL],
+        tools=registry.schemas(),
         tool_choice=tool_choice,
         extra_body={
             "thinking": {

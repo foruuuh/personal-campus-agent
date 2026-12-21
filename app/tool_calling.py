@@ -1,6 +1,8 @@
-import json
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.tool_registry import Tool, ToolRegistry
 
 class StudyArgs(BaseModel):
     model_config = ConfigDict(
@@ -23,36 +25,31 @@ def study_time(args: StudyArgs) -> dict[str, int]:
         "total": study + rest,
     }
 
-STUDY_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "study_time",
-        "description": (
+class FunctionRequest(BaseModel):
+    name: str
+    arguments: str
+
+
+class ToolCall(BaseModel):
+    id: str = Field(min_length=1)
+    type: Literal["function"]
+    function: FunctionRequest
+
+registry = ToolRegistry()
+
+registry.register(
+    Tool(
+        name="study_time",
+        description=(
             "计算学习、休息和总耗时，单位为分钟。"
             "需要学习段数、每段学习分钟数、段间休息分钟数。"
             "最后一段后不休息。参数缺失时先询问用户。"
         ),
-        "parameters": StudyArgs.model_json_schema(),
-    },
-}
+        args_model=StudyArgs,
+        handler=study_time,
+    )
+)
 
-def execute_tool(call: dict) -> str:
-    fn = call["function"]
-
-    if call["type"] != "function" or fn["name"] != "study_time":
-        raise ValueError("未注册的工具")
-
-    try:
-        args = StudyArgs.model_validate_json(
-            fn["arguments"]
-        )
-
-    except ValidationError:
-        return "参数无效，请向用户确认学习段数、每段时长和休息时长。"
-
-    result = study_time(args)
-
-    return json.dumps(result)
 
 def run_with_tools(messages, request) -> str:
     reply = request(messages, tool_choice="auto")
@@ -61,11 +58,18 @@ def run_with_tools(messages, request) -> str:
     if calls:
         context = [*messages, reply]
 
-        for call in calls:
+        for raw in calls:
+            call = ToolCall.model_validate(raw)
+
+            fn = call.function
+
             context.append({
                 "role": "tool",
-                "tool_call_id": call["id"],
-                "content": execute_tool(call),
+                "tool_call_id": call.id,
+                "content": registry.execute(
+                    fn.name,
+                    fn.arguments
+                ),
             })
 
         reply = request(context, tool_choice="none")
