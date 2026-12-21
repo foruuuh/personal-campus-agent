@@ -1,12 +1,13 @@
 """用户主动输入的本地命令。个人资料和查询结果不加入模型上下文。"""
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from shlex import split
 
 from sqlalchemy.orm import Session
 
 from app.db.models import User
 from app.db.profiles import clear_preferences, get_preferences, save_profile, set_preferences
+from app.memory.dates import parse_day
 from app.tool_calling import StudyArgs, study_time
 
 # 当前只有一个本地账户。以后接入登录时由会话提供 user_id。
@@ -22,17 +23,6 @@ HELP = """本地命令
 /prefs 今天 reset               清除当天例外，省略日期则清除长期偏好
 /study 3 明天                   按当天偏好计算 3 段总耗时，默认今天
 日期可以用今天、明天或 YYYY-MM-DD。"""
-
-
-def parse_day(word: str, today: date) -> date:
-    if word == "今天":
-        return today
-    if word == "明天":
-        return today + timedelta(days=1)
-    try:
-        return date.fromisoformat(word)
-    except ValueError:
-        raise ValueError("日期请用今天、明天或 YYYY-MM-DD") from None
 
 
 def _profile(session: Session, args: list[str], confirm) -> str:

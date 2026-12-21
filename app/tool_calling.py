@@ -45,24 +45,28 @@ class ToolCall(BaseModel):
     function: FunctionRequest
 
 
-registry = ToolRegistry()
-
-registry.register(
-    Tool(
-        name="study_time",
-        description=(
-            "计算学习、休息和总耗时，单位为分钟。"
-            "需要学习段数、每段学习分钟数、段间休息分钟数。"
-            "最后一段后不休息。参数缺失时先询问用户。"
-        ),
-        args_model=StudyArgs,
-        handler=study_time,
-        trace_details=True,
+def build_registry() -> ToolRegistry:
+    tools = ToolRegistry()
+    tools.register(
+        Tool(
+            name="study_time",
+            description=(
+                "计算学习、休息和总耗时，单位为分钟。"
+                "需要学习段数、每段学习分钟数、段间休息分钟数。"
+                "最后一段后不休息。按个人习惯计算时先查询对应日期的偏好。"
+            ),
+            args_model=StudyArgs,
+            handler=study_time,
+            trace_details=True,
+        )
     )
-)
+    return tools
 
 
-def _validate_calls(raw_calls: list) -> list[ToolCall]:
+registry = build_registry()
+
+
+def _validate_calls(raw_calls: list, tools: ToolRegistry) -> list[ToolCall]:
     """先核对整批调用的格式、ID 和工具名，再执行其中的函数。"""
     if len(raw_calls) > MAX_CALLS_PER_ROUND:
         raise AgentLoopError(f"单轮工具调用超过 {MAX_CALLS_PER_ROUND} 次")
@@ -74,7 +78,7 @@ def _validate_calls(raw_calls: list) -> list[ToolCall]:
 
     if len({call.id for call in calls}) != len(calls):
         raise AgentLoopError("同一轮出现重复的工具调用 ID")
-    if any(call.function.name not in registry for call in calls):
+    if any(call.function.name not in tools for call in calls):
         raise AgentLoopError("模型请求了未注册的工具")
     return calls
 
@@ -84,6 +88,7 @@ def run_with_tools(
     request: Callable,
     *,
     max_tool_rounds: int = 3,
+    tools: ToolRegistry = registry,
 ) -> str:
     """一次用户提问可执行多轮工具。用完额度后，留一次请求生成最终回复。"""
     if max_tool_rounds < 0:
@@ -107,13 +112,13 @@ def run_with_tools(
             break
         if not isinstance(raw_calls, list):
             raise AgentLoopError("模型返回的工具调用列表无效")
-        calls = _validate_calls(raw_calls)
+        calls = _validate_calls(raw_calls, tools)
 
         # 保留模型的原始请求，每个结果通过 ID 和这条请求中的调用配对。
         context = [*context, reply]
         for call in calls:
             fn = call.function
-            result = registry.execute(fn.name, fn.arguments)
+            result = tools.execute(fn.name, fn.arguments)
             context.append(
                 {
                     "role": "tool",

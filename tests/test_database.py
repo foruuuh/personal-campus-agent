@@ -130,7 +130,8 @@ def test_chat_does_not_send_local_commands_or_saved_data(tmp_path, monkeypatch, 
 
     requests = []
 
-    def fake_generate(messages):
+    def fake_generate(messages, *, tools):
+        assert "get_user_profile" in tools
         requests.append(messages)
         return "你好"
 

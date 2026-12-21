@@ -8,7 +8,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.agent import CampusAgent
 from app.db.database import open_database
-from app.profile_commands import local_command
+from app.memory.tools import build_chat_tools
+from app.profile_commands import LOCAL_USER, local_command
 from app.tool_calling import AgentLoopError
 
 
@@ -25,12 +26,18 @@ def main():
         logging.basicConfig(format="%(message)s", stream=sys.stdout)
         logging.getLogger("campus.trace").setLevel(logging.INFO)
 
-    agent = None
-    if not args.local:
-        from app.llm.client import generate_reply
-
-        agent = CampusAgent(generate=generate_reply, max_turns=5)
     with open_database() as sessions:
+        agent = None
+        if not args.local:
+            from app.llm.client import generate_reply
+
+            def generate(messages):
+                tools = build_chat_tools(
+                    sessions, user_id=LOCAL_USER, today=date.today(), confirm=confirm, notify=print
+                )
+                return generate_reply(messages, tools=tools)
+
+            agent = CampusAgent(generate=generate, max_turns=5)
         chat_loop(agent, sessions)
 
 
@@ -47,6 +54,7 @@ def chat_loop(agent, sessions):
         print("本地模式 · 不调用模型")
     else:
         print("Enter   发送消息")
+        print("聊天内容会发送给模型。读取本地资料给模型或保存偏好前会单独确认。")
         print("/clear  清空短期对话，保留本地资料")
     print("/help   个人资料、学习偏好和时长计算")
     print("/exit   退出程序")
@@ -91,6 +99,9 @@ def chat_loop(agent, sessions):
 
         except AgentLoopError as e:
             print(f"本轮已停止，{e}")
+            continue
+        except SQLAlchemyError:
+            print("本地记忆操作失败，请用 /prefs 核对已保存的设置。")
             continue
         except (OpenAIError, ValueError) as e:
             print(f"本轮请求失败：{type(e).__name__}")

@@ -21,6 +21,11 @@ class Tool:
 class ToolRegistry:
     def __init__(self):
         self._tools: dict[str, Tool] = {}
+        self._hide_details = False
+
+    def hide_details(self) -> None:
+        """当前工具集后续仅记录工具名，避免输出从个人资料推导的参数。"""
+        self._hide_details = True
 
     def register(self, tool: Tool) -> None:
         if tool.name in self._tools:
@@ -55,7 +60,9 @@ class ToolRegistry:
             raise ValueError(f"未注册的工具：{name}")
 
         logger.info("\n[Tool Call] %s", name)
-        show_details = tool.trace_details and logger.isEnabledFor(logging.INFO)
+        show_details = (
+            tool.trace_details and not self._hide_details and logger.isEnabledFor(logging.INFO)
+        )
         try:
             args = tool.args_model.model_validate_json(arguments)
         except ValidationError:
