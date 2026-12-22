@@ -119,6 +119,49 @@ def test_batch_pairs_each_result_with_its_call():
     assert len(original) == 1
 
 
+def test_repeat_calls_reuse_one_result_per_question_and_keep_ids(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="campus.trace")
+    execute = registry.execute
+    executions = []
+
+    def count(name, arguments):
+        executions.append(name)
+        return execute(name, arguments)
+
+    def repeat(messages, tool_choice):
+        if not messages:
+            other = study_call(3, "b")
+            other["function"]["arguments"] = '{"break_minutes":10,"focus_minutes":45,"sessions":3}'
+            return tool_request(study_call(3, "a"), other)
+        if messages[-1]["tool_call_id"] == "b":
+            assert tool_choice == "auto"
+            return tool_request(study_call(3, "c"))
+        assert tool_choice == "none"
+        replies = [m for m in messages if m["role"] == "tool"]
+        assert [m["tool_call_id"] for m in replies] == ["a", "b", "c"]
+        assert [json.loads(m["content"])["total"] for m in replies] == [155] * 3
+        return {"content": "155 分钟"}
+
+    monkeypatch.setattr(registry, "execute", count)
+    for _ in range(2):
+        assert run_with_tools([], repeat) == "155 分钟"
+    assert executions == ["study_time", "study_time"]
+    assert caplog.text.count("[Tool Cache]") == 4
+
+
+def test_mixed_batch_with_a_new_calculation_can_continue():
+    def request(messages, tool_choice):
+        assert tool_choice == "auto"
+        if not messages:
+            return tool_request(study_call(3, "a"))
+        if messages[-1]["tool_call_id"] == "a":
+            return tool_request(study_call(3, "b"), study_call(2, "c"))
+        assert json.loads(messages[-1]["content"])["total"] == 100
+        return {"content": "两段合适"}
+
+    assert run_with_tools([], request) == "两段合适"
+
+
 def test_trace_hides_rejected_input(caplog):
     caplog.set_level(logging.INFO, logger="campus.trace")
     result = registry.execute("study_time", '{"sessions":"私人信息"}')
@@ -153,7 +196,8 @@ def test_limit_does_not_execute_extra_calls_or_record_failed_turn(monkeypatch):
 
     def stubborn_model(messages, tool_choice):
         modes.append(tool_choice)
-        return tool_request(study_call(3))
+        # 每轮用不同参数，单独验证轮数限制，避免触发相同计算的提前结束。
+        return tool_request(study_call(len(modes)))
 
     def record_execution(name, arguments):
         executions.append(name)

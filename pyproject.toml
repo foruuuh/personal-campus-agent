@@ -5,9 +5,18 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+    "alembic>=1.14,<2",
+    "instructor>=1.18.0,<1.19",
     "openai>=3.71.0",
+    "pydantic>=2.9,<3",
     "pydantic-settings>=2.16.4",
     "sqlalchemy>=2.0,<2.1",
+]
+
+[project.optional-dependencies]
+desktop = [
+    "pyside6-essentials>=6.8,<7",
+    "qtawesome>=1.4,<2",
 ]
 
 [dependency-groups]

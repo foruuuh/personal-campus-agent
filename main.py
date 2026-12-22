@@ -3,14 +3,17 @@ import logging
 import sys
 from datetime import date
 
-from openai import OpenAIError
-from sqlalchemy.exc import SQLAlchemyError
-
 from app.agent import CampusAgent
+from app.conversation import create_agent, request_memory
+from app.core.budget import ContextOverflow
 from app.db.database import open_database
-from app.memory.tools import build_chat_tools
-from app.profile_commands import LOCAL_USER, local_command
+from app.db.history import MAIN
+from app.memory import MemoryManager
+from app.profile_commands import local_command
+from app.task_tools import quick_list
 from app.tool_calling import AgentLoopError
+from openai import APIConnectionError, APIStatusError, OpenAIError
+from sqlalchemy.exc import SQLAlchemyError
 
 
 def main():
@@ -21,24 +24,31 @@ def main():
     parser.add_argument(
         "--local", action="store_true", help="只使用本地资料、偏好和学习计算，无需模型密钥"
     )
+    parser.add_argument(
+        "--no-recall", action="store_true", help="关闭自动检索，保留需要确认的记忆工具"
+    )
+    parser.add_argument(
+        "--no-extract", action="store_true", help="关闭自动提取，保留明确要求的保存操作"
+    )
     args = parser.parse_args()
     if args.trace:
         logging.basicConfig(format="%(message)s", stream=sys.stdout)
         logging.getLogger("campus.trace").setLevel(logging.INFO)
 
     with open_database() as sessions:
+        # 本地账户由程序指定。整个会话共享记忆，每次提问重新创建工具和授权状态。
+        memory = MemoryManager(sessions, user_id=1, scope=MAIN)
         agent = None
         if not args.local:
-            from app.llm.client import generate_reply
-
-            def generate(messages):
-                tools = build_chat_tools(
-                    sessions, user_id=LOCAL_USER, today=date.today(), confirm=confirm, notify=print
-                )
-                return generate_reply(messages, tools=tools)
-
-            agent = CampusAgent(generate=generate, max_turns=5)
-        chat_loop(agent, sessions)
+            agent = create_agent(
+                memory,
+                confirm=confirm,
+                notify=print,
+                auto_recall=not args.no_recall,
+                auto_extract=not args.no_extract,
+                extract=request_memory,
+            )
+        chat_loop(agent, memory, auto_extract=not args.no_extract)
 
 
 def confirm(message: str) -> bool:
@@ -48,14 +58,22 @@ def confirm(message: str) -> bool:
         return False
 
 
-def chat_loop(agent, sessions):
+def chat_loop(agent: CampusAgent | None, memory: MemoryManager, *, auto_extract: bool = True):
     print("========== Personal Campus Agent ==========")
     if agent is None:
         print("本地模式 · 不调用模型")
     else:
         print("Enter   发送消息")
-        print("聊天内容会发送给模型。读取本地资料给模型或保存偏好前会单独确认。")
+        print(
+            "聊天和可用上下文会发送给模型。协作偏好可自动学习与适配，其他资料需单独确认。取消简单资料查询时由本地回答。"
+        )
+        if auto_extract:
+            print("自动提取可能单独发送本轮原话，格式有误时可再请求一次。加 --no-extract 关闭。")
+        else:
+            print("自动提取已关闭，仍可明确要求保存。")
         print("/clear  清空短期对话，保留本地资料")
+    print("/portrait  查看动态画像")
+    print("/tasks  查看已确认的任务和进展")
     print("/help   个人资料、学习偏好和时长计算")
     print("/exit   退出程序")
 
@@ -78,10 +96,11 @@ def chat_loop(agent, sessions):
         if not question:
             continue
 
+        if agent is None and memory.board and (period := quick_list(question)):
+            question = "/tasks " + period
         if question.startswith("/"):
             try:
-                with sessions.begin() as session:
-                    result = local_command(session, question, today=date.today(), confirm=confirm)
+                result = local_command(memory, question, today=date.today(), confirm=confirm)
             except ValueError as exc:
                 print(f"输入有误，{exc}")
             except SQLAlchemyError:
@@ -97,18 +116,27 @@ def chat_loop(agent, sessions):
         try:
             answer = agent.chat(question)
 
-        except AgentLoopError as e:
+        except (AgentLoopError, ContextOverflow) as e:
             print(f"本轮已停止，{e}")
             continue
         except SQLAlchemyError:
-            print("本地记忆操作失败，请用 /prefs 核对已保存的设置。")
+            print("本地记忆操作失败，请用 /profile 或 /prefs 核对已保存的设置。")
+            continue
+        except APIConnectionError:
+            print("多次连接模型失败或超时，请稍后再试。已确认保存成功的资料仍然有效。")
+            continue
+        except APIStatusError as e:
+            print(f"模型服务请求失败（HTTP {e.status_code}）。本地保存结果请以终端回执为准。")
             continue
         except (OpenAIError, ValueError) as e:
             print(f"本轮请求失败：{type(e).__name__}")
             continue
 
         print(f"\n校园助手：{answer}")
-        print(f"\n当前记忆轮数：{agent.turn_count}")
+        covered = memory.context.digest.covered
+        print(
+            f"\n当前记忆轮数：{agent.turn_count}" + (f" · 已压缩 {covered} 轮" if covered else "")
+        )
 
 
 if __name__ == "__main__":

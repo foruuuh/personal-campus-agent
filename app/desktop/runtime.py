@@ -1,0 +1,165 @@
+"""桌面端每次只运行一轮。工作线程不操作窗口，也不会代替用户批准请求。"""
+
+import logging
+from datetime import date
+from queue import Queue
+from threading import get_ident
+from uuid import uuid4
+
+from openai import APIConnectionError, APIStatusError
+from PySide6.QtCore import QThread, Signal
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.conversation import create_agent
+from app.core.budget import ContextOverflow
+from app.db.history import ChatSummary, History
+from app.memory import MemoryManager, portrait
+from app.profile_commands import local_command
+from app.tool_calling import AgentLoopError
+
+
+def model_name() -> str | None:
+    """未配置模型时仍可打开窗口和使用本机命令。"""
+    try:
+        from app.core.config import settings
+    except (ValueError, OSError):
+        return None
+    if not settings.llm_api_key.get_secret_value().strip() or not settings.llm_base_url:
+        return None
+    return settings.llm_model.strip() or None
+
+
+class _Trace(logging.Handler):
+    def __init__(self, report):
+        super().__init__(logging.INFO)
+        self.report = report
+        self.thread_id = get_ident()
+
+    def emit(self, record):
+        if record.thread == self.thread_id:
+            self.report(record.getMessage().strip())
+
+
+class TurnWorker(QThread):
+    approval = Signal(str)
+    progress = Signal(str)
+    delta = Signal(str)
+
+    def __init__(
+        self,
+        memory: MemoryManager,
+        question: str,
+        *,
+        recall: bool,
+        extract: bool,
+        history: History | None = None,
+        chat_id: str | None = None,
+    ):
+        super().__init__()
+        self.memory = memory
+        self.question = question
+        self.recall = recall
+        self.extract = extract
+        self.local = question.startswith("/")
+        self._choices = Queue()
+        self.answer = ""
+        self.failed = False
+        self.notices = []
+        self.trace = []
+        self.history = history
+        self.chat_id = chat_id
+        self.interaction_id = uuid4().hex
+        self.saved: ChatSummary | None = None
+        self.save_failed = False
+
+    def confirm(self, prompt: str) -> bool:
+        if self.isInterruptionRequested():
+            return False
+        self.approval.emit(prompt)
+        return self._choices.get() and not self.isInterruptionRequested()
+
+    def decide(self, approved: bool):
+        self._choices.put(approved)
+
+    def stop(self):
+        self.requestInterruption()
+        self.decide(False)  # 关闭窗口时也能唤醒正在等用户确认的线程。
+
+    def check_cancelled(self):
+        if self.isInterruptionRequested():
+            raise InterruptedError
+
+    def report(self, text: str):
+        self.trace.append(text)
+        self.progress.emit(text)
+
+    def run(self):
+        log = logging.getLogger("campus.trace")
+        level = log.level
+        handler = _Trace(self.report)
+        log.addHandler(handler)
+        log.setLevel(logging.INFO)
+        try:
+            if self.local:
+                self.report("[Local] 本机处理，不发送给模型")
+                self.answer = local_command(
+                    self.memory, self.question, today=date.today(), confirm=self.confirm
+                )
+            else:
+                epoch = self.memory.context_epoch()
+                agent = create_agent(
+                    self.memory,
+                    interaction_id=self.interaction_id,
+                    confirm=self.confirm,
+                    notify=self.notices.append,
+                    auto_recall=self.recall,
+                    auto_extract=self.extract,
+                    on_delta=self.delta.emit,
+                    archive=True,
+                    check_cancelled=self.check_cancelled,
+                )
+                self.answer = agent.chat(self.question)
+                if self.history is not None and not self.memory.temporary:
+                    try:
+                        self.saved = self.history.append(
+                            self.chat_id,
+                            self.question,
+                            self.answer,
+                            interaction_id=self.interaction_id,
+                            epoch=epoch,
+                            scope=self.memory.scope,
+                            allow_context=self.memory.allow_context,
+                        )
+                        self.memory.archived(self.saved)
+                        portrait.commit(
+                            self.memory.portrait,
+                            self.memory.pending_learning,
+                            self.notices.append,
+                            self.saved.turn_id,
+                        )
+                    except (LookupError, SQLAlchemyError, ValueError):
+                        # 生成已完成，保存失败不应丢掉用户可见的答案或重跑 Agent。
+                        self.save_failed = True
+        except Exception as exc:  # noqa: BLE001 - 仅显示已知错误，原始异常可能包含密钥或原话。
+            self.failed = True
+            if isinstance(exc, InterruptedError):
+                self.answer = "已停止生成，本轮没有加入对话历史。"
+            elif isinstance(exc, ContextOverflow):
+                self.answer = str(exc)
+            elif isinstance(exc, AgentLoopError):
+                self.answer = "未能获得完整回复，本轮没有加入对话历史。请重试。"
+            elif isinstance(exc, APIStatusError):
+                self.answer = f"模型服务返回 HTTP {exc.status_code}，请检查配置或稍后重试。"
+            elif isinstance(exc, APIConnectionError):
+                self.answer = "暂时无法连接模型，请检查网络后重试。"
+            elif isinstance(exc, SQLAlchemyError):
+                self.answer = "本机数据库操作失败，请核对个人记忆。"
+            elif self.local and isinstance(exc, ValueError):
+                self.answer = "命令参数有误，请用 /help 查看示例。"
+            else:
+                self.answer = "这次请求没有完成。请检查模型配置或稍后重试。"
+        finally:
+            self.memory.pending_learning = None
+            log.removeHandler(handler)
+            log.setLevel(level)
+            handler.close()

@@ -13,6 +13,7 @@ from app.db.profiles import (
     save_profile,
     set_preferences,
 )
+from app.memory import MemoryManager
 from app.profile_commands import local_command
 
 TODAY = date(2026, 12, 15)
@@ -95,9 +96,10 @@ def test_reject_invalid_values(sessions, values):
 
 
 def test_local_commands(sessions):
+    memory = MemoryManager(sessions, user_id=1)
+
     def run(line, yes=False):
-        with sessions.begin() as s:
-            return local_command(s, line, today=TODAY, confirm=lambda _: yes)
+        return local_command(memory, line, today=TODAY, confirm=lambda _: yes)
 
     assert "缺少" in run("/study 3")
     assert "计算机" in run("/profile 小明 计算机 2")
@@ -116,8 +118,9 @@ def test_local_commands(sessions):
 
 
 def test_invalid_command_preserves_profile(sessions):
-    with pytest.raises(ValueError), sessions.begin() as s:
-        local_command(s, "/prefs 21:00 0 10", today=TODAY, confirm=None)
+    memory = MemoryManager(sessions, user_id=1)
+    with pytest.raises(ValueError):
+        local_command(memory, "/prefs 21:00 0 10", today=TODAY, confirm=None)
     with sessions() as s:
         assert s.get(User, 1) is None
 

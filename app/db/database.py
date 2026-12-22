@@ -5,10 +5,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from sqlalchemy import URL, create_engine, event
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import URL, Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.db.models import Base
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def database_path() -> Path:
@@ -18,9 +20,7 @@ def database_path() -> Path:
     return Path.home() / ".local" / "share" / "personal-campus-agent" / "campus.db"
 
 
-@contextmanager
-def open_database(path: Path | None = None) -> Iterator[sessionmaker[Session]]:
-    path = path or database_path()
+def database_engine(path: Path) -> Engine:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     engine = create_engine(
         URL.create("sqlite", database=str(path)),
@@ -37,8 +37,18 @@ def open_database(path: Path | None = None) -> Iterator[sessionmaker[Session]]:
         finally:
             connection.autocommit = False
 
+    return engine
+
+
+@contextmanager
+def open_database(path: Path | None = None) -> Iterator[sessionmaker[Session]]:
+    engine = database_engine(path or database_path())
     try:
-        Base.metadata.create_all(engine)
+        # 复用当前连接，确保临时数据库不会意外迁移到个人数据库。
+        with engine.begin() as connection:
+            config = Config(str(PROJECT_ROOT / "alembic.ini"))
+            config.attributes["connection"] = connection
+            command.upgrade(config, "head")
         yield sessionmaker(engine)
     finally:
         engine.dispose()

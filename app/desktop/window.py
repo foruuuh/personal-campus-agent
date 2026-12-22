@@ -1,0 +1,1104 @@
+"""桌面聊天与历史记录。每个会话独立恢复短期上下文。"""
+
+import sys
+from datetime import date
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QGraphicsDropShadowEffect,
+    QHBoxLayout,
+    QInputDialog,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QSizePolicy,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.db.history import INDEPENDENT, MAIN, ChatScope, History
+from app.desktop import dialogs
+from app.desktop.memory_panel import MemoryPanel
+from app.desktop.runtime import TurnWorker
+from app.desktop.task_panel import TaskPanel
+from app.desktop.widgets import (
+    ACCENT,
+    HERE,
+    MUTED,
+    ChatPage,
+    Editor,
+    Starters,
+    avatar,
+    button,
+    glyph,
+    icon,
+    label,
+)
+from app.memory import MemoryManager
+from app.task_tools import quick_list
+
+
+def shadow(widget, radius, y, alpha):
+    effect = QGraphicsDropShadowEffect(widget)
+    effect.setBlurRadius(radius)
+    effect.setOffset(0, y)
+    effect.setColor(QColor(52, 61, 102, alpha))
+    widget.setGraphicsEffect(effect)
+
+
+class Window(QWidget):
+    def __init__(self, sessions, model=None, *, local=False):
+        super().__init__()
+        self.sessions = sessions
+        self.history = History(sessions)
+        self.topics = {topic.id: topic.name for topic in self.history.topics()}
+        self.model = model
+        self.local = local or not model
+        self.recall = self.extract = True
+        self.worker = None
+        self.closing = False
+        self.setWindowTitle("校园助手")
+        self.setWindowIcon(QIcon(str(HERE / "academy.svg")))
+        self.setObjectName("window")
+        self.resize(1216, 827)
+        self.setMinimumSize(842, 606)
+        self.setStyleSheet(
+            (HERE / "style.qss")
+            .read_text(encoding="utf-8")
+            .replace(":campus/", HERE.as_posix() + "/")
+        )
+        self.pages = QStackedWidget()
+        self.rail = self.sidebar()
+        self.body = QVBoxLayout()
+        self.body.setSpacing(0)
+        self.body.addWidget(self.header())
+        content = QWidget()
+        content.setMaximumWidth(1024)
+        column = QVBoxLayout(content)
+        column.setContentsMargins(30, 0, 27, 17)
+        column.setSpacing(10)
+        column.addWidget(self.pages, 3)
+        self.status = label("", 13, ACCENT)
+        self.status.hide()
+        column.addWidget(self.status)
+        self.dock = QHBoxLayout()
+        self.dock.setContentsMargins(43, 0, 43, 0)
+        self.dock.addWidget(self.composer())
+        column.addLayout(self.dock)
+        self.starters = Starters(self.compose)
+        column.addWidget(self.starters, 2)
+        footer = QHBoxLayout()
+        footer.setSpacing(5)
+        footer.addStretch()
+        footer.addWidget(glyph("shield-check", MUTED, 15))
+        self.privacy = label("", 12, MUTED)
+        footer.addWidget(self.privacy)
+        footer.addStretch()
+        column.addLayout(footer)
+        middle = QHBoxLayout()
+        middle.setSpacing(0)
+        middle.addStretch()
+        middle.addWidget(content, 50)
+        middle.addStretch()
+        self.body.addLayout(middle, 1)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addSpacing(9)
+        left = QVBoxLayout()
+        left.setContentsMargins(0, 9, 0, 9)
+        left.addWidget(self.rail)
+        row.addLayout(left)
+        row.addLayout(self.body, 1)
+        chats = self.history.list_chats()
+        main = next((chat for chat in chats if chat.scope.main), None)
+        if main:
+            self.pages.addWidget(QWidget())
+            self.chats.addItem(self.history_item(main))
+            self.chats.setCurrentRow(0)
+        else:
+            self.new_chat(scope=MAIN)
+        # 除主聊天外只加载标题。旧数据保持为独立会话。
+        for chat in chats:
+            if chat.scope.main:
+                continue
+            self.pages.addWidget(QWidget())
+            self.chats.addItem(self.history_item(chat))
+        self.filter_chats()
+        for key, slot in (
+            ("Ctrl+N", self.new_chat),
+            ("Ctrl+,", self.preferences),
+            ("Ctrl+L", self.editor.setFocus),
+            ("Ctrl+B", self.toggle_sidebar),
+            ("Ctrl+F", self.search_history),
+        ):
+            QShortcut(QKeySequence(key), self, activated=slot)
+
+    @property
+    def page(self) -> ChatPage:
+        return self.pages.currentWidget()
+
+    def sidebar(self):
+        rail = QFrame()
+        rail.setObjectName("rail")
+        rail.setFixedWidth(228)
+        shadow(rail, 19, 4, 32)
+        column = QVBoxLayout(rail)
+        column.setContentsMargins(12, 17, 12, 10)
+        column.setSpacing(5)
+        brand = QHBoxLayout()
+        brand.setContentsMargins(2, 0, 0, 0)
+        brand.setSpacing(9)
+        brand.addWidget(avatar("academy", 39))
+        title = QVBoxLayout()
+        title.setSpacing(1)
+        title.addWidget(label("校园助手", 21, "#173144", bold=True))
+        title.addWidget(label("Campus AI Agent · 智能学术空间", 10, "#555f74"))
+        brand.addLayout(title)
+        brand.addStretch()
+        column.addLayout(brand)
+        column.addSpacing(19)
+        self.new_btn = button(
+            "plus-bold",
+            "新建独立对话",
+            "新建不关联任务的独立对话  ⌘N",
+            self.new_chat,
+            role="newChat",
+            color="white",
+            size=17,
+        )
+        shadow(self.new_btn, 15, 5, 54)
+        shortcut = QHBoxLayout(self.new_btn)
+        shortcut.setContentsMargins(0, 0, 12, 0)
+        shortcut.addStretch()
+        keycap = label("⌘ N" if sys.platform == "darwin" else "Ctrl N", 12, "white")
+        keycap.setStyleSheet(
+            "color:white;background:rgba(255,255,255,38);border-radius:6px;padding:3px 6px;"
+        )
+        keycap.setFixedHeight(22)
+        shortcut.addWidget(keycap)
+        column.addWidget(self.new_btn)
+        column.addSpacing(11)
+
+        def nav(symbol, name, tip, slot):
+            return button(symbol, name, tip, slot, role="nav", color="#606b7e", size=22)
+
+        def badge(control, text, color="#535bd5", bg="#e9ecfb"):
+            line = QHBoxLayout(control)
+            line.setContentsMargins(0, 0, 10, 0)
+            line.addStretch()
+            item = label(text, 12, color, bold=True)
+            item.setStyleSheet(f"color:{color};background:{bg};border-radius:10px;padding:2px 7px;")
+            item.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            item.setFixedHeight(22)
+            item.setMinimumWidth(23)
+            item.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            line.addWidget(item)
+            return item
+
+        self.home_btn = nav("chat-circle", "主聊天", "打开长期主聊天", self.open_main)
+        self.home_btn.setIcon(QIcon(str(HERE / "bubble.svg")))
+        self.home_dot = badge(self.home_btn, "●", "#686fe8", "transparent")
+        self.topic_btn = nav("folder", "专题会话", "打开专题或新建专题", self.topic_menu)
+        self.topic_count = badge(self.topic_btn, str(len(self.topics)), "#515b6c", "#edf0f5")
+        self.tasks_btn = nav(
+            "check-circle", "正在做", "查看当前范围内的任务和进展", self.show_tasks
+        )
+        self.memory_btn = nav(
+            "brain", "个人记忆", "查看来源、更正记忆和管理共享权限", self.show_memory
+        )
+        self.memory_badge = badge(self.memory_btn, "画像")
+        for control in (self.home_btn, self.topic_btn, self.tasks_btn, self.memory_btn):
+            column.addWidget(control)
+        column.addSpacing(8)
+        column.addWidget(QFrame(objectName="line"))
+        column.addSpacing(8)
+        recent = QHBoxLayout()
+        recent.setContentsMargins(6, 0, 0, 0)
+        recent.addWidget(label("历史会话", 14, MUTED))
+        recent.addStretch()
+        recent.addWidget(
+            button(
+                "magnifying-glass",
+                "",
+                "搜索对话标题  ⌘F",
+                self.search_history,
+                color=MUTED,
+                size=16,
+            )
+        )
+        column.addLayout(recent)
+        self.search = QLineEdit()
+        self.search.setObjectName("historySearch")
+        self.search.setPlaceholderText("搜索标题，Esc 退出")
+        self.search.setClearButtonEnabled(True)
+        self.search.setAccessibleName("搜索对话标题")
+        self.search.textChanged.connect(self.filter_chats)
+        self.search.returnPressed.connect(self.open_result)
+        self.search.installEventFilter(self)
+        self.search.hide()
+        column.addWidget(self.search)
+        self.no_history = label("暂无其他对话", 13, MUTED)
+        self.no_history.setContentsMargins(10, 4, 0, 0)
+        column.addWidget(self.no_history)
+        self.chats = QListWidget()
+        self.chats.setAccessibleName("对话历史")
+        self.chats.setIconSize(QSize(21, 21))
+        self.chats.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.chats.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.chats.currentRowChanged.connect(self.switch)
+        self.chats.itemClicked.connect(lambda _: self.close_search())
+        column.addWidget(self.chats, 1)
+        self.settings_btn = nav("gear", "偏好设置", "设置本次运行的记忆选项", self.preferences)
+        column.addWidget(self.settings_btn)
+        column.addSpacing(2)
+        column.addWidget(QFrame(objectName="line"))
+        column.addSpacing(2)
+        account = QHBoxLayout()
+        account.setContentsMargins(8, 0, 9, 0)
+        account.setSpacing(9)
+        account.addWidget(avatar("student", 27))
+        account.addWidget(label(f"同学 · {date.today().year}", 15))
+        account.addStretch()
+        account.addWidget(glyph("circle-fill", ACCENT, 12))
+        column.addLayout(account)
+        return rail
+
+    def search_history(self):
+        self.rail.show()
+        self.fit_chrome()
+        if self.search.isVisible():
+            self.close_search()
+            return
+        self.search.show()
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def close_search(self):
+        self.search.clear()
+        self.search.hide()
+        self.editor.setFocus()
+
+    def filter_chats(self):
+        # 只过滤已加载的标题。保留列表行号与会话页之间的一一对应。
+        term = self.search.text().strip().casefold()
+        found = False
+        for i in range(self.chats.count()):
+            item = self.chats.item(i)
+            main = item.data(Qt.ItemDataRole.UserRole + 1).main
+            visible = not main and term in item.text().casefold()
+            item.setHidden(not visible)
+            found |= visible
+        self.no_history.setText("没有匹配的对话" if term else "暂无其他对话")
+        self.no_history.setVisible(not found)
+
+    def open_result(self):
+        if self.worker:
+            return
+        for i in range(self.chats.count()):
+            if not self.chats.item(i).isHidden():
+                self.chats.setCurrentRow(i)
+                self.close_search()
+                return
+
+    def header(self):
+        head = QFrame(objectName="head")
+        head.setFixedHeight(69)
+        row = QHBoxLayout(head)
+        row.setContentsMargins(24, 0, 20, 0)
+        row.setSpacing(7)
+        row.addWidget(
+            button("list", "", "展开或收起侧栏  ⌘B", self.toggle_sidebar, color=MUTED, size=21)
+        )
+        self.crumb = label("校园助手", 16, "#263849", bold=True)
+        self.crumb_sep = glyph("caret-right", "#9da6b4", 17)
+        row.addWidget(self.crumb)
+        row.addWidget(self.crumb_sep)
+        self.engine_logo = avatar("whale", 21)
+        self.engine_title = label("", 16, "#384f79", bold=True)
+        row.addWidget(self.engine_logo)
+        row.addWidget(self.engine_title)
+        self.location = label("", 16, "#384f79", bold=True)
+        row.addWidget(self.location)
+        row.addSpacing(5)
+        self.engine_state = label("", 13, "#394a9c")
+        self.engine_state.setStyleSheet(
+            "background:#e9edff;color:#3d5097;border:1px solid #ccd5f8;border-radius:12px;padding:3px 9px;"
+        )
+        self.engine_state.setFixedHeight(26)
+        row.addWidget(self.engine_state)
+        row.addStretch()
+        self.trace_btn = button(
+            "activity",
+            "运行记录",
+            "查看记忆判断和工具调用",
+            self.trace,
+            role="trace",
+            color=MUTED,
+            size=18,
+        )
+        row.addWidget(self.trace_btn)
+        self.share_btn = button(
+            "share-network",
+            "分享",
+            "预览并复制已加载的问答",
+            self.share_chat,
+            role="topAction",
+            color=MUTED,
+        )
+        self.pref_btn = button(
+            "gear", "设置", "偏好设置", self.preferences, role="topAction", color=MUTED
+        )
+        row.addWidget(self.share_btn)
+        row.addWidget(self.pref_btn)
+        self.more = button(
+            "dots-three-bold", "", "管理当前对话", self.chat_menu, color=MUTED, size=21
+        )
+        row.addWidget(self.more)
+        self.split = QFrame(objectName="divider")
+        row.addWidget(self.split)
+        self.outline = button("columns", "", "会话目录和已标记的回复", self.jump_menu, color=MUTED)
+        self.outline.setIcon(QIcon(str(HERE / "sidebar.svg")))
+        row.addWidget(self.outline)
+        return head
+
+    def jump_menu(self):
+        menu = QMenu(self)
+        for i in range(self.page.feed.count()):
+            item = self.page.feed.itemAt(i).widget()
+            if not item:
+                continue
+            if hasattr(item, "mark") and item.mark.isChecked():
+                title = "★  " + item.text
+            elif hasattr(item, "question") and not hasattr(item, "sender"):
+                title = item.question
+            else:
+                continue
+            title = menu.fontMetrics().elidedText(
+                " ".join(title.split()), Qt.TextElideMode.ElideRight, 320
+            )
+            menu.addAction(
+                title.replace("&", "&&"),
+                lambda checked=False, target=item: self.page.scroll.ensureWidgetVisible(
+                    target, 0, 14
+                ),
+            )
+        if not menu.actions():
+            menu.addAction("发送消息后可在这里跳转").setEnabled(False)
+        menu.exec(self.outline.mapToGlobal(self.outline.rect().bottomLeft()))
+        menu.deleteLater()
+
+    def share_chat(self):
+        self.share_text(self.page.transcript())
+
+    def share_text(self, text):
+        if not text:
+            QMessageBox.information(
+                self, "分享预览", "当前没有可分享的问答。本地命令和本机回执不会自动加入分享内容。"
+            )
+            return
+        panel = dialogs.Panel(self, "分享预览", "share-network")
+        panel.info("仅包含所选回复或当前已加载的对话。请检查隐私信息，可以先编辑再复制。")
+        view = QPlainTextEdit()
+        view.setObjectName("record")
+        view.setPlainText(text)
+        view.setMinimumSize(460, 260)
+        panel.body.addWidget(view)
+        panel.buttons("复制文本")
+        if panel.exec() == QDialog.DialogCode.Accepted:
+            QApplication.clipboard().setText(view.toPlainText())
+        panel.deleteLater()
+
+    def attach(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "将文本文件插入草稿", "", "文本或 Markdown (*.txt *.md *.markdown)"
+        )
+        if not path:
+            return
+        try:
+            with Path(path).open("r", encoding="utf-8-sig") as file:
+                text = file.read(50001)
+        except (UnicodeError, OSError):
+            QMessageBox.warning(self, "未能读取", "请选择 UTF-8 文本文件。")
+            return
+        if len(text) > 50000 or not text.strip():
+            QMessageBox.information(self, "请检查内容", "请选取非空、五万字以内的文本文件。")
+            return
+        self.editor.moveCursor(QTextCursor.MoveOperation.End)
+        self.editor.insertPlainText(
+            ("\n\n" if self.editor.toPlainText() else "")
+            + "文件内容 · "
+            + Path(path).name
+            + "\n"
+            + text
+        )
+        self.editor.setFocus()
+        self.status.setText("文件内容已放入草稿。发送前请检查其中的个人信息。")
+        self.status.show()
+
+    def composer(self):
+        self.box = QFrame(objectName="composer")
+        shadow(self.box, 25, 5, 36)
+        stack = QVBoxLayout(self.box)
+        stack.setContentsMargins(0, 0, 0, 0)
+        stack.setSpacing(0)
+        self.editor = Editor()
+        self.editor.setAccessibleName("输入消息")
+        self.editor.setTabChangesFocus(True)
+        self.editor.submit.connect(self.submit)
+        self.editor.textChanged.connect(self.can_send)
+        self.editor.installEventFilter(self)
+        pad = QVBoxLayout()
+        pad.setContentsMargins(17, 13, 17, 9)
+        pad.addWidget(self.editor)
+        stack.addLayout(pad)
+        bar = QFrame(objectName="toolBar")
+        tools = QHBoxLayout(bar)
+        tools.setContentsMargins(16, 10, 12, 10)
+        tools.setSpacing(9)
+        self.commands = button(
+            "terminal",
+            "本地命令",
+            "选择一条本机命令",
+            self.command_menu,
+            role="commands",
+            color="white",
+            size=17,
+        )
+        tools.addWidget(self.commands)
+        self.attachment = button(
+            "paperclip",
+            "",
+            "将文本文件插入草稿，确认发送后模型才会收到",
+            self.attach,
+            color=MUTED,
+            size=21,
+        )
+        tools.addWidget(self.attachment)
+        self.mode = button(
+            "sparkle",
+            "模型",
+            "模型及偏好设置",
+            self.preferences,
+            role="model",
+            color=ACCENT,
+            size=18,
+        )
+        self.mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        arrow = QHBoxLayout(self.mode)
+        arrow.setContentsMargins(0, 0, 9, 0)
+        arrow.addStretch()
+        arrow.addWidget(glyph("caret-down", MUTED, 14))
+        tools.addWidget(self.mode)
+        tools.addStretch()
+        self.count = label("", 12, MUTED)
+        self.count.setToolTip("只在本机压缩较早问答，原文仍可向上翻阅。")
+        tools.addWidget(self.count)
+        self.send = button(
+            "arrow-up-bold", "", "发送消息  Enter", self.submit, role="send", color="white", size=21
+        )
+        self.stop = button(
+            "stop-fill", "", "停止生成", self.stop_stream, role="send", color="white"
+        )
+        self.skip = button(
+            "fast-forward-fill",
+            "",
+            "立即显示完整回复",
+            lambda: self.page.show_all(),
+            role="send",
+            color="white",
+        )
+        self.stop.hide()
+        self.skip.hide()
+        for action in (self.send, self.stop, self.skip):
+            action.setFixedSize(37, 37)
+            tools.addWidget(action)
+        stack.addWidget(bar)
+        return self.box
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_chrome()
+
+    def fit_chrome(self):
+        room = self.width() - (0 if self.rail.isHidden() else self.rail.width() + 9)
+        for part in (self.crumb, self.crumb_sep):
+            part.setVisible(room >= 790)
+        self.engine_state.setVisible(room >= 900)
+        self.engine_title.setVisible(room >= 730 and not self.local)
+        self.engine_logo.setVisible(
+            room >= 730 and not self.local and "deepseek" in (self.model or "").lower()
+        )
+        for item, title in (
+            (self.share_btn, "分享"),
+            (self.pref_btn, "设置"),
+            (self.trace_btn, "运行记录"),
+        ):
+            item.setText("  " + title if room >= 860 or item is self.trace_btn else "")
+        inset = 43 if room > 820 else 16 if room > 715 else 0
+        self.dock.setContentsMargins(inset, 0, inset, 0)
+        self.count.setVisible(room >= 725)
+        self.attachment.setVisible(not self.local)
+
+    def model_state(self, busy):
+        name = "本地模式" if self.local else self.model
+        short = self.engine_state.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 116)
+        state = "处理中" if busy else "已就绪" if self.local else "已配置"
+        self.engine_state.setText(f"●  {short} {state}")
+        self.engine_state.setToolTip(name)
+
+    def eventFilter(self, obj, event):
+        if (
+            obj is getattr(self, "search", None)
+            and event.type() == QEvent.Type.KeyPress
+            and event.key() == Qt.Key.Key_Escape
+        ):
+            self.close_search()
+            return True
+        if obj is getattr(self, "editor", None) and event.type() in (
+            QEvent.Type.FocusIn,
+            QEvent.Type.FocusOut,
+        ):
+            self.box.setProperty("active", event.type() == QEvent.Type.FocusIn)
+            self.box.style().unpolish(self.box)
+            self.box.style().polish(self.box)
+        return super().eventFilter(obj, event)
+
+    def toggle_sidebar(self):
+        if not self.search.isHidden():
+            self.close_search()
+        self.rail.setVisible(self.rail.isHidden())
+        self.fit_chrome()
+
+    def location_name(self, scope):
+        if scope.main:
+            return "主聊天"
+        return self.topics.get(scope.topic_id, "独立对话")
+
+    def history_item(self, chat):
+        item = self.new_item(False, chat.scope)
+        item.setData(Qt.ItemDataRole.UserRole, chat.id)
+        item.setText(self.chat_title(chat.title, chat.scope))
+        return item
+
+    def chat_title(self, title, scope):
+        if scope.main:
+            return "主聊天"
+        if scope.topic_id is not None:
+            return f"{self.location_name(scope)} · {title}"
+        return title
+
+    def open_main(self):
+        for i in range(self.chats.count()):
+            if self.chats.item(i).data(Qt.ItemDataRole.UserRole + 1).main:
+                self.chats.setCurrentRow(i)
+                return
+        self.new_chat(scope=MAIN)
+
+    def topic_menu(self):
+        menu = QMenu(self)
+        menu.addAction("新建专题…", self.create_topic)
+        for key, name in self.topics.items():
+            group = menu.addMenu(name.replace("&", "&&"))
+            group.addAction(
+                "新建专题对话",
+                lambda checked=False, k=key: self.new_chat(scope=ChatScope(topic_id=k)),
+            )
+            for i in range(self.chats.count()):
+                item = self.chats.item(i)
+                if item.data(Qt.ItemDataRole.UserRole + 1).topic_id == key:
+                    group.addAction(
+                        item.text().replace("&", "&&"),
+                        lambda checked=False, j=i: self.chats.setCurrentRow(j),
+                    )
+        menu.exec(self.topic_btn.mapToGlobal(self.topic_btn.rect().bottomLeft()))
+        menu.deleteLater()
+
+    def create_topic(self):
+        name, ok = QInputDialog.getText(self, "新建专题", "专题名称，例如「论文」或「机器学习」")
+        if not ok:
+            return
+        try:
+            topic = self.history.create_topic(name)
+        except ValueError as exc:
+            QMessageBox.warning(self, "无法新建专题", str(exc))
+        except SQLAlchemyError:
+            QMessageBox.warning(self, "无法新建专题", "请稍后重试。")
+        else:
+            self.topics[topic.id] = topic.name
+            self.new_chat(scope=ChatScope(topic_id=topic.id))
+
+    def assign_topic(self, key):
+        if self.worker or self.page.temporary or not self.page.memory.scope.independent:
+            return
+        try:
+            if self.page.chat_id:
+                self.history.assign_topic(self.page.chat_id, key)
+        except (ValueError, SQLAlchemyError):
+            QMessageBox.warning(self, "无法归入专题", "会话或专题已变化，请重新打开。")
+            return
+        scope = ChatScope(topic_id=key)
+        self.page.memory.bind_scope(scope)
+        item = self.chats.currentItem()
+        item.setData(Qt.ItemDataRole.UserRole + 1, scope)
+        item.setText(self.chat_title(item.text(), scope))
+        item.setIcon(icon("folder", ACCENT))
+        self.refresh()
+
+    def show_tasks(self):
+        if self.worker or not self.page.memory.board:
+            return
+        try:
+            dialog = TaskPanel(self)
+            dialog.exec()
+            dialog.deleteLater()
+        except SQLAlchemyError:
+            QMessageBox.warning(self, "读取失败", "暂时无法打开本机任务。")
+
+    def new_chat(self, *, temporary=False, scope=INDEPENDENT):
+        if self.worker:
+            return
+        if not self.search.isHidden():
+            self.close_search()
+        if temporary:
+            scope = INDEPENDENT
+        if (
+            self.pages.count()
+            and isinstance(self.page, ChatPage)
+            and self.page.temporary == temporary
+            and self.page.memory.scope == scope
+            and self.page.currentIndex() == 0
+            and not self.editor.toPlainText()
+        ):
+            self.editor.setFocus()
+            return
+        page = ChatPage(
+            MemoryManager(self.sessions, temporary=temporary, scope=scope),
+            temporary=temporary,
+        )
+        self.pages.addWidget(page)
+        self.chats.addItem(self.new_item(temporary, scope))
+        self.chats.setCurrentRow(self.pages.count() - 1)
+
+    def new_item(self, temporary, scope=INDEPENDENT):
+        symbol = (
+            "clock"
+            if temporary
+            else "house"
+            if scope.main
+            else "folder"
+            if scope.topic_id
+            else "file-text"
+        )
+        title = "临时对话" if temporary else self.chat_title("新对话", scope)
+        item = QListWidgetItem(icon(symbol, MUTED), title)
+        item.setData(Qt.ItemDataRole.UserRole + 1, scope)
+        return item
+
+    def load_page(self, index):
+        placeholder = self.pages.widget(index)
+        if isinstance(placeholder, ChatPage):
+            return True
+        chat_id = self.chats.item(index).data(Qt.ItemDataRole.UserRole)
+        try:
+            turns, more = self.history.read(chat_id)
+        except SQLAlchemyError:
+            QMessageBox.warning(self, "读取失败", "暂时无法读取这段对话，请稍后再试。")
+            return False
+        if not turns:
+            QMessageBox.warning(self, "对话不存在", "这段对话已被删除，请重新打开应用。")
+            return False
+        scope = self.chats.item(index).data(Qt.ItemDataRole.UserRole + 1)
+        page = ChatPage(MemoryManager(self.sessions, scope=scope), chat_id=chat_id)
+        page.older.clicked.connect(lambda: self.load_older(page))
+        try:
+            page.prepend(turns, more)
+        except (SQLAlchemyError, LookupError, ValueError):
+            page.deleteLater()
+            QMessageBox.warning(self, "读取失败", "无法恢复这段对话的上下文，请重新打开。")
+            return False
+        self.pages.removeWidget(placeholder)
+        placeholder.deleteLater()
+        self.pages.insertWidget(index, page)
+        return True
+
+    def load_older(self, page):
+        try:
+            turns, more = self.history.read(page.chat_id, before=page.oldest_id)
+            page.prepend(turns, more)
+        except SQLAlchemyError:
+            QMessageBox.warning(self, "读取失败", "未能加载更早的消息，请稍后再试。")
+
+    def switch(self, index):
+        if index < 0 or self.worker:
+            return
+        if not self.load_page(index):
+            self.chats.blockSignals(True)
+            self.chats.setCurrentRow(self.pages.currentIndex())
+            self.chats.blockSignals(False)
+            return
+        if isinstance(self.page, ChatPage):
+            self.page.draft = self.editor.toPlainText()
+        self.pages.setCurrentIndex(index)
+        self.compose(self.page.draft)
+        self.refresh()
+
+    def refresh(self):
+        self.status.hide()
+        scope = self.page.memory.scope
+        self.starters.set_local(self.local)
+        self.starters.setVisible(self.page.currentIndex() == 0)
+        self.filter_chats()
+        self.home_dot.setVisible(scope.main)
+        self.topic_count.setText(str(len(self.topics)))
+        self.topic_count.setToolTip("已创建的专题数")
+        self.memory_badge.setVisible(not self.page.temporary)
+        self.share_btn.setEnabled(self.page.currentIndex() != 0 and not self.worker)
+        self.page.model = None if self.local else self.model
+        self.fit_chrome()
+        self.home_btn.setProperty("active", scope.main)
+        self.home_btn.style().unpolish(self.home_btn)
+        self.home_btn.style().polish(self.home_btn)
+        name = "临时对话" if self.page.temporary else self.location_name(scope)
+        self.location.setToolTip(name)
+        self.location.setText(
+            self.location.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 97)
+        )
+        self.tasks_btn.setEnabled(self.page.memory.board is not None)
+        self.tasks_btn.setToolTip(
+            "在主聊天或专题中管理任务" if not self.page.memory.board else "查看任务与进展"
+        )
+        model = "本地模式" if self.local else self.model
+        self.mode.setText(
+            "  " + self.mode.fontMetrics().elidedText(model, Qt.TextElideMode.ElideRight, 145)
+        )
+        self.mode.setToolTip(model + " · 模型及偏好设置")
+        self.mode.setAccessibleName("模型及偏好设置 · " + model)
+        deepseek = "deepseek" in model.lower()
+        self.engine_title.setText("DeepSeek ·" if deepseek else "校园 AI ·")
+        self.mode.setIcon(
+            QIcon(str(HERE / "whale.svg"))
+            if deepseek
+            else icon("lock-simple" if self.local else "sparkle", ACCENT)
+        )
+        self.model_state(False)
+        self.privacy.setText(
+            "本地模式仅使用命令，消息不会发送给模型。"
+            if self.local
+            else "临时对话不归档，不提取或调用个人记忆。消息仍会发给模型。"
+            if self.page.temporary
+            else "模型可见本会话的可用问答与摘要，协作偏好可在「个人记忆」管理。"
+        )
+        memory = self.page.memory
+        if memory.turn_count or memory.context.digest.covered:
+            covered = memory.context.digest.covered
+            self.count.setText(f"已压缩 {covered} 轮" if covered else "")
+        else:
+            self.count.clear()
+        self.editor.setPlaceholderText(
+            "输入 /help 查看本机命令" if self.local else "给校园助手发消息…"
+        )
+        self.can_send()
+
+    def compose(self, text):
+        self.editor.setPlainText(text)
+        self.editor.moveCursor(QTextCursor.MoveOperation.End)
+        self.editor.setFocus()
+
+    def command_menu(self):
+        menu = QMenu(self)
+        for name, cmd in (
+            ("未完成任务", "/tasks"),
+            ("查看个人资料", "/profile"),
+            ("关于我", "/portrait"),
+            ("长期学习偏好", "/prefs"),
+            ("今天的学习偏好", "/prefs 今天"),
+            ("全部命令", "/help"),
+        ):
+            menu.addAction(f"{name}     {cmd}", lambda checked=False, s=cmd: self.compose(s))
+        pos = self.commands.mapToGlobal(self.commands.rect().topLeft())
+        pos.setY(pos.y() - menu.sizeHint().height() - 4)
+        menu.exec(pos)
+        menu.deleteLater()
+
+    def chat_menu(self):
+        menu = QMenu(self)
+        menu.addAction("新建独立对话", self.new_chat)
+        menu.addAction("新建临时对话", lambda: self.new_chat(temporary=True))
+        scope = self.page.memory.scope
+        if not self.page.temporary and scope.independent and self.topics:
+            group = menu.addMenu("归入专题")
+            for key, name in self.topics.items():
+                group.addAction(
+                    name.replace("&", "&&"), lambda checked=False, k=key: self.assign_topic(k)
+                )
+        elif scope.topic_id:
+            menu.addAction("新建同专题对话", lambda: self.new_chat(scope=scope))
+        menu.addAction("清空当前对话", self.clear_chat)
+        menu.addAction("删除当前对话", lambda: self.clear_chat(delete=True))
+        menu.exec(self.more.mapToGlobal(self.more.rect().bottomLeft()))
+        menu.deleteLater()
+
+    def clear_chat(self, delete=False):
+        if self.worker:
+            return
+        if self.page.currentIndex() == 1 or self.editor.toPlainText().strip():
+            prompt = "永久删除这段对话的全部本机历史和草稿？个人资料和学习偏好会保留。仅依赖这段聊天的画像会撤销。"
+            if self.page.chat_id:
+                try:
+                    affected = self.history.linked_claim_count(self.page.chat_id)
+                    linked_tasks = self.history.linked_task_count(self.page.chat_id)
+                except SQLAlchemyError:
+                    QMessageBox.warning(self, "删除失败", "无法核对关联记忆，请稍后再试。")
+                    return
+                if affected:
+                    prompt += f"\n\n{affected} 项记忆将无法再查看这段对话的原话。可在「个人记忆」中单独忘记。"
+                if linked_tasks:
+                    prompt += f"\n\n{linked_tasks} 项任务会保留确认过的进展，原话链接会断开。"
+            choice = QMessageBox.question(
+                self,
+                "删除对话" if delete else "清空对话",
+                prompt,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if choice != QMessageBox.StandardButton.Yes:
+                return
+        if self.page.chat_id:
+            try:
+                self.history.delete(self.page.chat_id)
+            except SQLAlchemyError:
+                QMessageBox.warning(self, "删除失败", "未能删除本机历史，请稍后再试。")
+                return
+        i = self.pages.currentIndex()
+        self.chats.blockSignals(True)
+        old = self.page
+        old.memory.clear_short_term()
+        self.editor.clear()
+        self.pages.removeWidget(old)
+        old.deleteLater()
+        self.chats.takeItem(i)
+        if not delete or not self.pages.count():
+            page = ChatPage(
+                MemoryManager(self.sessions, temporary=old.temporary, scope=old.memory.scope),
+                temporary=old.temporary,
+            )
+            self.pages.insertWidget(i, page)
+            self.chats.insertItem(i, self.new_item(old.temporary, old.memory.scope))
+        i = min(i, self.pages.count() - 1)
+        if not self.load_page(i):
+            self.chats.blockSignals(False)
+            self.new_chat()
+            return
+        self.pages.setCurrentIndex(i)
+        self.chats.setCurrentRow(i)
+        self.chats.blockSignals(False)
+        self.compose(self.page.draft)
+        self.refresh()
+
+    def show_memory(self):
+        if self.worker:
+            return
+        try:
+            panel = MemoryPanel(self, self.page.memory)
+            panel.exec()
+            panel.deleteLater()
+            self.refresh()
+        except SQLAlchemyError:
+            QMessageBox.warning(self, "读取失败", "暂时无法打开本机个人记忆。")
+
+    def preferences(self):
+        if self.worker:
+            return
+        panel = dialogs.Preferences(self)
+        if panel.exec() == QDialog.DialogCode.Accepted:
+            self.recall = panel.recall.isChecked()
+            self.extract = panel.extract.isChecked()
+            self.local = panel.local.isChecked()
+            self.refresh()
+        panel.deleteLater()
+
+    def trace(self):
+        dialog = dialogs.Panel(self, "运行记录", "activity")
+        dialog.info("只显示当前对话的处理步骤。关闭应用后清空。")
+        log = QPlainTextEdit()
+        log.setObjectName("record")
+        log.setReadOnly(True)
+        log.setMinimumSize(490, 300)
+        records = list(self.page.records)
+        if self.worker:
+            records.append("本轮处理中\n" + "\n".join(self.worker.trace))
+            self.worker.progress.connect(log.appendPlainText)
+        log.setPlainText("\n\n".join(records) or "发送消息后，这里会显示运行记录。")
+        log.moveCursor(QTextCursor.MoveOperation.End)
+        dialog.body.addWidget(log)
+        dialog.buttons()
+        dialog.exec()
+        dialog.deleteLater()
+
+    def can_send(self):
+        self.send.setEnabled(self.worker is None and bool(self.editor.toPlainText().strip()))
+
+    def busy(self, value):
+        for view in (
+            self.new_btn,
+            self.home_btn,
+            self.topic_btn,
+            self.tasks_btn,
+            self.chats,
+            self.more,
+            self.mode,
+            self.memory_btn,
+            self.settings_btn,
+        ):
+            view.setDisabled(value)
+        self.pref_btn.setEnabled(not value)
+        self.share_btn.setEnabled(not value)
+        self.model_state(value)
+        self.status.setVisible(value)
+        self.stop.hide()
+        self.skip.hide()
+        self.send.show()
+        self.can_send()
+
+    def receive(self, delta):
+        if self.closing or not self.worker or self.worker.isInterruptionRequested():
+            return
+        self.page.receive(delta)
+        self.send.setVisible(not delta)
+        self.stop.setVisible(bool(delta))
+        self.stop.setEnabled(True)
+        self.status.setText("正在生成…" if delta else "正在使用工具…")
+
+    def stop_stream(self):
+        if self.worker:
+            self.worker.stop()
+            self.page.discard_preview()
+            self.stop.setEnabled(False)
+            self.status.setText("正在停止生成…")
+
+    def submit(self):
+        question = self.editor.toPlainText().strip()
+        if not question or self.worker:
+            return
+        if question == "/clear":
+            self.clear_chat()
+            return
+        if question == "/exit":
+            self.close()
+            return
+        displayed = question
+        if self.local and self.page.memory.board and (period := quick_list(question)):
+            question = "/tasks " + period
+        if self.local and not question.startswith("/"):
+            self.status.setText("本地模式只能使用命令。可在偏好设置切换模型，或输入 /help。")
+            self.status.show()
+            return
+        if self.page.currentIndex() == 0 and not self.page.temporary:
+            self.chats.currentItem().setText(
+                self.chat_title(
+                    "本地命令" if question.startswith("/") else "新对话", self.page.memory.scope
+                )
+            )
+        self.editor.clear()
+        self.starters.hide()
+        self.page.model = None if question.startswith("/") else self.model
+        self.page.add_text(displayed, sender="我")
+        self.status.setText("正在处理…")
+        self.worker = TurnWorker(
+            self.page.memory,
+            question,
+            recall=self.recall,
+            extract=self.extract,
+            history=None if self.page.temporary else self.history,
+            chat_id=self.page.chat_id,
+        )
+        self.worker.approval.connect(self.approve)
+        self.worker.progress.connect(self.progress)
+        self.worker.delta.connect(self.receive)
+        self.worker.finished.connect(self.done)
+        self.busy(True)
+        self.worker.start()
+
+    def progress(self, text):
+        if text.startswith("[Memory Agent]"):
+            self.status.setText("正在核对记忆…")
+        elif text.startswith("[Agent Loop]"):
+            self.status.setText("正在思考…")
+        elif text.startswith("[Tool Call]"):
+            self.status.setText("正在使用工具…")
+
+    def approve(self, prompt):
+        if not self.closing and self.worker and not self.worker.isInterruptionRequested():
+            worker = self.worker
+            approved = False
+            try:
+                approved = dialogs.confirm(self, prompt)
+            finally:
+                worker.decide(approved)
+
+    def done(self):
+        task = self.worker
+        if self.closing:
+            self.worker = None
+            task.deleteLater()
+            self.close()
+            return
+        if task.failed or task.local:
+            self.page.discard_preview()
+        for notice in task.notices:
+            self.page.add_text(notice, sender="本机")
+        if task.failed or task.local:
+            self.page.add_text(task.answer, sender="本机", error=task.failed)
+            self.complete_turn()
+            return
+        # 生成与归档已经结束。剩余的是界面显示，不能再将其当作可取消的请求。
+        self.send.hide()
+        self.stop.hide()
+        self.skip.show()
+        self.status.setText("正在显示回复…")
+        self.model_state(False)
+        self.page.finish_answer(task.answer, self.complete_turn)
+
+    def complete_turn(self):
+        task = self.worker
+        self.worker = None
+        task.deleteLater()
+        if task.saved is not None:
+            self.page.chat_id = task.saved.id
+            self.chats.currentItem().setData(Qt.ItemDataRole.UserRole, task.saved.id)
+            self.chats.currentItem().setText(self.chat_title(task.saved.title, task.saved.scope))
+        if task.save_failed:
+            self.page.add_text(
+                "这轮问答未能写入本机历史，关闭应用前请复制需要保留的内容。",
+                sender="本机",
+                error=True,
+            )
+        step = len(self.page.records) + 1
+        self.page.records.append(f"第 {step} 条消息\n" + "\n".join(task.trace))
+        self.busy(False)
+        self.refresh()
+        self.editor.setFocus()
+
+    def closeEvent(self, event):
+        if self.worker:
+            self.page.show_all()
+        if self.worker is not None:
+            self.closing = True
+            self.worker.stop()
+            self.page.discard_preview()
+            self.status.setText("正在结束本轮请求，完成后将关闭窗口…")
+            event.ignore()
+        else:
+            event.accept()

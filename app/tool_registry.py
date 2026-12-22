@@ -16,12 +16,21 @@ class Tool:
     handler: Callable
     # 涉及个人信息的工具默认只展示名称。
     trace_details: bool = False
+    # 仅允许明确声明的只读工具在一次提问中复用结果。
+    reusable: bool = False
 
 
 class ToolRegistry:
     def __init__(self):
         self._tools: dict[str, Tool] = {}
+        self._hidden: set[str] = set()
         self._hide_details = False
+        self.local_reply: str | None = None
+
+    def finish_locally(self, reply: str) -> None:
+        """本轮已有确定的回复，无需继续执行工具或请求模型。"""
+        self.restrict_to()
+        self.local_reply = reply
 
     def hide_details(self) -> None:
         """当前工具集后续仅记录工具名，避免输出从个人资料推导的参数。"""
@@ -36,10 +45,29 @@ class ToolRegistry:
     def __contains__(self, name: str) -> bool:
         return name in self._tools
 
+    def restrict_to(self, *names: str) -> None:
+        """只收窄本轮发给模型的工具列表。已发出的调用仍由处理函数检查授权。"""
+        self._hidden.update(self._tools.keys() - set(names))
+
+    def hide_from_model(self, name: str) -> None:
+        self._hidden.add(name)
+
+    @property
+    def has_available_tools(self) -> bool:
+        return bool(self._tools.keys() - self._hidden)
+
+    def can_reuse(self, name: str) -> bool:
+        return name not in self._hidden and self._tools[name].reusable
+
+    def is_available(self, name: str) -> bool:
+        return name in self._tools and name not in self._hidden and self.local_reply is None
+
     def schemas(self) -> list[dict]:
         result = []
 
         for tool in self._tools.values():
+            if tool.name in self._hidden:
+                continue
             result.append(
                 {
                     "type": "function",

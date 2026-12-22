@@ -19,3 +19,21 @@ __pycache__/
 
 # Test
 .pytest_cache/
+
+# Local desktop previews and research notes
+/docs/desktop.png
+/docs/desktop-consent.png
+/docs/desktop-memory.png
+/docs/desktop-plan.png
+/docs/desktop-plan-small.png
+/docs/desktop-portrait.png
+/docs/desktop-settings.png
+/docs/desktop-stream.gif
+/docs/desktop-stream.png
+/docs/desktop-tasks.png
+/docs/desktop-topics.png
+/docs/reme-memory.md
+
+# Retired desktop artwork
+/app/desktop/campus.svg
+/app/desktop/icon.svg
