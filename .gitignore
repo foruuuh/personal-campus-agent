@@ -1,39 +1,82 @@
-# Python
-__pycache__/
-*.pyc
-.venv/
-
-# Environment
+# 本机配置与密钥。仓库保留不含真实凭据的配置模板。
 .env
+.env.*
+!.env.example
+/.secrets/
+*.key
+*.pem
+*.p12
+*.pfx
 
-# Local database
+# 校园登录状态和浏览器数据。新接入的服务可统一使用 .local/。
+/.local/
+.auth/
+/browser-profile/
+cookies.json
+cookies.txt
+storage_state.json
+storage-state.json
+storageState.json
+
+# SQLite 个人资料、聊天历史、事务日志及备份
 *.db
-*.sqlite
-*.sqlite3
 *.db-*
+*.db.bak
+*.sqlite
 *.sqlite-*
+*.sqlite.bak
+*.sqlite3
 *.sqlite3-*
+*.sqlite3.bak
 
-# macOS
-.DS_Store
+# Python 与 uv。保留 pyproject.toml、uv.lock 和 .python-version。
+.venv/
+.uv-cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+/build/
+/dist/
 
-# Test
+# 测试、静态检查和覆盖率产物
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+/htmlcov/
+/coverage.xml
+/test-reports/
+/test-results/
+/playwright-report/
 
-# Local desktop previews and research notes
+# 本机运行产物和模型权重
+/.cache/
+/logs/
+*.log
+*.log.[0-9]*
+/tmp/
+/exports/
+/checkpoints/
+*.gguf
+*.safetensors
+
+# 桌面演示素材和调研笔记，保留其他项目文档
+/docs/previews/
 /docs/desktop.png
-/docs/desktop-consent.png
-/docs/desktop-memory.png
-/docs/desktop-plan.png
-/docs/desktop-plan-small.png
-/docs/desktop-portrait.png
-/docs/desktop-settings.png
-/docs/desktop-stream.gif
-/docs/desktop-stream.png
-/docs/desktop-tasks.png
-/docs/desktop-topics.png
+/docs/desktop-*.png
+/docs/desktop-*.gif
 /docs/reme-memory.md
 
-# Retired desktop artwork
+# 本机留存的两个旧图标
 /app/desktop/campus.svg
 /app/desktop/icon.svg
+
+# macOS 与编辑器。允许共享 VS Code 推荐扩展。
+.DS_Store
+._*
+/.vscode/*
+!/.vscode/extensions.json
+.idea/
+*.swp
+*~
