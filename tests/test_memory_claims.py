@@ -34,8 +34,7 @@ def turn(memory, approve=lambda _: True, **kwargs):
 
 
 def save_name(current, name="小北"):
-    result = current.tools.execute("propose_profile_update", json.dumps({"name": name}))
-    return json.loads(result)["status"]
+    return current.tools.execute("propose_profile_update", json.dumps({"name": name})).status
 
 
 def count(db, table):
@@ -228,23 +227,30 @@ def test_local_only_blocks_recall_tool_and_dated_fallback(sessions):
         ]
     )
     assert "隐私名" not in str(messages) and "共享权限" in current.tools.local_reply
-    result = turn(m, pytest.fail).tools.execute("get_user_profile", '{"fields":["name","major"]}')
+    result = (
+        turn(m, pytest.fail)
+        .tools.execute("get_user_profile", '{"fields":["name","major"]}')
+        .content
+    )
     assert json.loads(result) == {"status": "cancelled"}
-    assert "物理" in turn(m).tools.execute("get_user_profile", '{"fields":["major"]}')
+    assert "物理" in turn(m).tools.execute("get_user_profile", '{"fields":["major"]}').content
     m.set_preferences(focus_minutes=45, break_minutes=0)
     m.set_preferences(only_on=TODAY, study_end=time(21))
     m.set_policy(one(m, "focus_minutes"), SharePolicy.LOCAL)
     args = '{"scope":"今天","fields":["focus_minutes"]}'
-    assert json.loads(turn(m, pytest.fail).tools.execute("get_study_preferences", args)) == {
-        "status": "cancelled"
-    }
+    assert json.loads(
+        turn(m, pytest.fail).tools.execute("get_study_preferences", args).content
+    ) == {"status": "cancelled"}
     m.set_preferences(only_on=TODAY, focus_minutes=25)
-    assert json.loads(turn(m).tools.execute("get_study_preferences", args))["focus_minutes"] == 25
+    assert (
+        json.loads(turn(m).tools.execute("get_study_preferences", args).content)["focus_minutes"]
+        == 25
+    )
     m.set_policy(one(m, "focus_minutes", TODAY), SharePolicy.LOCAL)
     m.set_policy(one(m, "focus_minutes"), SharePolicy.ASK)
-    assert json.loads(turn(m, pytest.fail).tools.execute("get_study_preferences", args)) == {
-        "status": "cancelled"
-    }
+    assert json.loads(
+        turn(m, pytest.fail).tools.execute("get_study_preferences", args).content
+    ) == {"status": "cancelled"}
 
 
 def test_revocation_while_prompting_and_stale_write_preview(sessions):
@@ -255,9 +261,9 @@ def test_revocation_while_prompting_and_stale_write_preview(sessions):
         m.set_policy(one(m, "name"), SharePolicy.LOCAL)
         return True
 
-    assert json.loads(turn(m, revoke).tools.execute("get_user_profile", '{"fields":["name"]}')) == {
-        "status": "cancelled"
-    }
+    assert json.loads(
+        turn(m, revoke).tools.execute("get_user_profile", '{"fields":["name"]}').content
+    ) == {"status": "cancelled"}
 
     def change(_):
         m.correct(one(m, "name"), "本人修改")
@@ -274,7 +280,7 @@ def test_denied_temporary_and_no_automatic_evidence(sessions):
     current = turn(temp, pytest.fail, semantic_request=pytest.fail)
     current.prepare_messages([{"role": "user", "content": "请记住我叫小北"}])
     assert save_name(current) == "cancelled"
-    assert "cancelled" in current.tools.execute("get_user_profile", '{"fields":["name"]}')
+    assert "cancelled" in current.tools.execute("get_user_profile", '{"fields":["name"]}').content
     with pytest.raises(PermissionError):
         temp.set_preferences(focus_minutes=20)
     with sessions() as db:

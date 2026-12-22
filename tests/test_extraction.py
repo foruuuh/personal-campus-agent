@@ -6,10 +6,8 @@ import sys
 from datetime import date, time, timedelta
 from types import SimpleNamespace
 
-import pytest
-from sqlalchemy.exc import SQLAlchemyError
-
 import main
+import pytest
 from app.db.database import open_database
 from app.db.models import EducationLevel
 from app.db.profiles import StudySettings
@@ -17,6 +15,7 @@ from app.memory import MemoryManager
 from app.memory.extractor import MemoryDraft, extract_memory
 from app.memory.tools import MemoryTurn
 from app.tool_calling import run_with_tools
+from sqlalchemy.exc import SQLAlchemyError
 
 TODAY = date(2026, 12, 22)
 INTRO = "我叫小禾，是示例大学信息学院电子信息专业的硕士二年级学生，研究方向是图像分割。"
@@ -39,7 +38,7 @@ def prepare(memory, question, confirm=pytest.fail, *, notify=lambda _: None, **o
 
 
 def execute(turn, tool, **kwargs):
-    return json.loads(turn.tools.execute(tool, json.dumps(kwargs)))
+    return json.loads(turn.tools.execute(tool, json.dumps(kwargs)).content)
 
 
 def test_extract_introduction_and_habits_without_save_command():
@@ -383,8 +382,10 @@ def test_failed_update_does_not_silently_claim_success(memory, monkeypatch):
 @pytest.mark.parametrize(
     "stale",
     [
-        "你保存的长期习惯是每次专注 45 分钟、休息 10 分钟。\n\n"
-        "需要我把长期偏好改成专注 30 分钟、休息 5 分钟吗？你确认后我再保存。",
+        (
+            "你保存的长期习惯是每次专注 45 分钟、休息 10 分钟。\n\n"
+            "需要我把长期偏好改成专注 30 分钟、休息 5 分钟吗？你确认后我再保存。"
+        ),
         "这些还没保存成长期学习偏好，需要的话告诉我，我再帮你记下来。",
         "要我按这个节奏更新吗？",
     ],

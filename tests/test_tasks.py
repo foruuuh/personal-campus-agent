@@ -45,7 +45,7 @@ def current(memory, question, confirm=lambda _: True, **kw):
 
 
 def call(turn, name, **kwargs):
-    return json.loads(turn.tools.execute(name, json.dumps(kwargs)))
+    return json.loads(turn.tools.execute(name, json.dumps(kwargs)).content)
 
 
 def report(sessions):
@@ -222,17 +222,28 @@ def test_idempotency_stale_preview_and_invalid_data(sessions):
         paper.board.save(data, previous=t)
     assert paper.board.tasks()[0].data == changed
     turn = current(main, "延期到明天", pytest.fail)
-    assert (
-        call(turn, "save_task", task_id=t.id, due="明天", evidence="延期到明天")["status"]
-        == "query_first"
-    )
-    assert call(turn, "save_task", title="错误", evidence="并未说过")["status"] == "invalid"
+    assert call(turn, "save_task", due="明天")["status"] == "invalid"
     assert (
         call(turn, "save_task", title="错误", due="2026-02-30", evidence="延期")["status"]
         == "invalid"
     )
     with pytest.raises(ValueError):
         TaskDraft(title="换行\n伪造")
+
+
+def test_save_task_can_use_previous_turn_but_still_requires_confirmation(sessions):
+    _, main, _ = setup(sessions)
+    main.add_turn("周五提交报告", "需要帮你添加待办吗？")
+    refuse = Mock(return_value=False)
+    first = current(main, "好的", refuse)
+    result = call(first, "save_task", title="报告", due="周五", evidence="周五提交报告")
+    assert result["status"] == "cancelled" and not main.board.tasks()
+    assert refuse.call_count == 1 and "报告" in refuse.call_args.args[0]
+    existing = main.board.save(TaskDraft(title="报告"))
+    approvals = Mock(return_value=True)
+    second = current(main, "就按上面说的改吧", approvals)
+    assert call(second, "save_task", task_id=existing.id, due="周五")["status"] == "saved"
+    assert approvals.call_count == 1 and main.board.tasks()[0].data.due == "2026-12-18"
 
 
 def test_main_creates_in_topic_then_topic_completes(sessions):
@@ -443,3 +454,19 @@ def test_downgrade_does_not_make_task_answers_public(tmp_path, monkeypatch):
         with db() as session:
             assert session.scalar(text("PRAGMA integrity_check")) == "ok"
             assert not session.execute(text("PRAGMA foreign_key_check")).all()
+
+
+def test_saved_task_receipt_and_version_are_local(sessions):
+    _, memory, _ = setup(sessions)
+    question = "记下任务给实验室交材料"
+    turn = current(memory, question)
+    result = turn.tools.execute(
+        "save_task", json.dumps({"title": "给实验室交材料", "evidence": question})
+    )
+    (saved,) = memory.board.tasks()
+    assert result.terminate and result.status == "saved"
+    assert json.loads(result.content) == {"status": "saved"}
+    assert result.details.items == ((saved.id, saved.version),)
+    assert "给实验室交材料" in result.local_reply
+    assert result.local_reply == turn.tools.local_reply
+    assert turn.tools.execute("list_tasks", "{}").status == "cancelled"

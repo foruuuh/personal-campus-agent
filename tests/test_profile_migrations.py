@@ -34,7 +34,7 @@ def test_legacy_database_survives_upgrade_and_reopen(tmp_path, monkeypatch):
         update_profile(session, 7, university="示例大学", education_level=EducationLevel.MASTER)
 
     with open_database(path) as sessions, sessions() as session:
-        assert session.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
+        assert session.scalar(text("SELECT version_num FROM alembic_version")) == "0011"
         assert session.execute(text("PRAGMA foreign_key_check")).all() == []
         user = session.get(User, 7)
         assert user.major == "数学" and user.university == "示例大学"

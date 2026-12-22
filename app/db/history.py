@@ -111,6 +111,7 @@ class History:
             chat = db.get(ChatSession, chat_id)
             if chat is None or chat.owner_id != self.owner_id or db.get(ChatBinding, chat_id):
                 raise ValueError("只能归入当前账户的独立对话")
+            chat.last_query = None
             db.add(ChatBinding(session_id=chat_id, owner_id=self.owner_id, topic_id=topic_id))
 
     def list_chats(self) -> list[ChatSummary]:
@@ -142,6 +143,7 @@ class History:
         epoch: int | None = None,
         scope: ChatScope | None = None,
         allow_context: bool = True,
+        last_query: str | None = None,
     ) -> ChatSummary:
         if not question.strip() or not answer.strip() or question.lstrip().startswith("/"):
             raise ValueError("只能保存完整的普通问答")
@@ -184,6 +186,8 @@ class History:
                 chat.updated_at = utc_now()
             if epoch is None:
                 epoch = context_epoch(db, self.owner_id)
+            # 和最终回复一起提交。普通问答覆盖旧引用，不从历史文本反推它。
+            chat.last_query = last_query
             turn = ChatTurn(
                 session_id=chat.id,
                 question=question,
@@ -204,10 +208,10 @@ class History:
                     db.flush()
                     source.turn_id = turn.id
                     source.archived_at = turn.created_at
-                revision = db.scalar(
+                revisions = db.scalars(
                     select(TaskRevision).where(TaskRevision.interaction_id == interaction_id)
                 )
-                if revision is not None:
+                for revision in revisions:
                     task = db.get(TaskRow, revision.task_id)
                     if (
                         task.owner_id != self.owner_id

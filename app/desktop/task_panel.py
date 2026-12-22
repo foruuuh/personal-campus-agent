@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.db.tasks import STATUS, TaskConflict, TaskDraft, deadline, describe
+from app.db.tasks import PRIORITY, STATUS, TaskConflict, TaskDraft, deadline, describe
 from app.desktop.dialogs import Panel, RecordTable
 from app.desktop.widgets import ACCENT, label
 
@@ -45,8 +45,15 @@ class TaskEditor(Panel):
         self.status = QComboBox()
         for key, text in STATUS.items():
             self.status.addItem(text, key)
+        self.priority = QComboBox()
+        for key, text in PRIORITY.items():
+            self.priority.addItem(text, key)
+        self.priority.setCurrentIndex(self.priority.findData("medium"))
         self.due = QLineEdit()
         self.due.setPlaceholderText("选填  周五、下周一 18:00 或 YYYY-MM-DD")
+        self.due_preview = label("", 13, ACCENT)
+        self.due_preview.hide()
+        self.due.textChanged.connect(self.preview_date)
         self.progress = QLineEdit()
         self.progress.setPlaceholderText("例如  增强组已跑完，还差结果分析")
         self.progress.setMaxLength(300)
@@ -57,6 +64,7 @@ class TaskEditor(Panel):
             data = previous.data
             self.title_edit.setText(data.title)
             self.status.setCurrentIndex(self.status.findData(data.status))
+            self.priority.setCurrentIndex(self.priority.findData(data.priority))
             self.due.setText(data.due or "")
             self.progress.setText(data.progress)
             self.dependency.setText(data.dependency)
@@ -65,11 +73,13 @@ class TaskEditor(Panel):
             ("任务", self.title_edit),
             ("状态", self.status),
             ("截止", self.due),
+            ("优先级", self.priority),
             ("进展", self.progress),
             ("前置事项", self.dependency),
         ):
             form.addRow(name, widget)
         self.body.addLayout(form)
+        self.body.addWidget(self.due_preview)
         self.info(
             "确认后主聊天和所属专题可见这些字段。旧版本也会在本机保留。不会创建提醒或代为提交。"
         )
@@ -81,18 +91,22 @@ class TaskEditor(Panel):
         self.buttons("确认保存")
         self.title_edit.setFocus()
 
+    def preview_date(self, text):
+        try:
+            due = deadline(text, date.today())
+        except (ValueError, OverflowError):
+            due = None
+        self.due_preview.setText(f"截止日期  {due}" if due else "")
+        self.due_preview.setVisible(bool(due and text.strip() != due))
+
     def accept(self):
         try:
             due = deadline(self.due.text(), date.today())
-            if due and self.due.text().strip() != due:
-                self.due.setText(due)
-                self.error.setText("已换算为具体日期，请核对后再次确认保存。")
-                self.error.show()
-                return
             data = TaskDraft(
                 title=self.title_edit.text(),
                 topic_id=self.topic.currentData(),
                 status=self.status.currentData(),
+                priority=self.priority.currentData(),
                 due=due,
                 progress=self.progress.text(),
                 dependency=self.dependency.text(),
@@ -137,7 +151,7 @@ class TaskPanel(Panel):
         self.create.setObjectName("primary")
         self.body.addLayout(top)
         self.table = RecordTable(
-            ["任务", "归属", "截止", "状态"],
+            ["任务", "归属", "截止", "优先级", "状态"],
             stretch=0,
             symbol="check-circle",
             empty="当前范围没有任务",
@@ -163,6 +177,7 @@ class TaskPanel(Panel):
         controls = QHBoxLayout()
         self.edit = self.action(controls, "更新进展", self.edit_task)
         self.complete = self.action(controls, "标为完成", self.complete_task)
+        self.remove = self.action(controls, "删除待办", self.remove_task)
         controls.addStretch()
         self.action(controls, "关闭", self.accept)
         self.body.addLayout(controls)
@@ -203,7 +218,13 @@ class TaskPanel(Panel):
             if t.active and t.data.due and t.data.due[:10] < date.today().isoformat():
                 due += " · 逾期"
             for j, value in enumerate(
-                (t.data.title, t.topic or "主聊天", due, STATUS[t.data.status])
+                (
+                    t.data.title,
+                    t.topic or "主聊天",
+                    due,
+                    PRIORITY[t.data.priority],
+                    STATUS[t.data.status],
+                )
             ):
                 self.table.setItem(i, j, QTableWidgetItem(value))
         self.table.setCurrentCell(current, 0)
@@ -217,6 +238,7 @@ class TaskPanel(Panel):
         self.original.setEnabled(False)
         self.edit.setEnabled(False)
         self.complete.setEnabled(False)
+        self.remove.setEnabled(False)
         for item in (
             self.heading,
             self.versions,
@@ -224,6 +246,7 @@ class TaskPanel(Panel):
             self.detail,
             self.edit,
             self.complete,
+            self.remove,
         ):
             item.setVisible(self.task is not None)
         if self.task is None:
@@ -251,6 +274,7 @@ class TaskPanel(Panel):
         self.original.setEnabled(bool(t.turn_id))
         self.edit.setEnabled(index == 0)
         self.complete.setEnabled(index == 0 and t.active)
+        self.remove.setEnabled(index == 0 and t.active)
 
     def create_task(self):
         self.open_editor(None)
@@ -284,6 +308,26 @@ class TaskPanel(Panel):
 
     def complete_task(self):
         self.open_editor(self.task, complete=True)
+
+    def remove_task(self):
+        task = self.task
+        if not task or not task.active or not self.remove.isEnabled():
+            return
+        dialog = Panel(self, "删除待办", "trash")
+        dialog.info(describe(task.data, task.topic))
+        dialog.info("将移至「已取消」，可以通过「更新进展」恢复。")
+        dialog.buttons("确认删除", danger=True)
+        approved = dialog.exec() == QDialog.DialogCode.Accepted
+        dialog.deleteLater()
+        if not approved:
+            return
+        try:
+            self.board.cancel_tasks((task,))
+        except TaskConflict as exc:
+            QMessageBox.warning(self, "待办已变化", str(exc))
+        except SQLAlchemyError:
+            QMessageBox.warning(self, "删除失败", "未能修改本机任务，请稍后再试。")
+        self.reload()
 
     def view_original(self):
         def approve(prompt):

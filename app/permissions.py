@@ -1,0 +1,78 @@
+"""一次提问的工具权限与共享授权。新一轮重新创建，不序列化同意记录。"""
+
+from collections.abc import Callable
+from typing import Literal
+
+Decision = Literal["cancelled", "skipped"]
+
+
+class PermissionManager:
+    def __init__(
+        self,
+        confirm: Callable[[str], bool] | None = None,
+        *,
+        current: Callable[[], bool] | None = None,
+        check_cancelled: Callable[[], None] | None = None,
+    ):
+        self._confirm = confirm
+        self._current = current
+        self._check_cancelled = check_cancelled
+        self._allowed: set[str] | None = None
+        self._disabled: set[str] = set()
+        self._omitted: set[str] = set()
+        self._restricted_status: Decision = "cancelled"
+        self._grants: set[tuple[str, str]] = set()
+        self._declined: set[str] = set()
+
+    def check_cancelled(self) -> None:
+        if self._check_cancelled:
+            self._check_cancelled()
+
+    def current(self) -> bool:
+        self.check_cancelled()
+        return self._current is None or self._current()
+
+    def review[T](self, action: str, decide: Callable[[], T | None]) -> T | None:
+        """确认界面可返回用户修改后的草稿。关闭、拒绝或过期都不允许提交。"""
+        if action in self._declined or not self.current():
+            return None
+        decision = decide()
+        if not self.current() or decision is None:
+            self._declined.add(action)
+            return None
+        return decision
+
+    def approve(self, action: str, prompt: str, *, reuse: bool = False) -> bool:
+        """相同用途和完全相同的只读预览才可复用。写入每次独立确认。"""
+        if self._confirm is None:
+            return False
+        reuse = reuse and not action.endswith(".write")
+        key = (action, prompt)
+        if reuse and key in self._grants:
+            return action not in self._declined and self.current()
+        if not self.review(action, lambda: self._confirm(prompt) or None):
+            return False
+        if reuse:
+            self._grants.add(key)
+        return True
+
+    def restrict_to(self, *names: str, status: Decision = "cancelled") -> None:
+        allowed = set(names)
+        self._allowed = allowed if self._allowed is None else self._allowed & allowed
+        self._restricted_status = status
+
+    def disable(self, *names: str) -> None:
+        self._disabled.update(names)
+
+    def omit_from_prompt(self, *names: str) -> None:
+        self._omitted.update(names)
+
+    def blocked(self, name: str) -> Decision | None:
+        if self._allowed is not None and name not in self._allowed:
+            return self._restricted_status
+        if name in self._disabled:
+            return "skipped"
+        return None
+
+    def visible(self, name: str) -> bool:
+        return name not in self._omitted and self.blocked(name) is None

@@ -3,79 +3,15 @@
 import json
 import logging
 import sys
-from types import SimpleNamespace
 
-import app.llm
 import httpx2 as httpx
 import main
 import openai
 import pytest
 from app.agent import PERSONAL_FACT_POLICY, CampusAgent
-from app.llm import retry
 from app.memory import MemoryAgent, MemoryManager
 from app.memory.schemas import LiveExtraction
-from pydantic import SecretStr
 from sqlalchemy.exc import SQLAlchemyError
-
-
-@pytest.fixture
-def api(monkeypatch, tmp_path):
-    requests, responses, waits = [], [], []
-
-    def respond(request):
-        requests.append(json.loads(request.content))
-        response = responses.pop(0)
-        if isinstance(response, Exception):
-            raise response
-        if isinstance(response, httpx.Response):
-            return response
-        return httpx.Response(
-            200,
-            json={
-                "id": "test",
-                "created": 1,
-                "model": "test",
-                "object": "chat.completion",
-                "choices": [
-                    {
-                        "index": 0,
-                        "finish_reason": "tool_calls" if "tool_calls" in response else "stop",
-                        "message": {"role": "assistant", **response},
-                    }
-                ],
-            },
-        )
-
-    settings = SimpleNamespace(
-        llm_api_key=SecretStr("fake-key"), llm_base_url="https://unit.invalid", llm_model="test"
-    )
-    monkeypatch.setitem(sys.modules, "app.core.config", SimpleNamespace(settings=settings))
-    monkeypatch.setenv("CAMPUS_DB_PATH", str(tmp_path / "test.db"))
-    # 仅监视聊天的退避逻辑，Instructor 内部也会使用标准库 time。
-    monkeypatch.setattr(retry, "time", SimpleNamespace(sleep=waits.append))
-    sdk = openai.OpenAI
-
-    def offline_sdk(**options):
-        return sdk(http_client=httpx.Client(transport=httpx.MockTransport(respond)), **options)
-
-    monkeypatch.setattr(openai, "OpenAI", offline_sdk)
-    # 即使其他测试已导入过客户端，也只使用本次测试的内存传输。
-    monkeypatch.delitem(sys.modules, "app.llm.client", raising=False)
-    monkeypatch.delattr(app.llm, "client", raising=False)
-    from app.llm import client
-
-    try:
-        yield SimpleNamespace(
-            requests=requests,
-            responses=responses,
-            waits=waits,
-            generate=client.generate_reply,
-            extract=client.request_extraction,
-        )
-    finally:
-        client.client.close()
-        del sys.modules["app.llm.client"]
-        del app.llm.client
 
 
 @pytest.fixture
@@ -256,18 +192,6 @@ def test_mixed_question_keeps_non_memory_tasks_after_denial(api, monkeypatch, ca
     api.responses.extend(
         [
             {"content": "你好，小禾。"},
-            {
-                "tool_calls": [
-                    {
-                        "id": "study",
-                        "type": "function",
-                        "function": {
-                            "name": "study_time",
-                            "arguments": '{"sessions":2,"focus_minutes":30,"break_minutes":5}',
-                        },
-                    }
-                ]
-            },
             {"content": "姓名未获授权。共 65 分钟。"},
         ]
     )
@@ -276,12 +200,12 @@ def test_mixed_question_keeps_non_memory_tasks_after_denial(api, monkeypatch, ca
     lines = iter(["/profile 小禾 数学 2", "你好", question, "取消", "/exit"])
     monkeypatch.setattr("builtins.input", lambda _: next(lines))
     main.main()
-    assert len(api.requests) == 3
-    for request in api.requests[1:]:
-        assert "小禾" not in str(request)
-        assert [t["function"]["name"] for t in request["tools"]] == ["study_time"]
-        assert "未授权" in request["messages"][0]["content"]
-    assert json.loads(api.requests[-1]["messages"][-1]["content"])["total"] == 65
+    assert len(api.requests) == 2
+    request = api.requests[-1]
+    assert "小禾" not in str(request)
+    assert "tools" not in request and "tool_choice" not in request
+    assert "未授权" in request["messages"][0]["content"]
+    assert request["messages"][-1]["content"] == question
     assert "共 65 分钟" in capsys.readouterr().out
 
 
@@ -611,23 +535,25 @@ def stream_response(*deltas, finish="stop"):
     )
 
 
-def test_stream_tool_arguments_and_correct_final_text(api):
+def test_stream_tool_arguments_and_correct_final_text(api, room_tools):
     call = {
         "index": 0,
         "id": "abc",
         "type": "function",
-        "function": {"name": "study_time", "arguments": '{"sessions":2,'},
+        "function": {"name": "room_capacity", "arguments": '{"building":1,'},
     }
-    tail = {"index": 0, "function": {"arguments": '"focus_minutes":45,"break_minutes":10}'}}
+    tail = {"index": 0, "function": {"arguments": '"room":2}'}}
     api.responses.extend(
         [
             stream_response({"tool_calls": [call]}, {"tool_calls": [tail]}, finish="tool_calls"),
-            stream_response({"reasoning_content": "隐藏信息"}, "共需", "100", " 分钟。"),
+            stream_response({"reasoning_content": "隐藏信息"}, "共有", "20", " 个座位。"),
         ]
     )
     chunks = []
-    result = api.generate([{"role": "user", "content": "算一下时间"}], on_delta=chunks.append)
-    assert result == "共需100 分钟。" and chunks == ["共需", "100", " 分钟。"]
+    result = api.generate(
+        [{"role": "user", "content": "查教室容量"}], tools=room_tools, on_delta=chunks.append
+    )
+    assert result == "共有20 个座位。" and chunks == ["共有", "20", " 个座位。"]
     assert all(req["stream"] for req in api.requests)
     assistant, tool = api.requests[1]["messages"][-2:]
     assert assistant["tool_calls"] == [
@@ -635,12 +561,12 @@ def test_stream_tool_arguments_and_correct_final_text(api):
             "id": "abc",
             "type": "function",
             "function": {
-                "name": "study_time",
-                "arguments": '{"sessions":2,"focus_minutes":45,"break_minutes":10}',
+                "name": "room_capacity",
+                "arguments": '{"building":1,"room":2}',
             },
         }
     ]
-    assert tool["tool_call_id"] == "abc" and json.loads(tool["content"])["total"] == 100
+    assert tool["tool_call_id"] == "abc" and json.loads(tool["content"])["seats"] == 20
 
 
 @pytest.mark.parametrize("reason", ["length", None, "content_filter", "tool_calls"])
@@ -654,26 +580,26 @@ def test_incomplete_stream_never_enters_context(api, reason):
     assert len(api.requests) == 1
 
 
-def test_stream_retry_before_first_token_and_discard_tool_preamble(api):
+def test_stream_retry_before_first_token_and_discard_tool_preamble(api, room_tools):
     call = {
         "index": 0,
         "type": "function",
-        "id": "calc",
+        "id": "room",
         "function": {
-            "name": "study_time",
-            "arguments": '{"sessions":1,"focus_minutes":30,"break_minutes":5}',
+            "name": "room_capacity",
+            "arguments": '{"building":1,"room":3}',
         },
     }
     api.responses.extend(
         [
             httpx.ConnectError("offline"),
-            stream_response("我来计算", {"tool_calls": [call]}, finish="tool_calls"),
-            stream_response("30分钟"),
+            stream_response("我来查询", {"tool_calls": [call]}, finish="tool_calls"),
+            stream_response("30 个座位"),
         ]
     )
     deltas = []
-    assert api.generate([], on_delta=deltas.append) == "30分钟"
-    assert deltas == ["我来计算", "", "30分钟"]
+    assert api.generate([], tools=room_tools, on_delta=deltas.append) == "30 个座位"
+    assert deltas == ["我来查询", "", "30 个座位"]
     assert api.waits == [1] and len(api.requests) == 3
 
 

@@ -39,6 +39,7 @@ class ChatSession(Base):
     # 本机账户可以没有个人资料。清除资料也不应级联删除对话。
     owner_id: Mapped[int]
     title: Mapped[str]
+    last_query: Mapped[str | None]
     updated_at: Mapped[datetime] = mapped_column(default=utc_now)
 
 
@@ -224,6 +225,10 @@ class TaskRevision(Base):
 
     __tablename__ = "task_revisions"
     __table_args__ = (
+        UniqueConstraint("interaction_id", "batch_index", name="uq_task_batch_interaction_id"),
+        UniqueConstraint("turn_id", "batch_index", name="uq_task_batch_turn_id"),
+        CheckConstraint("priority IN ('low','medium','high')", name="ck_task_priority"),
+        CheckConstraint("batch_index >= 0", name="ck_task_index"),
         CheckConstraint("status IN ('todo','doing','done','cancelled')"),
         CheckConstraint("origin IN ('manual','chat')"),
     )
@@ -238,11 +243,11 @@ class TaskRevision(Base):
     progress: Mapped[str]
     dependency: Mapped[str]
     origin: Mapped[str]
-    interaction_id: Mapped[str] = mapped_column(unique=True)
+    interaction_id: Mapped[str]
+    batch_index: Mapped[int] = mapped_column(server_default="0")
+    priority: Mapped[str] = mapped_column(server_default="medium")
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
-    turn_id: Mapped[int | None] = mapped_column(
-        ForeignKey("chat_turns.id", ondelete="SET NULL"), unique=True
-    )
+    turn_id: Mapped[int | None] = mapped_column(ForeignKey("chat_turns.id", ondelete="SET NULL"))
     archived_at: Mapped[datetime | None]
 
 
@@ -296,3 +301,48 @@ class PortraitOptOut(Base):
 
     owner_id: Mapped[int] = mapped_column(primary_key=True)
     category: Mapped[str] = mapped_column(primary_key=True)
+
+
+class SZUNoticeRow(Base):
+    """本机账号与公文编号共同确定一条记录，清除个人资料不影响收件箱。"""
+
+    __tablename__ = "szu_notices"
+    __table_args__ = (
+        Index("ix_szu_notices_owner_date", "owner_id", "listed_on"),
+        Index("ix_szu_notices_owner_read", "owner_id", "read_at"),
+    )
+
+    owner_id: Mapped[int] = mapped_column(primary_key=True)
+    notice_id: Mapped[str] = mapped_column(primary_key=True)
+    id_key: Mapped[str]
+    title: Mapped[str]
+    category: Mapped[str]
+    listed_on: Mapped[date | None]
+    event_time: Mapped[str | None]
+    location: Mapped[str | None]
+    first_seen_at: Mapped[datetime] = mapped_column(default=utc_now)
+    read_at: Mapped[datetime | None]
+    # 只在打开详情时读取，列表查询无需加载正文。
+    detail_json: Mapped[str | None] = mapped_column(deferred=True)
+
+
+class SZUSectionState(Base):
+    """每个栏目最近一次成功补抓时，首页该栏目显示的内容指纹。"""
+
+    __tablename__ = "szu_section_state"
+
+    owner_id: Mapped[int] = mapped_column(primary_key=True)
+    category: Mapped[str] = mapped_column(primary_key=True)
+    home_signature: Mapped[str]
+
+
+class SZUInboxSettings(Base):
+    """同步配置与最近一次完整检查，不保存浏览器凭据或画像文本。"""
+
+    __tablename__ = "szu_inbox_settings"
+    owner_id: Mapped[int] = mapped_column(primary_key=True)
+    interval: Mapped[int] = mapped_column(server_default="0")
+    personalized: Mapped[bool] = mapped_column(server_default="1")
+    desktop_alerts: Mapped[bool] = mapped_column(server_default="0")
+    last_sync: Mapped[datetime | None]
+    login_ref: Mapped[str | None]  # 钥匙串条目的随机标识，不含学号和密码。

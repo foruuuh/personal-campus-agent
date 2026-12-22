@@ -156,6 +156,20 @@ class Portrait:
         with self.sessions() as db:
             return db.scalar(select(stmt.exists()))
 
+    def notice_topics(self):
+        """校园消息只参考已生效的全局兴趣和目标，排除专题和仅本机查看的条目。"""
+        stmt = (
+            self._enabled(None)
+            .where(
+                PortraitEntry.category.in_(("interest", "goal")),
+                PortraitEntry.local_only.is_(False),
+                PortraitEntry.basis.in_(("confirmed", "corrected", "explicit")),
+            )
+            .order_by(PortraitEntry.updated_at.desc())
+        )
+        with self.sessions() as db:
+            return [(CATEGORIES[r.category], r.value) for r in db.scalars(stmt)]
+
     def relevant(self, plan, topic):
         """同场景、已生效，专题的设置优先于全局。本次显式需求连同一次例外都优先。"""
         wanted = set(plan.use) - {s.category for s in plan.signals}

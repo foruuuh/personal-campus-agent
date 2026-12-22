@@ -4,10 +4,13 @@ from collections.abc import Callable
 from datetime import date
 
 from app.agent import CampusAgent
+from app.campus.szu.query import register_notice_tool
+from app.campus.szu.schemas import DetailFetch
+from app.context_manager import ContextManager
 from app.memory import Extraction, MemoryAgent, MemoryManager, portrait
 from app.memory.agent import SemanticRequest
 from app.memory.tools import MemoryTurn
-from app.task_tools import TaskTurn, quick_list, task_list
+from app.task_tools import ReviewTasks, TaskTurn, quick_list, task_list
 
 
 def request_memory(instruction: str, question: str) -> Extraction:
@@ -28,6 +31,9 @@ def create_agent(
     check_cancelled: Callable[[], None] | None = None,
     interaction_id: str | None = None,
     archive: bool = False,
+    review_tasks: ReviewTasks | None = None,
+    refresh_notices: Callable[[], str] | None = None,
+    fetch_notice_detail: Callable[[str], DetailFetch] | None = None,
 ) -> CampusAgent:
     memory_agent = MemoryAgent(extract) if auto_extract else None
 
@@ -35,12 +41,6 @@ def create_agent(
         memory.pending_learning = None
         notices = []
         question = messages[-1]["content"]
-        pending, memory.pending_choice = memory.pending_choice, None
-        period = quick_list(question) if memory.board else None
-        if period:
-            # 已确认清单可直接在本机回答，连提取请求也不用发出。
-            memory.allow_context = False
-            return task_list(memory.board, date.today(), period)
         turn = MemoryTurn(
             memory,
             interaction_id=interaction_id,
@@ -48,29 +48,31 @@ def create_agent(
             confirm=confirm,
             notify=notices.append,
             memory_agent=memory_agent,
+            check_cancelled=check_cancelled,
         )
-        tasks = TaskTurn(turn, question) if memory.board else None
-        if tasks and pending and (reply := tasks.resolve_choice(pending)):
-            return reply
-        context = turn.prepare_messages(
-            messages, auto_recall=auto_recall, auto_extract=auto_extract
-        )
-        if tasks and turn.tools.is_available("list_tasks"):
-            context = [
-                {**context[0], "content": context[0]["content"] + tasks.instruction()},
-                *context[1:],
-            ]
+
+        context = ContextManager(turn, auto_recall=auto_recall, auto_extract=auto_extract)
+        period = quick_list(question) if memory.board else None
+        if period:
+            if memory.pending_choice:
+                memory.pending_action = None
+            # 明确查看清单仍可离线完成，与模型查询使用相同的筛选和引用。
+            memory.allow_context = False
+            return context.finish(task_list(memory.board, turn.today, period, working=turn.working))
+        tasks = TaskTurn(turn, question, review_tasks) if memory.board else None
+        notice_tools = register_notice_tool(turn, refresh_notices, fetch_notice_detail)
+        if tasks and memory.pending_choice and (reply := tasks.resolve_choice()):
+            return context.finish(reply)
+        prepared = context.prepare(messages)
 
         def chat_reply():
-            # 纯记忆轮次可以在本机完成，不必加载聊天客户端。
             from app.llm.client import generate_reply
 
-            current = portrait.personalize(turn, context) if auto_recall else context
-            prepared = memory.compose(current, turn.tools.schemas(), include=turn.use_history)
+            prompt = context.compose(prepared, tasks)
             if memory.context.warning:
                 notify(memory.context.warning)
             if on_delta is None:
-                return generate_reply(prepared, tools=turn.tools)
+                return generate_reply(prompt, tools=turn.tools)
 
             def preview(delta: str):
                 # 运行中工具也可能改变授权状态。最终内容始终取 respond 的返回值。
@@ -79,18 +81,20 @@ def create_agent(
                 if turn.can_preview or not delta:
                     on_delta(delta)
 
-            return generate_reply(prepared, tools=turn.tools, on_delta=preview)
+            return generate_reply(prompt, tools=turn.tools, on_delta=preview)
 
         try:
             if check_cancelled:
                 check_cancelled()
             if turn.tools.local_reply is not None:
-                return turn.tools.local_reply
+                return context.finish(turn.tools.local_reply)
             answer = turn.respond(chat_reply)
             if check_cancelled:
                 check_cancelled()
             if tasks:
                 tasks.remember_options(answer)
+            if notice_tools and turn.tools.local_reply is None:
+                answer = notice_tools.render(answer)
             if tasks and tasks.receipt:
                 answer = tasks.receipt + ("\n" + turn.write_summary if turn.write_summary else "")
             if turn.write_summary:
@@ -102,7 +106,7 @@ def create_agent(
                 memory.pending_learning = batch
             else:
                 portrait.commit(memory.portrait, batch, notify)
-            return answer
+            return context.finish(answer)
         except Exception:
             if tasks and tasks.receipt:
                 notify(tasks.receipt)

@@ -1,9 +1,6 @@
 from datetime import date, time, timedelta
 
 import pytest
-from sqlalchemy import func, select, text
-from sqlalchemy.exc import IntegrityError
-
 from app.db.database import open_database
 from app.db.models import StudyPreference, User
 from app.db.profiles import (
@@ -15,6 +12,8 @@ from app.db.profiles import (
 )
 from app.memory import MemoryManager
 from app.profile_commands import local_command
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 
 TODAY = date(2026, 12, 15)
 TOMORROW = TODAY + timedelta(days=1)
@@ -101,13 +100,13 @@ def test_local_commands(sessions):
     def run(line, yes=False):
         return local_command(memory, line, today=TODAY, confirm=lambda _: yes)
 
-    assert "缺少" in run("/study 3")
+    assert "未设置" in run("/prefs")
     assert "计算机" in run("/profile 小明 计算机 2")
     run("/prefs 21:00 45 10")
     run("/prefs 今天 22:00")
     assert "22:00" in run("/prefs 2026-12-15")
     assert "21:00" in run("/prefs 明天")
-    assert "155 分钟" in run("/study 3 今天")
+    assert "专注 45 分钟" in run("/prefs 今天")
     assert "取消" in run("/prefs 今天 reset")
     assert "21:00" in run("/prefs 今天 reset", yes=True)
     assert "取消" in run("/profile delete")
@@ -147,7 +146,7 @@ def test_chat_does_not_send_local_commands_or_saved_data(tmp_path, monkeypatch, 
         [
             "/profile 测试用户 音乐 2",
             "/prefs 21:00 45 10",
-            "/study 3",
+            "/prefs 今天",
             "你好",
             "/clear",
             "/profile",
@@ -160,5 +159,5 @@ def test_chat_does_not_send_local_commands_or_saved_data(tmp_path, monkeypatch, 
     assert requests[0][1:] == [{"role": "user", "content": "你好"}]
     assert "测试用户" not in requests[0][0]["content"]
     output = capsys.readouterr().out
-    assert "155 分钟" in output
+    assert output.count("专注 45 分钟") == 2
     assert output.count("测试用户") == 2

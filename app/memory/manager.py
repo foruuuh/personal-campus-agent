@@ -9,6 +9,7 @@ from datetime import date, time
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.campus.szu.inbox import NoticeInbox
 from app.db import claims, profiles
 from app.db.claims import MemoryClaim, SharePolicy, WriteSource
 from app.db.history import INDEPENDENT, ChatScope
@@ -26,6 +27,7 @@ from app.db.portrait import Portrait
 from app.db.tasks import TaskBoard
 from app.memory.schemas import PROFILE_FIELDS, ProfileMemory, StudyPreferences
 from app.memory.short_term import Digest, ShortTermMemory
+from app.working_memory import Focus, PausedTasks, PendingAction, PendingSelection, SavedQuery
 
 
 @dataclass(frozen=True)
@@ -65,11 +67,11 @@ class MemoryManager:
         scope: ChatScope = INDEPENDENT,
     ):
         self.context = ShortTermMemory(max_turns=max_turns, budget=budget)
-        self.pending_choice = None
         self._sessions = sessions
         self._user_id = user_id
         self.temporary = temporary
         self.portrait = Portrait(sessions, user_id) if sessions and not temporary else None
+        self.inbox = NoticeInbox(sessions, owner_id=user_id) if sessions and not temporary else None
         self.pending_learning = None
         self.allow_context = True
         self.bind_scope(scope)
@@ -77,6 +79,10 @@ class MemoryManager:
         self._source = ContextVar[WriteSource | None]("confirmed_write", default=None)
 
     def bind_scope(self, scope: ChatScope) -> None:
+        self.context_key = object()
+        self.focus: Focus | None = None
+        self.related: Focus | None = None
+        self.pending_action: PendingAction | None = None
         self.scope = INDEPENDENT if self.temporary else scope
         self.board = (
             None
@@ -90,7 +96,7 @@ class MemoryManager:
         with self._transaction() as session:
             return claims.context_epoch(session, self._user_id)
 
-    def sync_context(self) -> None:
+    def sync_context(self) -> int:
         if self._sessions and not self.temporary:
             with self._transaction() as db:
                 epoch = claims.context_epoch(db, self._user_id)
@@ -103,6 +109,7 @@ class MemoryManager:
         if self._epoch != epoch:
             self.clear_short_term()
             self._epoch = epoch
+        return epoch
 
     def resume_chat(self, chat_id: str):
         """与历史列表分页无关。只读本账户、本会话、当前权限版本允许的部分。"""
@@ -115,6 +122,8 @@ class MemoryManager:
                 raise LookupError("会话不可用")
             self._epoch = claims.context_epoch(db, self._user_id)
             self.context.chat_id = chat_id
+            if saved := SavedQuery.restore(chat.last_query, self.scope, self._epoch):
+                self.focus, self.related = saved.focus, saved.related
             row = db.get(ChatDigest, chat_id)
             if row and row.epoch == self._epoch:
                 self.context.digest = Digest(json.loads(row.notes), row.covered, row.through_id)
@@ -132,9 +141,16 @@ class MemoryManager:
                 self.context.add_turn(t.question, t.answer, t.id)
 
     def archived(self, saved):
+        self.context.chat_id = saved.id
         if self.allow_context and self.context.history:
-            self.context.chat_id = saved.id
             self.context.history[-1].turn_id = saved.turn_id
+
+    def query_snapshot(self, epoch: int) -> str | None:
+        if self.focus is None or self.temporary or epoch != self._epoch:
+            return None
+        return SavedQuery(
+            scope=self.scope, epoch=epoch, focus=self.focus, related=self.related
+        ).model_dump_json()
 
     def _persist_digest(self, chat_id, previous, digest):
         with self._transaction() as db:
@@ -180,8 +196,19 @@ class MemoryManager:
         self.context.add_turn(question, answer)
 
     def clear_short_term(self) -> None:
+        self.context_key = object()
         self.context.clear()
-        self.pending_choice = None
+        self.focus = self.related = None
+        self.pending_action = None
+
+    @property
+    def pending_choice(self) -> PendingSelection | None:
+        return self.pending_action if isinstance(self.pending_action, PendingSelection) else None
+
+    @property
+    def paused_tasks(self) -> PausedTasks | None:
+        """桌面待办卡片只读取新增表单。"""
+        return self.pending_action if isinstance(self.pending_action, PausedTasks) else None
 
     @property
     def turn_count(self) -> int:

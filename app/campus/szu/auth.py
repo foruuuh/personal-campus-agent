@@ -1,0 +1,74 @@
+"""只在学校统一认证页操作可见的密码表单。验证图片由本人填写。"""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+
+from playwright.sync_api import Page
+
+from .schemas import LoginRequired
+
+AUTH_HOST = "authserver.szu.edu.cn"
+AUTH_PATH = "/authserver/login"
+CaptchaPrompt = Callable[[bytes], str | None]
+
+
+@dataclass(frozen=True, slots=True)
+class Credentials:
+    account: str = field(repr=False)
+    password: str = field(repr=False)
+    remember: bool = False
+
+
+def official_login(url: str) -> bool:
+    target = urlsplit(url)
+    return target.scheme == "https" and target.netloc == AUTH_HOST and target.path == AUTH_PATH
+
+
+def submit_form(
+    page: Page, login: Credentials, captcha: CaptchaPrompt | None, check_active: Callable[[], None]
+) -> None:
+    # 页面含两个同名表单。只在顶层学校页面操作当前可见的那一个。
+    form = page.locator("form#pwdFromId:visible")
+
+    def verify():
+        check_active()
+        if not official_login(page.url) or not form.evaluate(
+            """f => {
+                const url = new URL(f.action)
+                return location.origin === 'https://authserver.szu.edu.cn'
+                    && f.method === "post" && url.origin === location.origin
+                    && url.pathname === location.pathname && window === window.top
+            }"""
+        ):
+            raise LoginRequired("学校认证地址不匹配，已停止登录。")
+
+    verify()
+    form.locator("#username").fill(login.account)
+    form.locator("#username").blur()
+    # 账号框失焦后认证页会更新验证码区域。
+    page.wait_for_timeout(600)
+    verify()
+    code = form.locator("#captcha")
+    if code.is_visible():
+        if not captcha:
+            raise LoginRequired("学校要求验证码，请在公文通中点击立即同步。")
+        image = form.locator("#captchaImg")
+        answer = captcha(image.screenshot(timeout=5000))
+        if not answer:
+            raise LoginRequired("已取消验证，未提交登录。")
+        verify()
+        code.fill(answer)
+    verify()
+    form.locator("#password").fill(login.password)
+    verify()
+    form.locator("#login_submit").click(timeout=10_000)
+
+
+def check_challenge(page: Page) -> None:
+    """只判断页面状态，不把可能包含个人信息的网页报错带入日志。"""
+    if page.locator("#sliderCaptchaDiv:visible, #dynamicCode:visible").count():
+        raise LoginRequired("学校要求额外身份验证，后台同步已暂停，未尝试跳过验证。")
+    errors = page.locator("form#pwdFromId:visible .item-error-tip:visible, #formErrorTip:visible")
+    if any(t.strip() for t in errors.all_text_contents()):
+        raise LoginRequired("学校未通过登录验证，请核对账号、密码或验证码后重新登录。")

@@ -1,15 +1,13 @@
 """独立记忆助手及其与聊天、授权、数据库的边界。全程离线。"""
 
-import json
 import logging
 import sys
 from datetime import date, time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import pytest
-
 import main
+import pytest
 from app.db.database import open_database
 from app.db.models import EducationLevel
 from app.memory import MemoryAgent, MemoryDraft, MemoryManager
@@ -187,14 +185,8 @@ def test_date_tool_cannot_commit_long_term_preference(memory):
     request.assert_not_called()
     name = "propose_preference_update"
     assert name in visible_tools(turn.tools)
-    assert (
-        json.loads(turn.tools.execute(name, '{"scope":"长期","study_end":"22:00"}'))["status"]
-        == "skipped"
-    )
-    assert (
-        json.loads(turn.tools.execute(name, '{"scope":"今天","study_end":"22:00"}'))["status"]
-        == "saved"
-    )
+    assert turn.tools.execute(name, '{"scope":"长期","study_end":"22:00"}').status == "skipped"
+    assert turn.tools.execute(name, '{"scope":"今天","study_end":"22:00"}').status == "saved"
     confirm.assert_called_once()
     assert memory.get_preferences(TODAY).study_end == time(22)
     assert memory.get_preferences().study_end is None

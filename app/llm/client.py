@@ -124,13 +124,17 @@ def _request(messages, tool_choice, tools: ToolRegistry, on_delta=None):
     }
     if schemas:
         options.update(tools=schemas, tool_choice=tool_choice)
-    if on_delta is not None:
-        return request_with_retry(lambda: _stream(options, on_delta))
 
     def send():
+        if not tools.permissions.current():
+            raise AgentLoopError("授权已变化，已停止本轮请求。")
+        if on_delta is not None:
+            return _stream(options, on_delta)
         return client.chat.completions.create(stream=False, **options)
 
     response = request_with_retry(send)
+    if on_delta is not None:
+        return response
 
     if not response.choices:
         raise ValueError("模型没有返回候选回复")

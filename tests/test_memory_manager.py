@@ -4,7 +4,6 @@ import json
 from datetime import date, time
 
 import pytest
-
 from app.agent import CampusAgent
 from app.db.database import open_database
 from app.db.profiles import StudySettings
@@ -54,12 +53,16 @@ def test_local_commands_and_tools_use_the_same_account(sessions):
     other.set_preferences(focus_minutes=25, break_minutes=5)
     local_command(memory, "/prefs 21:00 45 10", today=TODAY, confirm=pytest.fail)
     tools = build_chat_tools(memory, today=TODAY, confirm=lambda _: True, notify=lambda _: None)
-    result = tools.execute("get_study_preferences", '{"scope":"今天","fields":["focus_minutes"]}')
+    result = tools.execute(
+        "get_study_preferences", '{"scope":"今天","fields":["focus_minutes"]}'
+    ).content
     assert json.loads(result) == {"status": "ok", "focus_minutes": 45}
 
-    result = tools.execute("propose_preference_update", '{"scope":"今天","break_minutes":0}')
+    result = tools.execute(
+        "propose_preference_update", '{"scope":"今天","break_minutes":0}'
+    ).content
     assert json.loads(result) == {"status": "saved"}
-    assert "总计 135 分钟" in local_command(memory, "/study 3", today=TODAY, confirm=pytest.fail)
+    assert "休息 0 分钟" in local_command(memory, "/prefs 今天", today=TODAY, confirm=pytest.fail)
     assert memory.clear_preferences(TODAY) == StudySettings(time(21), 45, 10)
     assert memory.turn_count == 0
     memory.delete_profile()
@@ -85,7 +88,7 @@ def test_saved_profile_survives_failed_final_answer(sessions):
 
     def fail_after_save(messages):
         tools = build_chat_tools(memory, today=TODAY, confirm=lambda _: True, notify=lambda _: None)
-        result = tools.execute("propose_profile_update", '{"name":"小北"}')
+        result = tools.execute("propose_profile_update", '{"name":"小北"}').content
         assert json.loads(result) == {"status": "saved"}
         raise TimeoutError("模拟最终请求超时")
 

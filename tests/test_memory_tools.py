@@ -3,7 +3,6 @@ import logging
 from datetime import date, time, timedelta
 
 import pytest
-
 from app.agent import CampusAgent
 from app.db.database import open_database
 from app.db.models import User
@@ -36,7 +35,7 @@ def new_turn(memory, confirm=pytest.fail, notify=lambda message: None):
 
 
 def execute(tools, tool_name, **args):
-    return json.loads(tools.execute(tool_name, json.dumps(args)))
+    return json.loads(tools.execute(tool_name, json.dumps(args)).content)
 
 
 def call(tool_name, **args):
@@ -53,7 +52,7 @@ def call(tool_name, **args):
 
 
 def test_restart_then_plan(tmp_path, caplog):
-    """首次保存，退出程序。再次启动后模型按偏好选择计算工具。"""
+    """首次保存，退出程序。再次启动后模型读取偏好并直接回答。"""
     caplog.set_level(logging.INFO, logger="campus.trace")
     path = tmp_path / "campus.db"
     prompts = []
@@ -85,11 +84,9 @@ def test_restart_then_plan(tmp_path, caplog):
             assert len(messages) == 2
             return call(READ, scope="今天", fields=["focus_minutes", "break_minutes"])
         data = json.loads(messages[-1]["content"])
-        if messages[-1]["tool_call_id"] == READ:
-            assert data.pop("status") == "ok"
-            assert data == {"focus_minutes": 45, "break_minutes": 10}
-            return call("study_time", sessions=3, **data)
-        return {"content": f"共 {data['total']} 分钟"}
+        assert messages[-1]["tool_call_id"] == READ
+        assert data == {"status": "ok", "focus_minutes": 45, "break_minutes": 10}
+        return {"content": "共 155 分钟"}
 
     with open_database(path) as sessions:
         memory = MemoryManager(sessions, user_id=1)
@@ -100,7 +97,7 @@ def test_restart_then_plan(tmp_path, caplog):
         assert agent.chat("按我的习惯学三段要多久？") == "共 155 分钟"
         assert agent.turn_count == 1
     assert len(prompts) == 2 and "21:00" not in prompts[1] and "45" in prompts[1]
-    assert "[Tool Call] study_time" in caplog.text
+    assert f"[Tool Call] {READ}" in caplog.text
     assert "[Arguments]" not in caplog.text and "[Tool Result]" not in caplog.text
 
 

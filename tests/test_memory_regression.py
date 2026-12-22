@@ -4,7 +4,6 @@ import json
 from datetime import date
 
 import pytest
-
 from app.agent import CampusAgent
 from app.db.database import open_database
 from app.db.models import EducationLevel
@@ -61,7 +60,7 @@ def test_exclusions_block_automatic_and_explicit_tool_writes(memory, q, extract)
         ("propose_profile_update", {"major": "农业工程"}),
         ("propose_preference_update", {"scope": "长期", "break_minutes": 5}),
     ]:
-        assert json.loads(turn.tools.execute(tool, json.dumps(args)))["status"] == "skipped"
+        assert turn.tools.execute(tool, json.dumps(args)).status == "skipped"
     turn.respond(lambda: "处理好了。")
     assert memory.get_profile().major == "统计学"
     assert memory.get_preferences() == StudySettings(None, 45, 6)

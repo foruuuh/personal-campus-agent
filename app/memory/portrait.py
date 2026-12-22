@@ -22,7 +22,7 @@ def personalize(turn, messages):
         prompt = "将向模型发送以下画像，仅限本轮，不含来源原话。\n" + "\n".join(
             f"{CATEGORIES[r.category]} · {display(r)}" for r in notes
         )
-        if not turn.confirm(prompt):
+        if not turn.permissions.approve("portrait.read", prompt):
             turn.decline_portrait()
             return messages
         # 一次性分享的自述可能出现在回复里，不允许其进入摘要或普通历史。
@@ -101,12 +101,13 @@ def observations(turn, question):
             return None
         signals[slot] = item
     notes = [s for s in signals.values() if s.category != "preference"]
-    if notes and not turn.confirm(
+    if notes and not turn.permissions.approve(
+        "portrait.write",
         "将保存到「关于我」，仅在相关场景请求共享。\n"
         + "\n".join(
             f"{CATEGORIES[s.category]} · {SCENES[plan.scene]} · {'当前专题' if s.scope == 'topic' else '全局'} · {s.value}"
             for s in notes
-        )
+        ),
     ):
         return None
     if signals:

@@ -2,19 +2,22 @@
 
 import logging
 from datetime import date
-from queue import Queue
+from queue import Empty, Queue
 from threading import get_ident
+from time import monotonic
 from uuid import uuid4
 
 from openai import APIConnectionError, APIStatusError
 from PySide6.QtCore import QThread, Signal
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.campus.szu.schemas import DetailFetch
 from app.conversation import create_agent
 from app.core.budget import ContextOverflow
 from app.db.history import ChatSummary, History
 from app.memory import MemoryManager, portrait
 from app.profile_commands import local_command
+from app.task_tools import TaskReview
 from app.tool_calling import AgentLoopError
 
 
@@ -41,6 +44,9 @@ class _Trace(logging.Handler):
 
 
 class TurnWorker(QThread):
+    refresh_requested = Signal(object)
+    detail_requested = Signal(str, object)
+    task_review = Signal(object)
     approval = Signal(str)
     progress = Signal(str)
     delta = Signal(str)
@@ -78,7 +84,14 @@ class TurnWorker(QThread):
         self.approval.emit(prompt)
         return self._choices.get() and not self.isInterruptionRequested()
 
-    def decide(self, approved: bool):
+    def review_tasks(self, review: TaskReview):
+        self.check_cancelled()
+        self.task_review.emit(review)
+        selected = self._choices.get()
+        self.check_cancelled()
+        return selected or None
+
+    def decide(self, approved):
         self._choices.put(approved)
 
     def stop(self):
@@ -88,6 +101,26 @@ class TurnWorker(QThread):
     def check_cancelled(self):
         if self.isInterruptionRequested():
             raise InterruptedError
+
+    def refresh_notices(self):
+        return self._board_request(self.refresh_requested) or "同步等待超时，以下为已有的本地结果。"
+
+    def fetch_notice_detail(self, key: str) -> DetailFetch:
+        # 首次连接可能需要先恢复登录，再请求正文。
+        return self._board_request(self.detail_requested, key, timeout=85) or DetailFetch.TIMEOUT
+
+    def _board_request(self, signal, *args, timeout=45):
+        result = Queue()
+        self.check_cancelled()
+        signal.emit(*args, result)
+        deadline = monotonic() + timeout
+        while monotonic() < deadline:
+            self.check_cancelled()
+            try:
+                return result.get(timeout=0.2)
+            except Empty:
+                continue
+        return None
 
     def report(self, text: str):
         self.trace.append(text)
@@ -117,6 +150,9 @@ class TurnWorker(QThread):
                     on_delta=self.delta.emit,
                     archive=True,
                     check_cancelled=self.check_cancelled,
+                    review_tasks=self.review_tasks,
+                    refresh_notices=self.refresh_notices,
+                    fetch_notice_detail=self.fetch_notice_detail,
                 )
                 self.answer = agent.chat(self.question)
                 if self.history is not None and not self.memory.temporary:
@@ -129,6 +165,7 @@ class TurnWorker(QThread):
                             epoch=epoch,
                             scope=self.memory.scope,
                             allow_context=self.memory.allow_context,
+                            last_query=self.memory.query_snapshot(epoch),
                         )
                         self.memory.archived(self.saved)
                         portrait.commit(

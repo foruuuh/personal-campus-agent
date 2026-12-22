@@ -555,7 +555,7 @@ def test_temporary_chat_does_not_run_extractor_or_update_via_commands(ui, monkey
     finish(w)
     client.request_extraction.assert_not_called()
     tools = client.generate_reply.call_args.kwargs["tools"]
-    assert [t["function"]["name"] for t in tools.schemas()] == ["study_time"]
+    assert tools.schemas() == []
     w.compose("/prefs 20:00 30 5")
     w.submit()
     finish(w)
@@ -662,6 +662,38 @@ def test_task_panel_update_history_finish_and_reopen(ui, qt):
     assert len(w.page.memory.board.tasks(include_closed=True)) == 1
     client.generate_reply.assert_not_called()
     client.request_extraction.assert_not_called()
+
+
+def test_task_panel_relative_date_and_reversible_delete_confirm_once(ui, qt):
+    from datetime import date
+
+    from app.db.tasks import deadline
+    from app.desktop.task_panel import TaskPanel
+
+    w, client = ui
+    panel = TaskPanel(w)
+    panel.show()
+
+    def create():
+        dialog = qt.activeModalWidget()
+        dialog.title_edit.setText("交实验报告")
+        dialog.due.setText("周五")
+        assert deadline("周五", date.today()) in dialog.due_preview.text()
+        dialog.accept()
+
+    QTimer.singleShot(15, create)
+    panel.create.click()
+    assert panel.task.data.due == deadline("周五", date.today())
+    QTimer.singleShot(15, lambda: qt.activeModalWidget().reject())
+    panel.remove.click()
+    assert panel.task.active
+    QTimer.singleShot(15, lambda: qt.activeModalWidget().accept())
+    panel.remove.click()
+    assert not panel.board.tasks()
+    panel.filter.setCurrentIndex(2)
+    assert panel.task.data.title == "交实验报告" and not panel.remove.isEnabled()
+    client.generate_reply.assert_not_called()
+    panel.close()
 
 
 def test_topic_tool_save_then_local_list_never_in_next_context(ui, monkeypatch):
@@ -913,3 +945,178 @@ def test_text_file_only_enters_draft(ui, tmp_path, monkeypatch):
     assert not w.history.list_chats()
     client.generate_reply.assert_not_called()
     client.request_extraction.assert_not_called()
+
+
+def propose_todos(w, client, items=None, *, question=None, reopen=False):
+    from app.desktop.task_card import TaskCard
+    from app.tool_calling import run_with_tools
+
+    question = question or "帮我添加两条待办，周四提交材料，周三下午三点组会报告。"
+    name = "reopen_task_draft" if reopen else "propose_tasks"
+    tasks = items or [
+        {"title": "提交材料", "due": "周四", "priority": "high"},
+        {"title": "组会报告", "due": "周三 15:00"},
+    ]
+
+    def generate(context, *, tools, on_delta):
+        def request(messages, tool_choice):
+            assert tools.is_available(name) and tool_choice == "auto"
+            return {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "add",
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": json.dumps({} if reopen else {"tasks": tasks}),
+                        },
+                    }
+                ],
+            }
+
+        return run_with_tools(context, request, tools=tools)
+
+    client.generate_reply.side_effect = generate
+    w.compose(question)
+    w.submit()
+    for _ in range(200):
+        QTest.qWait(10)
+        card = w.page.findChild(TaskCard)
+        if card and card.isVisible():
+            return card
+    pytest.fail("没有显示确认卡片")
+
+
+def test_mistaken_cancel_reopens_exact_card_without_writing_or_sharing_edits(ui, qt):
+    w, client = ui
+    client.generate_reply.return_value = (
+        "组会报告、提交材料和奖学金申请，要我把这三件事记成待办吗？"
+    )
+    w.compose("帮我把手上的事情按时间排一下")
+    w.submit()
+    finish(w)
+    items = [
+        {"title": "组会报告", "due": "2026-12-23 15:00"},
+        {"title": "提交材料", "due": "2026-12-24"},
+        {"title": "奖学金申请", "due": "2026-12-25"},
+    ]
+    card = propose_todos(w, client, items, question="记吧")
+    assert "奖学金申请" in str(client.generate_reply.call_args.args)
+    one, two, three = card.rows
+    one.check.click()
+    two.pencil.click()
+    two.title.setText("本机手改过的标题")
+    two.level.menu().actions()[0].trigger()
+    QTimer.singleShot(15, lambda: qt.activeModalWidget().clear_due())
+    three.date_button.click()
+    card.cancel.click()
+    finish(w)
+    memory = w.page.memory
+    assert not memory.board.tasks() and memory.paused_tasks
+    assert "本机手改过的标题" not in str(w.history.read(w.page.chat_id))
+    reopened = propose_todos(w, client, question="点错了，记吧", reopen=True)
+    assert "本机手改过的标题" not in str(client.generate_reply.call_args.args)
+    assert "本机手改过的标题" not in str(w.page.records)
+    assert not memory.board.tasks() and "2" in reopened.confirm.text()
+    one, two, three = reopened.rows
+    assert not one.check.isChecked() and not one.date_button.isEnabled()
+    assert one.due == "2026-12-23 15:00" and three.due is None
+    assert two.title.text() == "本机手改过的标题" and two.priority == "high"
+    reopened.confirm.click()
+    finish(w)
+    assert memory.paused_tasks is None
+    saved = memory.board.tasks()
+    assert [t.data.title for t in saved] == ["本机手改过的标题", "奖学金申请"]
+    assert saved[0].data.priority == "high" and saved[1].data.due is None
+    assert client.generate_reply.call_count == 3
+
+
+def test_task_card_edit_select_and_commit_once(ui, qt, monkeypatch):
+    from app.desktop.task_panel import TaskPanel
+    from PySide6.QtCore import QDate, QTime
+
+    w, client = ui
+    monkeypatch.setattr(dialogs, "confirm", lambda *a: pytest.fail("卡片无需二次弹窗"))
+    w.resize(842, 640)
+    card = propose_todos(w, client)
+    QTest.qWait(40)
+    assert not w.page.memory.board.tasks() and not w.page.chat_id
+    assert "2" in card.confirm.text() and card.confirm.isEnabled()
+    assert not w.page.scroll.horizontalScrollBar().maximum()
+    one, two = card.rows
+    assert "全天" in one.date_button.text() and "15:00" in two.date_button.text()
+    one.check.click()
+    assert "1" in card.confirm.text() and not one.date_button.isEnabled()
+    two.check.click()
+    assert not card.confirm.isEnabled()
+    two.check.click()
+    two.pencil.click()
+    assert not two.title.isReadOnly()
+    two.title.setText("新的报告")
+    two.pencil.click()
+    two.level.menu().actions()[2].trigger()
+    assert two.priority == "low"
+
+    def edit_time():
+        editor = qt.activeModalWidget()
+        editor.day.setDate(QDate(2027, 3, 9))
+        editor.all_day.setChecked(False)
+        editor.time.setTime(QTime(14, 5))
+        editor.apply_due()
+
+    QTimer.singleShot(15, edit_time)
+    two.date_button.click()
+    assert two.due == "2027-03-09 14:05" and "14:05" in two.date_button.text()
+    card.confirm.click()
+    card.submit(True)
+    finish(w)
+    assert client.generate_reply.call_count == 1
+    (saved,) = w.page.memory.board.tasks()
+    assert (
+        saved.data.title == "新的报告"
+        and saved.data.due == "2027-03-09 14:05"
+        and saved.data.priority == "low"
+    )
+    (turn,) = w.history.read(w.page.chat_id)[0]
+    assert turn.id == saved.turn_id and not turn.allow_context and not w.page.memory.get_messages()
+    assert "新的报告" in turn.answer and "提交材料" not in turn.answer
+    assert "新的报告" not in str(w.page.records)
+    panel = TaskPanel(w)
+    assert panel.table.item(0, 3).text() == "低优先级"
+    panel.close()
+
+
+def test_task_card_edit_validation_and_cancel(ui, qt):
+    from app.db.tasks import TaskDraft
+
+    w, client = ui
+    w.page.memory.board.save(TaskDraft(title="提交材料"))
+    card = propose_todos(w, client)
+    assert not card.confirm.isEnabled() and card.error.isVisible()
+    card.edit.click()
+    one, two = card.rows
+    assert not one.title.isReadOnly() and not two.title.isReadOnly()
+    one.title.setText("")
+    assert not card.confirm.isEnabled()
+    one.title.setText(two.title.text())
+    assert not card.confirm.isEnabled()
+    one.title.setText("其他任务")
+    assert card.confirm.isEnabled()
+    card.edit.click()
+    QTimer.singleShot(15, lambda: qt.activeModalWidget().clear_due())
+    two.date_button.click()
+    assert two.due is None and "未设日期" in two.date_button.text()
+    card.cancel.click()
+    finish(w)
+    assert len(w.page.memory.board.tasks()) == 1 and not w.page.memory.focus
+    assert "暂未添加" in w.history.read(w.page.chat_id)[0][0].answer
+
+
+def test_task_card_close_while_pending_does_not_write(ui):
+    w, client = ui
+    propose_todos(w, client)
+    board = w.page.memory.board
+    w.close()
+    finish(w)
+    assert not board.tasks() and not w.isVisible()

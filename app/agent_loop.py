@@ -1,0 +1,77 @@
+"""单次用户请求内的模型决策循环。工具和模型之间只交换公开消息。"""
+
+import logging
+from collections.abc import Callable
+from time import monotonic
+
+from app.tool_executor import AgentLoopError, ToolExecutor, validate_calls
+from app.tool_registry import ToolRegistry
+
+logger = logging.getLogger("campus.trace")
+
+
+class AgentLoop:
+    def __init__(
+        self,
+        request: Callable,
+        tools: ToolRegistry,
+        *,
+        max_tool_rounds: int = 8,
+        timeout: float = 180,
+    ):
+        if max_tool_rounds < 0:
+            raise ValueError("工具轮数不能为负数")
+        if timeout <= 0:
+            raise ValueError("超时必须为正数")
+        self.request = request
+        self.tools = tools
+        self.max_tool_rounds = max_tool_rounds
+        self.timeout = timeout
+
+    def run(self, messages: list[dict]) -> str:
+        if self.tools.local_reply is not None:
+            return self.tools.local_reply
+        deadline = monotonic() + self.timeout
+
+        def checkpoint():
+            if not self.tools.permissions.current():
+                raise AgentLoopError("会话或授权已变化，请重新提问。")
+            if monotonic() >= deadline:
+                raise AgentLoopError("本轮运行已超时，请稍后重试。")
+
+        executor = ToolExecutor(self.tools, checkpoint)
+        context = list(messages)
+        previous = None
+        finish = False
+        for step in range(self.max_tool_rounds + 1):
+            checkpoint()
+            at_limit = step == self.max_tool_rounds
+            final_only = at_limit or finish or not self.tools.has_available_tools
+            logger.info("\n[Agent Loop] 第 %d 次模型请求", step + 1)
+            reply = self.request(context, tool_choice="none" if final_only else "auto")
+            checkpoint()
+            calls = reply.get("tool_calls")
+            if calls is None or calls == []:
+                text = reply.get("content")
+                if not isinstance(text, str) or not text.strip():
+                    raise AgentLoopError("模型未返回最终文本")
+                return text.strip()
+            if not isinstance(calls, list):
+                raise AgentLoopError("模型返回的工具调用列表无效")
+            if final_only:
+                if at_limit:
+                    raise AgentLoopError("已到工具轮数上限，模型仍要求调用工具")
+                # 工具耗尽后仍需识别未知调用，保留上一项已完成操作的本机回执。
+                validate_calls(calls, self.tools)
+                raise AgentLoopError("已要求直接回答，模型仍要求调用工具")
+            batch = executor.execute_batch(calls)
+            if batch.local_reply is not None:
+                return batch.local_reply
+            # 每轮新建列表，保持已经交给客户端的请求快照不变。
+            context = [*context, reply, *batch.messages]
+            # 同样的参数产生新结果时允许继续，例如重试成功或任务进展变化。
+            observation = (batch.signature, tuple(m["content"] for m in batch.messages))
+            finish = batch.cached_only or observation == previous
+            previous = observation
+
+        raise AgentLoopError("本轮未得到最终回复")

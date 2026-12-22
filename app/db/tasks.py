@@ -16,6 +16,8 @@ from app.db.claims import context_epoch
 from app.db.history import ChatScope, topic_for_owner
 from app.db.models import ChatBinding, ChatSession, ChatTurn, TaskRevision, TaskRow, Topic
 
+Priority = Literal["high", "medium", "low"]
+PRIORITY = {"high": "高优先级", "medium": "中优先级", "low": "低优先级"}
 Status = Literal["todo", "doing", "done", "cancelled"]
 STATUS = {"todo": "待开始", "doing": "进行中", "done": "已完成", "cancelled": "已取消"}
 OPEN = ("todo", "doing")
@@ -50,6 +52,7 @@ class TaskDraft(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True, strict=True)
     title: str = Field(min_length=1, max_length=100)
     status: Status = "todo"
+    priority: Priority = "medium"
     due: str | None = None
     progress: str = Field(default="", max_length=300)
     dependency: str = Field(default="", max_length=160)
@@ -102,7 +105,7 @@ class Task:
 
 def describe(data: TaskDraft, topic: str | None) -> str:
     return (
-        f"「{topic or '主聊天'}」{data.title} · {STATUS[data.status]}\n"
+        f"「{topic or '主聊天'}」{data.title} · {STATUS[data.status]} · {PRIORITY[data.priority]}\n"
         f"截止  {data.due or '未设置'}\n进展  {data.progress or '未记录'}\n"
         f"前置事项  {data.dependency or '无'}"
     )
@@ -112,6 +115,7 @@ def _snapshot(row: TaskRow, rev: TaskRevision, topic: str | None) -> Task:
     data = TaskDraft(
         title=rev.title,
         status=rev.status,
+        priority=rev.priority,
         due=rev.due,
         progress=rev.progress,
         dependency=rev.dependency,
@@ -120,6 +124,10 @@ def _snapshot(row: TaskRow, rev: TaskRevision, topic: str | None) -> Task:
     return Task(
         row.id, rev.version, data, topic, rev.created_at, rev.origin, rev.turn_id, rev.archived_at
     )
+
+
+def title_key(title: str) -> str:
+    return " ".join(title.casefold().split())
 
 
 class TaskConflict(ValueError):
@@ -169,58 +177,117 @@ class TaskBoard:
             return topic_for_owner(db, self.owner, topic_id).name
 
     def save(
-        self, data: TaskDraft, *, previous: Task | None = None, interaction_id: str | None = None
+        self,
+        data: TaskDraft,
+        *,
+        previous: Task | None = None,
+        interaction_id: str | None = None,
+        epoch: int | None = None,
     ) -> Task:
-        """只由已确认的表单或聊天预览调用。一轮聊天只接受一项变更。"""
-        topic = self.topic_name(data.topic_id)
+        return self._commit(
+            (data,),
+            previous=(previous,) if previous else (),
+            interaction_id=interaction_id,
+            epoch=epoch,
+        )[0]
+
+    def cancel_tasks(
+        self,
+        tasks: tuple[Task, ...],
+        *,
+        interaction_id: str | None = None,
+        epoch: int | None = None,
+    ) -> list[Task]:
+        """只移出当前清单。保留变更历史，任一版本失效时整批回滚。"""
+        if (
+            not tasks
+            or len({t.id for t in tasks}) != len(tasks)
+            or any(not t.active for t in tasks)
+        ):
+            raise TaskConflict("请核对要删除的未完成待办。")
+        drafts = tuple(t.data.model_copy(update={"status": "cancelled"}) for t in tasks)
+        return self._commit(drafts, previous=tasks, interaction_id=interaction_id, epoch=epoch)
+
+    def add_confirmed(
+        self, drafts: tuple[TaskDraft, ...], *, interaction_id: str, epoch: int
+    ) -> list[Task]:
+        """新建待办按卡片顺序一次提交。过期、重复或跨范围时整批回滚。"""
+        if (
+            not 1 <= len(drafts) <= 20
+            or not interaction_id
+            or any(d.status != "todo" for d in drafts)
+        ):
+            raise TaskConflict("请确认要添加的待办。")
+        if any(d.topic_id != drafts[0].topic_id for d in drafts):
+            raise TaskConflict("同一批待办只能添加到一个专题或主聊天。")
+        return self._commit(drafts, previous=(), interaction_id=interaction_id, epoch=epoch)
+
+    def _commit(
+        self,
+        drafts: tuple[TaskDraft, ...],
+        *,
+        previous: tuple[Task, ...],
+        interaction_id: str | None,
+        epoch: int | None = None,
+    ) -> list[Task]:
         operation = interaction_id or uuid4().hex
+        topics = {key: self.topic_name(key) for key in {d.topic_id for d in drafts}}
         try:
             with self.sessions.begin() as db:
+                if epoch is not None and context_epoch(db, self.owner) != epoch:
+                    raise TaskConflict("授权已变化，请重新核对待办。")
                 seen = db.execute(
-                    self._query().where(TaskRevision.interaction_id == operation)
-                ).first()
+                    self._query()
+                    .where(TaskRevision.interaction_id == operation)
+                    .order_by(TaskRevision.batch_index)
+                ).all()
                 if seen:
-                    original = _snapshot(*seen)
+                    original = [_snapshot(*r) for r in seen]
                     if (
-                        original.data != data
-                        or (previous and previous.id != original.id)
-                        or seen[0].version != original.version
+                        tuple(t.data for t in original) != drafts
+                        or (previous and [t.id for t in previous] != [t.id for t in original])
+                        or any(r[0].version != r[1].version for r in seen)
                     ):
                         raise TaskConflict("该轮已提交过其他变更。")
                     return original
-                if previous is not None:
-                    result = db.execute(
-                        self._query().where(
-                            TaskRow.id == previous.id, TaskRevision.version == TaskRow.version
-                        )
-                    ).first()
-                    if (
-                        not result
-                        or result[0].version != previous.version
-                        or result[0].topic_id != data.topic_id
-                    ):
-                        raise TaskConflict("任务已变化，请重新查看后再修改。")
-                    row = result[0]
-                    if _snapshot(*result).data == data:
-                        return _snapshot(*result)
-                else:
-                    row = TaskRow(owner_id=self.owner, topic_id=data.topic_id, version=0)
-                    db.add(row)
-                row.version += 1
-                row.open_title = (
-                    " ".join(data.title.casefold().split()) if data.status in OPEN else None
-                )
-                db.flush()
-                rev = TaskRevision(
-                    task_id=row.id,
-                    version=row.version,
-                    interaction_id=operation,
-                    origin="chat" if interaction_id else "manual",
-                    **data.model_dump(exclude={"topic_id"}),
-                )
-                db.add(rev)
-                db.flush()
-                return _snapshot(row, rev, topic)
+                saved = []
+                for index, data in enumerate(drafts):
+                    topic = topics[data.topic_id]
+                    if previous:
+                        prior = previous[index]
+                        result = db.execute(
+                            self._query().where(
+                                TaskRow.id == prior.id, TaskRevision.version == TaskRow.version
+                            )
+                        ).first()
+                        if (
+                            not result
+                            or result[0].version != prior.version
+                            or result[0].topic_id != data.topic_id
+                        ):
+                            raise TaskConflict("任务已变化，请重新查看后再修改。")
+                        row = result[0]
+                        if _snapshot(*result).data == data:
+                            saved.append(_snapshot(*result))
+                            continue
+                    else:
+                        row = TaskRow(owner_id=self.owner, topic_id=data.topic_id, version=0)
+                        db.add(row)
+                    row.version += 1
+                    row.open_title = title_key(data.title) if data.status in OPEN else None
+                    db.flush()
+                    rev = TaskRevision(
+                        task_id=row.id,
+                        version=row.version,
+                        interaction_id=operation,
+                        batch_index=index,
+                        origin="chat" if interaction_id else "manual",
+                        **data.model_dump(exclude={"topic_id"}),
+                    )
+                    db.add(rev)
+                    db.flush()
+                    saved.append(_snapshot(row, rev, topic))
+                return saved
         except IntegrityError as exc:
             raise TaskConflict("存在同名待办或重复提交，请刷新后修改已有任务。") from exc
 

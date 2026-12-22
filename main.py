@@ -73,8 +73,9 @@ def chat_loop(agent: CampusAgent | None, memory: MemoryManager, *, auto_extract:
             print("自动提取已关闭，仍可明确要求保存。")
         print("/clear  清空短期对话，保留本地资料")
     print("/portrait  查看动态画像")
+    print("/notices   查询本地公文通")
     print("/tasks  查看已确认的任务和进展")
-    print("/help   个人资料、学习偏好和时长计算")
+    print("/help   本地命令、个人资料和学习偏好")
     print("/exit   退出程序")
 
     while True:

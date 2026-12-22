@@ -5,7 +5,6 @@ import logging
 from datetime import date, time
 
 import pytest
-
 from app.db.database import open_database
 from app.db.profiles import StudySettings
 from app.memory import MemoryManager
@@ -42,7 +41,7 @@ def prepare(memory, question, request, confirm=pytest.fail, **options):
 
 
 def call(turn, tool_name, **values):
-    return json.loads(turn.tools.execute(tool_name, json.dumps(values)))["status"]
+    return turn.tools.execute(tool_name, json.dumps(values)).status
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Literal
 from uuid import uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -76,6 +76,7 @@ def context_epoch(db: Session, owner: int) -> int:
 
 
 def invalidate_context(db: Session, owner: int) -> None:
+    db.execute(update(ChatSession).where(ChatSession.owner_id == owner).values(last_query=None))
     db.execute(
         delete(ChatDigest).where(
             ChatDigest.session_id.in_(select(ChatSession.id).where(ChatSession.owner_id == owner))

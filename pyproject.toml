@@ -15,8 +15,14 @@ dependencies = [
 
 [project.optional-dependencies]
 desktop = [
+    "keyring>=25,<26 ; sys_platform == 'darwin'",
+    "personal-campus-agent[szu]",
     "pyside6-essentials>=6.8,<7",
     "qtawesome>=1.4,<2",
+]
+szu = [
+    "beautifulsoup4>=4.12,<5",
+    "playwright>=1.50,<2",
 ]
 
 [dependency-groups]

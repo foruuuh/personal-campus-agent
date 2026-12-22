@@ -78,6 +78,27 @@ class Panel(QDialog):
         caption.setWordWrap(True)
         self.body.addWidget(caption)
 
+    def setting(self, title, hint, enabled):
+        self.body.addWidget(QFrame(objectName="line"))
+        row = QHBoxLayout()
+        row.setSpacing(20)
+        text = QVBoxLayout()
+        text.setSpacing(4)
+        text.addWidget(label(title, 14, bold=True))
+        detail = label(hint, 13, MUTED)
+        detail.setWordWrap(True)
+        text.addWidget(detail)
+        row.addLayout(text, 1)
+        toggle = QCheckBox()
+        toggle.setObjectName("switch")
+        toggle.setAccessibleName(title)
+        toggle.setToolTip(title)
+        toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        toggle.setChecked(enabled)
+        row.addWidget(toggle)
+        self.body.addLayout(row)
+        return toggle
+
     def buttons(self, action=None, danger=False):
         row = QHBoxLayout()
         row.addStretch()
@@ -98,10 +119,20 @@ def confirm(parent, prompt):
     """回车、Esc 和关窗都不能意外批准一项记忆请求。"""
     sharing = prompt.startswith("将向模型发送")
     task = prompt.startswith(
-        ("将向模型发送以下画像", "将保存任务", "将向模型发送已确认任务", "将向模型发送一条任务原话")
+        (
+            "将向模型发送以下画像",
+            "将向模型发送以下公文",
+            "将以下公文标为",
+            "将保存任务",
+            "将删除 ",
+            "将向模型发送已确认任务",
+            "将向模型发送一条任务原话",
+        )
     )
     deleting = prompt.startswith(("将删除", "将清除"))
     action = "确认共享" if sharing else "确认清除" if deleting else "确认保存"
+    if deleting and task:
+        action = "确认删除"
     dialog = Panel(parent, "请核对本次操作", "shield-check")
     preview = QPlainTextEdit(prompt)
     preview.setObjectName("record")
@@ -148,24 +179,3 @@ class Preferences(Panel):
             self.local.toggled.connect(box.setDisabled)
         self.body.addSpacing(4)
         self.buttons("应用设置")
-
-    def setting(self, title, hint, enabled):
-        self.body.addWidget(QFrame(objectName="line"))
-        row = QHBoxLayout()
-        row.setSpacing(20)
-        text = QVBoxLayout()
-        text.setSpacing(4)
-        text.addWidget(label(title, 14, bold=True))
-        detail = label(hint, 13, MUTED)
-        detail.setWordWrap(True)
-        text.addWidget(detail)
-        row.addLayout(text, 1)
-        toggle = QCheckBox()
-        toggle.setObjectName("switch")
-        toggle.setAccessibleName(title)
-        toggle.setToolTip(title)
-        toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        toggle.setChecked(enabled)
-        row.addWidget(toggle)
-        self.body.addLayout(row)
-        return toggle

@@ -1,6 +1,5 @@
 """只用临时库、本地摘要和模拟模型，覆盖 7.3 与 7.4 的跨轮行为。"""
 
-import json
 import sys
 from datetime import date
 from types import SimpleNamespace
@@ -171,7 +170,7 @@ def test_ambiguous_task_followup_is_one_use_local_and_reconfirmed(sessions, mode
     confirm = Mock(return_value=True)
 
     def generate(messages, *, tools):
-        assert json.loads(tools.execute("list_tasks", "{}"))["status"] == "ok"
+        assert tools.execute("list_tasks", "{}").status == "ok"
         return "1. **交课程实验报告**\n2. 提交消融实验报告\n交的是哪一个？"
 
     model.side_effect = generate

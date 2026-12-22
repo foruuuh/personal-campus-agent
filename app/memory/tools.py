@@ -49,8 +49,10 @@ from app.memory.schemas import (
     ProfileMemory,
     StudyPreferences,
 )
-from app.tool_calling import AgentLoopError, StudyArgs, UnknownToolError, build_registry, study_time
+from app.permissions import PermissionManager
+from app.tool_calling import AgentLoopError, UnknownToolError, build_registry
 from app.tool_registry import Tool, ToolRegistry
+from app.working_memory import WorkingMemory
 
 logger = logging.getLogger("campus.trace")
 
@@ -111,28 +113,6 @@ _EXPLICIT = FieldDecision(missing="ADD", different="UPDATE")
 _SKIP = FieldDecision(missing="IGNORE", different="IGNORE")
 
 
-def _requested_total(question: str, intent: MemoryIntent, draft: MemoryDraft) -> int | None:
-    """仅核对明确要求只报总分钟数的独立问题。参数全部来自本轮核验过的习惯。"""
-    prefs = draft.preferences
-    if intent.kind != "mixed" or not {"focus_minutes", "break_minutes"} <= prefs.keys():
-        return None
-    text = "".join(question.split())
-    match = re.search(
-        r"[，,。；;](?:按这个节奏|这样|照此)?([一二两三四五六七八九十]|[1-9]\d{0,2})[轮段]"
-        r"(?:含|算上|包括)(?:中间|段间|轮间)休息(?:一共|总共|是|需要)?(?:多久|几分钟|多少分钟)"
-        r"[？?，,。](?:请)?只(?:说|给|回答)(?:分钟数|数字)[。！!]?$",
-        text,
-    )
-    if not match:
-        return None
-    count = match[1].replace("两", "二")
-    rounds = int(count) if count.isdigit() else "零一二三四五六七八九十".index(count)
-    args = StudyArgs(
-        sessions=rounds, focus_minutes=prefs["focus_minutes"], break_minutes=prefs["break_minutes"]
-    )
-    return study_time(args)["total"]
-
-
 class MemoryTurn:
     """一次提问共享授权和已查询字段。下一次提问重新创建，不跨轮复用。"""
 
@@ -146,12 +126,22 @@ class MemoryTurn:
         memory_agent: MemoryAgent | None = None,
         semantic_request: SemanticRequest | None = None,
         interaction_id: str | None = None,
+        check_cancelled: Callable[[], None] | None = None,
     ):
         self.memory = memory
+        # 独立创建工具时也先同步会话版本，再捕获查询引用和授权范围。
+        self._epoch = memory.sync_context()
+        self.working = WorkingMemory(memory.focus, memory.related)
         self.interaction_id = interaction_id or uuid4().hex
-        self._epoch = memory.context_epoch()
         self.today = today
-        self.confirm = confirm
+        context_key = memory.context_key
+        self.permissions = PermissionManager(
+            confirm,
+            current=lambda: (
+                memory.context_key is context_key and memory.context_epoch() == self._epoch
+            ),
+            check_cancelled=check_cancelled,
+        )
         self.notify = notify
         if memory_agent is not None and semantic_request is not None:
             raise ValueError("memory_agent 和 semantic_request 只需提供一个")
@@ -165,7 +155,7 @@ class MemoryTurn:
         self._prepared = False
         self.portrait = None
         self._no_portrait = False
-        self.tools = build_registry()
+        self.tools = build_registry(self.permissions)
         self._register_tools()
         self.status: MemoryStatus | None = None  # 尚未查询
         self._profile_lookup: tuple[str, ...] = ()
@@ -173,7 +163,6 @@ class MemoryTurn:
         self._skipped_after_denial: str = ""
         self._statement_only = False
         self._memory_only = False
-        self._total_minutes: int | None = None
         self._draft = MemoryDraft()
         self._plans: dict[MemoryField, FieldDecision] | None = None
         self._actions: dict[MemoryField, MemoryAction] = {}
@@ -185,7 +174,7 @@ class MemoryTurn:
         self._preferences: dict[date | None, dict] = {}
         if memory.temporary:
             self.status = MemoryStatus.DECLINED
-            self.tools.restrict_to("study_time")
+            self.tools.restrict_to()
 
     @property
     def memory_actions(self) -> dict[MemoryField, MemoryAction]:
@@ -223,7 +212,7 @@ class MemoryTurn:
     def _decline(self) -> None:
         self.status = MemoryStatus.DECLINED
         if not self._profile_lookup:
-            self.tools.restrict_to("study_time")
+            self.tools.restrict_to()
             logger.info("[Memory] DECLINED · 本轮不再使用记忆")
             return
 
@@ -235,10 +224,14 @@ class MemoryTurn:
         self.tools.finish_locally(reply)
         logger.info("[Memory] DECLINED · 未授权，本地直接回答")
 
-    def _approve(self, message: str) -> bool:
+    def _approve(self, action: str, message: str) -> bool:
         if self._blocked:
             return False
-        if not self.confirm(message):
+        if not self.permissions.approve(action, message):
+            if action.endswith(".write") and not self.permissions.current():
+                self.status = MemoryStatus.ERROR
+                self.notify("资料或权限已变化，请重新核对后再保存。")
+                return False
             self._decline()
             self.notify("已取消，本轮不再请求个人记忆授权。")
             return False
@@ -298,7 +291,7 @@ class MemoryTurn:
         if any(value is not None for value in new_prefs.values()):
             preview.append(f"学习偏好（{plan.day or '长期'}） · {_preview(new_prefs)}")
         if preview:
-            if not self._approve("将向模型发送" + "；".join(preview)):
+            if not self._approve("memory.read", "将向模型发送" + "；".join(preview)):
                 return {}
             # 确认弹窗等待期间，其他窗口可能已更正、遗忘或收紧权限。
             if not allowed():
@@ -381,7 +374,6 @@ class MemoryTurn:
                 self._draft = extract_source(intent.source)
         self._intent = intent
         self._source = intent.source
-        self._total_minutes = _requested_total(question, intent, self._draft)
         explicit = explicit_save(self._source)
         logger.info("[Memory] 本轮意图 · %s", intent.kind)
         if self._draft.profile or self._draft.preferences or self._actions:
@@ -391,8 +383,7 @@ class MemoryTurn:
             )
             if self._statement_only:
                 # 新值已由本人给出。旧值只在本地预览，无需先向模型共享。
-                self.tools.hide_from_model("get_user_profile")
-                self.tools.hide_from_model("get_study_preferences")
+                self.tools.disable("get_user_profile", "get_study_preferences")
         if self._agent_active:
             self._profile_allowed = bool(self._draft.profile)
             # 自动长期记忆由 Memory Agent 提议。只向聊天模型保留显式单日设置。
@@ -402,10 +393,13 @@ class MemoryTurn:
         else:
             self._profile_allowed = explicit or (auto_extract and bool(self._draft.profile))
             self._preference_allowed = explicit
-        if self._agent_active or not self._profile_allowed:
-            self.tools.hide_from_model("propose_profile_update")
+        if not self._profile_allowed or self._memory_only or self._defer_writes:
+            self.tools.disable("propose_profile_update")
+        elif self._agent_active:
+            # 不再向模型主动提议写入。已有的候选仍须经过草稿冲突核对和本人确认。
+            self.tools.omit_from_prompt("propose_profile_update")
         if not self._preference_allowed:
-            self.tools.hide_from_model("propose_preference_update")
+            self.tools.disable("propose_preference_update")
 
     @property
     def _defer_writes(self) -> bool:
@@ -437,7 +431,7 @@ class MemoryTurn:
             return messages
         self._prepare_writes(question, auto_extract=auto_extract, auto_recall=auto_recall)
         if self._intent.kind == "material":
-            self.tools.restrict_to("study_time")
+            self.tools.restrict_to(status="skipped")
             return messages
         if self._statement_only:
             return messages
@@ -477,7 +471,7 @@ class MemoryTurn:
             self._decline()
         data = self._read(plan, automatic=True)
         if self.status is MemoryStatus.DECLINED:
-            # 混合问题仍可计算。移除旧对话，避免带出未授权的个人资料。
+            # 只保留当前问题，模型仍可直接回答其中独立的部分。
             system = messages[0]
             return [
                 {
@@ -489,7 +483,10 @@ class MemoryTurn:
                 messages[-1],
             ]
         if self._profile_lookup:
-            self.tools.restrict_to()
+            # 已注入所需字段，聊天不再需要工具。本机按字段核查仍经 _read 授权。
+            lookups = ("get_user_profile", "get_study_preferences")
+            self.tools.restrict_to(*lookups, status="skipped")
+            self.tools.omit_from_prompt(*lookups)
             logger.info("[Memory] 仅核对个人资料，模型无需工具")
         return inject_context(messages, data)
 
@@ -565,10 +562,6 @@ class MemoryTurn:
         if self.tools.local_reply is not None and not self.memory.allow_context:
             # 任务已由本机提交或拒绝。不要在结束本轮后再次弹出记忆提议。
             return self.tools.local_reply
-        if self._total_minutes is not None and re.fullmatch(
-            r"\s*\d+\s*(?:分钟)?[。！!]?\s*", answer
-        ):
-            answer = re.sub(r"\d+", str(self._total_minutes), answer)
         if (
             self._plans is None
             and disputes_save(answer)
@@ -721,7 +714,7 @@ class MemoryTurn:
             changes = ProfileUpdate.model_validate({**changes, **self._draft.profile}).model_dump(
                 exclude_none=True
             )
-        self.tools.hide_from_model("propose_profile_update")
+        self.tools.disable("propose_profile_update")
         previous = self.memory.get_profile()
         changes, preview, unchanged = self._changes(previous, changes)
         if not changes:
@@ -729,8 +722,10 @@ class MemoryTurn:
                 return {"status": "skipped"}
             logger.info("[Memory] 个人资料无变化，跳过保存")
             return self._record_write("profile", "unchanged")
-        if not self._approve(f"将保存个人资料到本机 · {preview}"):
-            return self._record_write("profile", "cancelled")
+        if not self._approve("profile.write", f"将保存个人资料到本机 · {preview}"):
+            return self._record_write(
+                "profile", "failed" if self.status == MemoryStatus.ERROR else "cancelled"
+            )
         try:
             with self.memory.confirmed_write(self.interaction_id, self._epoch, previous, changes):
                 self.memory.update_profile(**changes)
@@ -768,7 +763,7 @@ class MemoryTurn:
             return {"status": "skipped", "reason": "偏好数值或日期范围与本轮原话不符"}
         if day is None and self._draft.preferences:
             changes = {**changes, **self._draft.preferences}
-        self.tools.hide_from_model("propose_preference_update")
+        self.tools.disable("propose_preference_update")
         previous = self.memory.get_stored_preferences(day)
         changes, preview, unchanged = self._changes(previous, changes, daily=day is not None)
         if not changes:
@@ -777,8 +772,10 @@ class MemoryTurn:
             logger.info("[Memory] 学习偏好无变化，跳过保存")
             return self._record_write("preferences", "unchanged", day)
         label = f"仅 {day}" if day else "长期"
-        if not self._approve(f"将保存到本机（{label}） · {preview}"):
-            return self._record_write("preferences", "cancelled", day)
+        if not self._approve("preferences.write", f"将保存到本机（{label}） · {preview}"):
+            return self._record_write(
+                "preferences", "failed" if self.status == MemoryStatus.ERROR else "cancelled", day
+            )
 
         try:
             with self.memory.confirmed_write(self.interaction_id, self._epoch, previous, changes):

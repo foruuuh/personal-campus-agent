@@ -7,9 +7,8 @@ from datetime import date, time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import pytest
-
 import main
+import pytest
 from app.db.database import open_database
 from app.db.models import EducationLevel
 from app.memory import FieldDecision, MemoryAgent, MemoryDraft, MemoryManager
@@ -133,10 +132,7 @@ def test_ask_followed_by_explicit_correction_needs_real_confirmation(memory, dec
     question = "我的研究方向是计算机视觉。"
     raw = decision_json((question, field), decisions={"research_direction": CLARIFY})
     turn = prepare(memory, question, raw)
-    assert (
-        json.loads(turn.tools.execute("propose_profile_update", json.dumps(field)))["status"]
-        == "skipped"
-    )
+    assert turn.tools.execute("propose_profile_update", json.dumps(field)).status == "skipped"
     answer = turn.respond(lambda: "好的。")
     assert answer.count("？") == 1 and "已保存" not in answer
     assert memory.get_profile().research_direction == "通信原理"

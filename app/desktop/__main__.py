@@ -37,6 +37,9 @@ def main():
             if window.worker:
                 window.worker.stop()
                 window.worker.wait()
+            if window.notices.worker:
+                window.notices.worker.stop()
+                window.notices.worker.wait()
             return code
     except (SQLAlchemyError, OSError):
         QMessageBox.critical(None, "启动失败", "无法打开本机数据，请检查数据库路径及文件权限。")

@@ -4,7 +4,6 @@ import json
 from datetime import date
 
 import pytest
-
 from app.agent import CampusAgent
 from app.db.database import open_database
 from app.db.models import EducationLevel
@@ -42,7 +41,7 @@ def prepare(memory, question, raw=None, confirm=pytest.fail, *, extract=True):
 
 
 def call(turn, tool, **args):
-    return json.loads(turn.tools.execute(tool, json.dumps(args)))
+    return json.loads(turn.tools.execute(tool, json.dumps(args)).content)
 
 
 def test_non_memory_messages_skip_model_without_losing_local_decision():
@@ -75,7 +74,7 @@ def test_material_blocks_extraction_and_forced_memory_tools(memory, question, ex
     memory.update_profile(name="原名", major="数学")
     memory.set_preferences(focus_minutes=30)
     turn = prepare(memory, question, extract=extract)
-    assert [t["function"]["name"] for t in turn.tools.schemas()] == ["study_time"]
+    assert turn.tools.schemas() == []
     for tool, args in (
         ("get_user_profile", {"fields": ["name"]}),
         ("get_study_preferences", {"scope": "长期", "fields": ["focus_minutes"]}),
@@ -237,7 +236,7 @@ def test_answer_veto_stops_pending_write_including_fallback(memory, semantic_jso
 
 
 @pytest.mark.parametrize("approved", [True, False])
-def test_independent_calculation_and_authorization(memory, semantic_json, approved):
+def test_numeric_reply_is_not_rewritten_during_authorization(memory, semantic_json, approved):
     fact = "我平时每段专注23分钟、休息4分钟"
     q = fact + "，五轮含中间休息是多久？只说分钟数。"
     assert plan_intent(q).source == fact
@@ -245,7 +244,7 @@ def test_independent_calculation_and_authorization(memory, semantic_json, approv
     asks = []
     turn = prepare(memory, q, raw, lambda msg: asks.append(msg) or approved)
     answer = turn.respond(lambda: "119")
-    assert answer.startswith("131\n\n") and len(asks) == 1
+    assert answer.startswith("119\n\n") and len(asks) == 1
     if approved:
         assert "已保存" in answer and memory.get_preferences() == StudySettings(None, 23, 4)
     else:

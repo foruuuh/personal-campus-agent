@@ -3,14 +3,15 @@
 from datetime import date, datetime
 from shlex import split
 
+from app.campus.szu.query import local_notices
 from app.db.models import EDUCATION_LABELS
 from app.db.portrait import BASIS, CATEGORIES, SCENES, display
 from app.memory import MemoryManager
 from app.memory.dates import parse_day
 from app.task_tools import task_list
-from app.tool_calling import StudyArgs, study_time
 
 HELP = """本地命令
+/notices [讲座] [本周] [未读] [推荐] [关键词]    在本机查询公文通
 /tasks [今天|本周|含已完成]      查看当前范围的已确认任务，默认列出未完成任务
 /portrait                       查看动态画像与依据数量
 /profile                       查看资料
@@ -21,7 +22,6 @@ HELP = """本地命令
 /prefs 今天 22:00               仅覆盖当天结束时间
 /prefs 明天                     查看指定日期的有效偏好
 /prefs 今天 reset               清除当天例外，省略日期则清除长期偏好
-/study 3 明天                   按当天偏好计算 3 段总耗时，默认今天
 日期可以用今天、明天或 YYYY-MM-DD。"""
 
 
@@ -94,6 +94,13 @@ def _prefs(memory: MemoryManager, args: list[str], today: date, confirm) -> str:
 
 def local_command(memory: MemoryManager, line: str, *, today: date, confirm) -> str:
     command, *args = split(line)
+    if command in ("/tasks", "/notices"):
+        # 用户即将看到另一张仅本机可见的清单，不能再用旧清单解析序号。
+        memory.focus = memory.related = None
+        if memory.pending_choice:
+            memory.pending_action = None
+    if command == "/notices":
+        return local_notices(memory.inbox, args, today)
     if command == "/portrait":
         store = memory.portrait
         if not store:
@@ -116,24 +123,6 @@ def local_command(memory: MemoryManager, line: str, *, today: date, confirm) -> 
         return _profile(memory, args, confirm)
     if command == "/prefs":
         return _prefs(memory, args, today, confirm)
-    if command == "/study":
-        if len(args) not in (1, 2) or not args[0].isdecimal() or int(args[0]) < 1:
-            raise ValueError("用法为 /study 段数 [日期]，段数至少为 1")
-        day = parse_day(args[1], today) if len(args) == 2 else today
-        prefs = memory.get_preferences(day)
-        if prefs.focus_minutes is None or prefs.break_minutes is None:
-            return "还缺少专注或休息时长。可用 /prefs 21:00 45 10 设置。"
-        result = study_time(
-            StudyArgs(
-                sessions=int(args[0]),
-                focus_minutes=prefs.focus_minutes,
-                break_minutes=prefs.break_minutes,
-            )
-        )
-        return (
-            f"{day} 学习 {result['study']} 分钟，段间休息共 {result['rest']} 分钟，"
-            f"总计 {result['total']} 分钟。"
-        )
     if command == "/help":
         return HELP
     return "未知命令。输入 /help 查看本地命令。"

@@ -5,14 +5,13 @@ import logging
 from datetime import date, time, timedelta
 
 import pytest
-from sqlalchemy.exc import SQLAlchemyError
-
 from app.agent import CampusAgent
 from app.db.database import open_database
 from app.memory import MemoryManager
 from app.memory.recall import MemoryStatus, RecallPlan, plan_recall
 from app.memory.tools import MemoryTurn
 from app.tool_calling import AgentLoopError, run_with_tools
+from sqlalchemy.exc import SQLAlchemyError
 
 TODAY = date(2026, 12, 15)
 TOMORROW = TODAY + timedelta(days=1)
@@ -91,7 +90,7 @@ def test_select_fields_and_scope(question, expected):
 
 
 def test_automatic_recall_then_calculation(memory, caplog, monkeypatch):
-    """第一次模型请求已有参数，只需要一次计算和第二次请求总结。"""
+    """第一次模型请求已有获得授权的偏好，模型直接回答。"""
     caplog.set_level(logging.INFO, logger="campus.trace")
     question = "按我的习惯学三段要多久？"
     prompts, requests, reads = [], [], []
@@ -104,25 +103,10 @@ def test_automatic_recall_then_calculation(memory, caplog, monkeypatch):
     def request(context, tool_choice):
         requests.append(context)
         assert tool_choice == "auto"
-        if len(requests) == 1:
-            assert payload(context) == {
-                "preferences": {"focus_minutes": 45, "break_minutes": 0},
-                "scope": str(TODAY),
-            }
-            args = {"sessions": 3, **payload(context)["preferences"]}
-            return {
-                "role": "assistant",
-                "tool_calls": [
-                    {
-                        "id": "calc",
-                        "type": "function",
-                        "function": {"name": "study_time", "arguments": json.dumps(args)},
-                    }
-                ],
-            }
-        assert context[-1]["tool_call_id"] == "calc"
-        assert context[1] == requests[0][1]
-        assert json.loads(context[-1]["content"]) == {"study": 135, "rest": 0, "total": 135}
+        assert payload(context) == {
+            "preferences": {"focus_minutes": 45, "break_minutes": 0},
+            "scope": str(TODAY),
+        }
         return {"content": "共 135 分钟"}
 
     def generate(original):
@@ -134,13 +118,13 @@ def test_automatic_recall_then_calculation(memory, caplog, monkeypatch):
     monkeypatch.setattr(memory, "get_preferences", read)
     assert CampusAgent(generate=generate, memory=memory).chat(question) == "共 135 分钟"
     assert len(prompts) == 1 and "22:00" not in prompts[0]
-    assert len(requests) == 2 and reads == [TODAY]
+    assert len(requests) == 1 and reads == [TODAY]
     assert memory.get_messages() == [
         {"role": "user", "content": question},
         {"role": "assistant", "content": "共 135 分钟"},
     ]
     assert "[Memory] 自动检索命中 2 项" in caplog.text
-    assert "[Tool Call] study_time" in caplog.text
+    assert "[Tool Call]" not in caplog.text
     assert "[Arguments]" not in caplog.text and "[Tool Result]" not in caplog.text
     assert "小北" not in str(requests) and "22:00" not in str(requests)
 
@@ -158,13 +142,15 @@ def test_mixed_recall_once_and_request_only_additional_fields(memory, monkeypatc
     with monkeypatch.context() as patch:
         patch.setattr(memory, "get_profile", pytest.fail)
         patch.setattr(memory, "get_preferences", pytest.fail)
-        assert json.loads(current.tools.execute("get_user_profile", '{"fields":["major"]}')) == {
+        assert json.loads(
+            current.tools.execute("get_user_profile", '{"fields":["major"]}').content
+        ) == {
             "status": "ok",
             "major": "数学",
         }
         result = current.tools.execute(
             "get_study_preferences", '{"scope":"明天","fields":["study_end"]}'
-        )
+        ).content
         assert json.loads(result) == {"status": "ok", "study_end": "21:00"}
         assert len(prompts) == 1
 
@@ -193,7 +179,9 @@ def test_denial_protects_against_later_tool_calls_and_history(memory, question, 
         ("get_study_preferences", {"scope": "今天", "fields": ["break_minutes"]}),
         ("propose_profile_update", {"name": "覆盖"}),
     ]:
-        assert json.loads(current.tools.execute(name, json.dumps(args))) == {"status": "cancelled"}
+        assert json.loads(current.tools.execute(name, json.dumps(args)).content) == {
+            "status": "cancelled"
+        }
     assert len(prompts) == expected_prompts
     assert memory.get_profile().name == "小北"
     assert "小北" in str(turn(memory, lambda _: True).prepare_messages(messages("我叫什么名字？")))
@@ -213,10 +201,10 @@ def test_unknown_fields_and_new_turn_use_fresh_database_values(memory):
 def test_edit_invalidates_approved_values(memory):
     current = turn(memory, lambda _: True)
     current.prepare_messages(messages("先查看原来的专业，再把我的专业改成物理。"))
-    original = current.tools.execute("get_user_profile", '{"fields":["major"]}')
+    original = current.tools.execute("get_user_profile", '{"fields":["major"]}').content
     assert json.loads(original) == {"status": "ok", "major": "数学"}
     current.tools.execute("propose_profile_update", '{"major":"物理"}')
-    result = current.tools.execute("get_user_profile", '{"fields":["major"]}')
+    result = current.tools.execute("get_user_profile", '{"fields":["major"]}').content
     assert json.loads(result) == {"status": "ok", "major": "物理"}
 
 
@@ -291,12 +279,12 @@ def test_lookup_status_is_for_the_requested_fields(memory):
     current = turn(memory, lambda _: True)
     current.prepare_messages(messages("我的专业和学院是什么？"))
     assert current.status is MemoryStatus.FOUND
-    result = current.tools.execute("get_user_profile", '{"fields":["college"]}')
+    result = current.tools.execute("get_user_profile", '{"fields":["college"]}').content
     assert json.loads(result) == {"status": "not_set"}
     assert current.status is MemoryStatus.NOT_SET
     result = current.tools.execute(
         "get_study_preferences", '{"scope":"今天","fields":["break_minutes"]}'
-    )
+    ).content
     assert json.loads(result) == {"status": "ok", "break_minutes": 0}
     assert current.status is MemoryStatus.FOUND
 
@@ -316,10 +304,10 @@ def test_read_error_stops_before_sharing_partial_results(memory, monkeypatch, ca
     assert "数学" not in caplog.text and "数据库异常细节" not in caplog.text + str(error.value)
 
 
-def test_denial_preserves_calculator_but_disables_memory(memory):
+def test_denial_hides_all_tools_for_this_turn(memory):
     current = turn(memory, lambda _: False)
     current.prepare_messages(messages("按我的习惯学三段要多久？"))
-    assert [s["function"]["name"] for s in current.tools.schemas()] == ["study_time"]
+    assert current.tools.schemas() == []
 
 
 @pytest.mark.parametrize("automatic", [True, False])
@@ -339,7 +327,7 @@ def test_explicit_opt_out_still_allows_an_unrelated_question():
     assert current.status is MemoryStatus.DECLINED
     assert current.tools.local_reply is None
     assert context[-1] == original[-1]
-    assert [s["function"]["name"] for s in current.tools.schemas()] == ["study_time"]
+    assert current.tools.schemas() == []
 
 
 def test_today_and_tomorrow_are_separate_even_with_identical_fields(memory):
@@ -406,7 +394,7 @@ def test_tool_cache_does_not_replay_a_value_after_edit_or_refusal(memory):
             {"status": "cancelled"},
             {"status": "cancelled"},
         ]
-        assert [s["function"]["name"] for s in current.tools.schemas()] == ["study_time"]
+        assert current.tools.schemas() == []
         return {"content": "已取消。"}
 
     assert run_with_tools([], request, tools=current.tools) == "已取消。"
