@@ -27,6 +27,7 @@ from app.memory.tools import MemoryTurn
 from app.tool_registry import Tool
 from app.tool_result import ToolResult
 from app.working_memory import (
+    NoticeFocus,
     PausedTasks,
     PendingAction,
     PendingDelete,
@@ -325,6 +326,9 @@ class TaskTurn:
 
     def resolve_choice(self):
         """仅明确的纯序号回应可走离线快捷入口，其他表达交给模型。"""
+        if isinstance(self.turn.working.previous, NoticeFocus):
+            # 当前展示的是公文列表，旧的待办候选不能抢先消费序号。
+            return None
         match = re.fullmatch(
             r"(?:选|选择|就是)?第?([一二两三四五六七八九]|[0-9]{1,2})(?:个|项|条)?[。！!]?",
             "".join(self.question.split()),
@@ -349,7 +353,7 @@ class TaskTurn:
 
         return call
 
-    def instruction(self):
+    def instruction(self, *, include_pending=True):
         scope = "主聊天，可查询所有专题" if self.board.scope.main else "专题聊天，仅能查询当前专题"
         text = (
             f"当前是{scope}。待办变更通过本机工具预览一次。添加、修改、删除时直接调用对应工具，"
@@ -359,7 +363,7 @@ class TaskTurn:
         if self.review_tasks and self.tools.is_available("propose_tasks"):
             text += "首次添加用 propose_tasks。改期、调整已添加项用 save_task。"
         pending = self.turn.memory.pending_action
-        if not self.turn.use_history:
+        if not include_pending or not self.turn.use_history:
             return text
         if isinstance(pending, PendingSelection) and self.tools.is_available("resolve_task_target"):
             verb = "删除" if pending.patch is None else "修改"

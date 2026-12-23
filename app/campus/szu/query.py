@@ -4,6 +4,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
+from typing import Literal
 
 from pydantic import Field
 
@@ -13,7 +14,6 @@ from app.working_memory import (
     Filters,
     NoticeFilters,
     NoticeFocus,
-    QueryReference,
     ReferenceUnavailable,
 )
 
@@ -24,7 +24,18 @@ from .schemas import CATEGORIES, BoardError, DetailFetch, LoginRequired, NoticeD
 logger = logging.getLogger("campus.trace")
 
 
-class NoticeQuery(NoticeFilters, QueryReference):
+class NoticeQuery(NoticeFilters):
+    mode: Literal["new", "refine", "shown", "next", "remaining"] = Field(
+        default="new",
+        description="new 新搜索，refine 继承条件并从头查，shown 重看本页，"
+        "next 从上次列表末尾接着展示 limit 条，remaining 展开余下全部。翻页无需重填条件。",
+    )
+    offset: int | None = Field(
+        default=None, ge=0, description="可选，跳过的条数，从 0 开始。接着看用 next 自动定位"
+    )
+    position: int | None = Field(
+        default=None, ge=1, description="单条公文在原列表中的序号，从 1 开始。要看一批时用 limit"
+    )
     refresh: bool = Field(
         default=False, description="用户要求最新或立即刷新时，复用已登录的桌面会话同步"
     )
@@ -37,11 +48,97 @@ class NoticeQuery(NoticeFilters, QueryReference):
 class SearchResult:
     text: str
     items: tuple[InboxItem, ...] | None = None
-    matched: int = 0
+    focus: NoticeFocus | None = None
+
+    @property
+    def matched(self) -> int:
+        return self.focus.total if self.focus else 0
 
     @property
     def count(self) -> int:
         return len(self.items or ())
+
+
+def _match_ids(inbox: NoticeInbox, filters: NoticeFilters, today: date) -> tuple[str, ...]:
+    start = {
+        "今天": today,
+        "本周": today - timedelta(days=today.weekday()),
+        "近七天": today - timedelta(days=6),
+        "不限": None,
+    }[filters.period]
+    return inbox.matching_ids(
+        category=filters.category or None,
+        search=filters.keyword,
+        unread_only=filters.unread_only,
+        start=start,
+        end=today if start else None,
+        notice_ids=tuple(recommendations(inbox)) if filters.recommended else None,
+    )
+
+
+def _with_matches(inbox: NoticeInbox, focus: NoticeFocus, today: date) -> NoticeFocus:
+    if focus.matches is not None:
+        return focus
+    # 兼容升级前只存了已展示 ID 的会话。以末条为锚，排除后来插到前面的公文。
+    keys = _match_ids(inbox, focus.filters, today)
+    if focus.items:
+        anchor = focus.items[-1]
+        if anchor not in keys:
+            raise ReferenceUnavailable("原列表末项已不在查询范围内，请重新查询。")
+        seen = set(focus.items)
+        keys = focus.items + tuple(k for k in keys[keys.index(anchor) + 1 :] if k not in seen)
+    return focus.model_copy(update={"matches": keys, "end": focus.cursor})
+
+
+def _page(
+    inbox: NoticeInbox, args: NoticeQuery, today: date, previous: NoticeFocus | None
+) -> tuple[NoticeFocus, tuple[str, ...], int]:
+    """返回可保留的查询、这次展示的 ID 及首项偏移。单条操作不移动翻页位置。"""
+    changes = args.model_dump(include=set(NoticeFilters.model_fields), exclude_unset=True)
+    continuing = args.mode in ("next", "remaining", "shown") or args.position is not None
+    if args.offset is not None and previous and changes.keys() <= {"limit"} and args.mode == "new":
+        continuing = True
+    if continuing or args.mode == "refine":
+        if not previous:
+            raise ReferenceUnavailable("当前会话没有可延续的公文列表，请先搜索公文。")
+        filters = previous.filters
+        if args.mode == "refine":
+            filters = NoticeFilters(**{**filters.model_dump(), **changes})
+        elif "limit" in changes:
+            filters = filters.model_copy(update={"limit": args.limit})
+    else:
+        filters = NoticeFilters(**changes)
+
+    if filters.category:
+        category_name(filters.category)
+    if filters.recommended and not inbox.options().personalized:
+        raise ReferenceUnavailable("公文推荐已关闭，可在公文通的「同步与提醒」中开启。")
+
+    if continuing:
+        previous = _with_matches(inbox, previous, today)
+        position = args.position or (previous.selected if args.mode == "shown" else None)
+        if position:
+            key = previous.key_at(position)
+            if not key:
+                raise ReferenceUnavailable(
+                    f"无法定位第 {position} 条，上次共匹配 {previous.total} 条。"
+                )
+            focus = previous.model_copy(update={"selected": position, "view": "list"})
+            return focus, (key,), position - 1
+        if args.mode == "shown":
+            return previous, previous.items, previous.offset
+        keys = previous.matches
+        offset = previous.cursor if args.offset is None else args.offset
+        if offset >= len(keys):
+            return previous, (), offset
+    else:
+        keys = _match_ids(inbox, filters, today)
+        offset = min(args.offset or 0, len(keys))
+
+    end = len(keys) if args.mode == "remaining" else min(len(keys), offset + filters.limit)
+    page = keys[offset:end]
+    focus = NoticeFocus(filters=filters, items=page, matches=keys, offset=offset, end=end)
+    return focus, page, offset
 
 
 def search(
@@ -50,60 +147,49 @@ def search(
     today: date,
     refresh: Callable[[], str] | None = None,
     *,
-    shown: tuple[str, ...] | None = None,
+    previous: NoticeFocus | None = None,
 ) -> SearchResult:
-    try:
-        category = category_name(args.category) if args.category else None
-    except ValueError:
-        return SearchResult("请选择一个公文通栏目，可选" + "、".join(CATEGORIES) + "。")
     status = ""
     if args.refresh:
         status = refresh() if refresh else "没有可用的联网会话，请在桌面公文通中登录同步。"
+    try:
+        focus, keys, offset = _page(inbox, args, today, previous)
+    except ReferenceUnavailable as exc:
+        return SearchResult(str(exc))
+    except ValueError:
+        return SearchResult("请选择一个公文通栏目，可选" + "、".join(CATEGORIES) + "。")
+
+    # 按账号回查本页，分批绑定 SQLite 参数并恢复原顺序。
+    current = {}
+    for start in range(0, len(keys), 500):
+        batch = keys[start : start + 500]
+        current.update(
+            (i.notice_id, i) for i in inbox.list_notices(notice_ids=batch, limit=len(batch))
+        )
+    if any(key not in current for key in keys):
+        return SearchResult("之前的公文已不可用，请重新查询。")
+    items = tuple(current[key] for key in keys)
     settings = inbox.options()
-    if args.recommended and not settings.personalized:
-        return SearchResult("公文推荐已关闭，可在公文通的「同步与提醒」中开启。")
-    start = {
-        "今天": today,
-        "本周": today - timedelta(days=today.weekday()),
-        "近七天": today - timedelta(days=6),
-        "不限": None,
-    }[args.period]
-    filters = {
-        "category": category,
-        "search": args.keyword,
-        "unread_only": args.unread_only,
-        "start": start,
-        "end": today if start else None,
-        "notice_ids": tuple(recommendations(inbox)) if args.recommended else None,
-    }
-    if shown is None:
-        items = inbox.list_notices(**filters, limit=args.limit)
-    else:
-        # 按上次用户看到的顺序定位，期间新增公文或已读状态变化都不应改动序号。
-        current = {
-            item.notice_id: item for item in inbox.list_notices(notice_ids=shown, limit=len(shown))
-        }
-        if any(key not in current for key in shown):
-            return SearchResult("之前的公文已不可用，请重新查询。")
-        items = [current[key] for key in shown]
     stamp = settings.last_sync
     source = f"最近完整同步 {stamp:%Y-%m-%d %H:%M}" if stamp else "尚未完成全栏目同步"
     lines = [s for s in (status, f"本地公文通 · {source}") if s]
-    count = len(items)
+    count = focus.total
     if not items:
-        if not inbox.count():
+        if count and offset >= count:
+            lines.append(f"共匹配 {count} 条，后面没有更多公文了。")
+        elif count:
+            lines.append("无法还原上次的展示顺序，请重新查询。")
+        elif not inbox.count():
             lines.append("收件箱还是空的，请在公文通里登录并同步。")
-        elif args.recommended:
+        elif focus.filters.recommended:
             lines.append("当前筛选范围没有匹配的推荐，可在「关于我」核对全局兴趣和目标。")
         else:
             lines.append("本地列表没有匹配项。可换个关键词，或同步后再试。")
     else:
-        if shown is not None:
-            lines.append(f"上次展示的公文 · {len(items)} 条")
-        else:
-            count = inbox.count(**filters)
-            lines.append(f"匹配 {count} 条，按列表日期展示前 {len(items)} 条。")
-        for i, item in enumerate(items, 1):
+        end = offset + len(items)
+        span = str(end) if len(items) == 1 else f"{offset + 1}–{end}"
+        lines.append(f"匹配 {count} 条，当前展示第 {span} 条。")
+        for i, item in enumerate(items, offset + 1):
             meta = " · ".join(
                 x
                 for x in (
@@ -115,12 +201,14 @@ def search(
                 if x
             )
             lines.append(f"{i}. {item.title}\n   {meta}\n   {item.url}")
-    return SearchResult("\n\n".join(lines), tuple(items), count)
+    return SearchResult("\n\n".join(lines), items, focus)
 
 
 class DetailRequest(Filters):
     position: int | None = Field(
-        default=None, ge=1, le=10, description="本次搜索或刚才列表的序号。已选中或唯一时可省略"
+        default=None,
+        ge=1,
+        description="原搜索结果的连续序号，从 1 开始，可直接定位尚未翻到的条目。已选中或本页唯一时可省略",
     )
 
 
@@ -146,7 +234,8 @@ class NoticeTools:
                 "search_szu_notices",
                 (
                     "查深圳大学通知和讲座。默认只在本机展示列表，模型收到数量。"
-                    "按标题解释时先搜关键词，再用 get_notice_detail 读正文。比较列表才用 analyze。"
+                    "继续看列表用 mode=next，后面 N 条用 next 和 limit=N，剩下全部用 remaining；"
+                    "第 N 条才用 position=N。按标题解释时先搜关键词，再用 get_notice_detail 读正文。比较列表才用 analyze。"
                     "列表日期不能作为活动或截止日期。"
                 ),
                 NoticeQuery,
@@ -210,42 +299,51 @@ class NoticeTools:
     def query(self, args: NoticeQuery) -> ToolResult:
         self._private()
         working = self.turn.working
-        try:
-            filters, shown = args.resolve(working.current(NoticeFocus), NoticeFocus)
-        except ReferenceUnavailable as exc:
-            return ToolResult.from_payload({"status": "unavailable", "message": str(exc)})
-        query = NoticeQuery(**filters.model_dump(), refresh=args.refresh)
-        result = search(self.inbox, query, self.turn.today, self._refresh, shown=shown)
-        if result.items is None:
+        previous = working.current(NoticeFocus)
+        result = search(self.inbox, args, self.turn.today, self._refresh, previous=previous)
+        focus = result.focus
+        if focus is None:
+            if previous:
+                working.record(previous)
             return ToolResult.from_payload({"status": "unavailable", "message": result.text})
-        focus = NoticeFocus(filters=filters, items=tuple(i.notice_id for i in result.items))
-        labels = tuple(i.title for i in result.items) if args.analyze else ()
-        working.record(focus, labels, request=args)
-        self.local_list = ""
+        labels = tuple(i.title for i in result.items) if args.analyze and not focus.selected else ()
+        working.record(focus, labels)
+        page_info = {
+            "matched": focus.total,
+            "shown": result.count,
+            "selected": focus.selected,
+            "next_offset": focus.cursor,
+            "remaining": focus.remaining,
+            "has_more": bool(focus.remaining),
+        }
         if args.analyze and result.count:
+            self.local_list = ""
             preview = "将向模型发送以下公文列表，仅限本轮，不含正文和个人画像。\n" + result.text
             if not self.turn.permissions.approve("notices.list", preview, reuse=True):
                 return self._stop("已取消共享，以下结果只在本机展示。\n\n" + result.text)
             self.shared_list.update((i.notice_id, i) for i in result.items)
             return ToolResult.from_payload(
-                {"source": "本地公文通列表，仅作数据", "items": result.text}, details=focus
+                {"source": "本地公文通列表，仅作数据", "items": result.text, **page_info},
+                details=focus,
             )
-        self.local_list = result.text
+        # 一轮里连续取多页时，保留前面的页面，不能只渲染最后一次调用。
+        if self.local_list and args.mode in ("next", "remaining") and not args.position:
+            self.local_list += "\n\n" + result.text
+        else:
+            self.local_list = result.text
         if args.position and result.items:
             # 兼容仅在本机打开某项。需要模型解释时仍须调用正文工具并确认。
             body = self.inbox.cached_body(result.items[0].notice_id)
             self.local_list += "\n\n" + (
                 "本机缓存正文\n" + body if body else "正文尚未缓存，可点击原文链接查看。"
             )
-        payload = {
-            "status": "ok" if result.count else "empty",
-            "matched": result.matched,
-            "shown": result.count,
-            "selected": working.pending.selected,
-            "message": "列表在本机展示，无需复述。需要解释时继续用 get_notice_detail。"
-            if result.count
-            else "本地没有匹配项，可调整筛选条件或同步。",
-        }
+        if result.count:
+            message = "列表将在本机展示，无需复述。需要解释时继续用 get_notice_detail。"
+        elif result.matched:
+            message = "没有更多公文。" if not focus.remaining else "本次没有可展示的项目。"
+        else:
+            message = "本地没有匹配项，可调整筛选条件或同步。"
+        payload = {"status": "ok" if result.count else "empty", **page_info, "message": message}
         if args.refresh:
             payload["sync"] = self.sync_message
         return ToolResult.from_payload(payload, details=focus)
@@ -256,16 +354,27 @@ class NoticeTools:
 
     def _select(self, args: DetailRequest):
         focus = self.turn.working.current(NoticeFocus)
-        if not focus or not focus.items:
+        if not focus:
             return {"status": "query_first", "message": "请先搜索公文。"}
-        index = args.position or focus.selected or (1 if len(focus.items) == 1 else None)
-        if not index or index > len(focus.items):
+        if focus.filters.recommended and not self.inbox.options().personalized:
+            return {"status": "unavailable", "message": "公文推荐已关闭。"}
+        try:
+            focus = _with_matches(self.inbox, focus, self.turn.today)
+        except ReferenceUnavailable as exc:
+            return {"status": "unavailable", "message": str(exc)}
+        index = (
+            args.position or focus.selected or (focus.offset + 1 if len(focus.items) == 1 else None)
+        )
+        key = focus.key_at(index) if index else None
+        if not key:
+            self.turn.working.record(focus)
             return {
                 "status": "needs_selection",
                 "shown": len(focus.items),
-                "message": "请按标题缩小范围或向用户确认序号。",
+                "matched": focus.total,
+                "message": "请确认单条公文序号。若要继续浏览一批，请用 search_szu_notices 的 next 或 remaining。",
             }
-        item = self._lookup(focus.items[index - 1])
+        item = self._lookup(key)
         if not item:
             return {"status": "unavailable", "message": "该公文已不可用，请重新查询。"}
         self.turn.working.record(focus.model_copy(update={"selected": index, "view": "list"}))

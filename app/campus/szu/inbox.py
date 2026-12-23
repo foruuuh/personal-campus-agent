@@ -186,6 +186,27 @@ class NoticeInbox:
             )
         return conditions
 
+    @staticmethod
+    def _order():
+        return (
+            Row.listed_on.desc(),
+            Row.first_seen_at.desc(),
+            func.length(Row.notice_id).desc(),
+            Row.notice_id.desc(),
+        )
+
+    def matching_ids(
+        self, *, category=None, unread_only=False, search="", notice_ids=None, start=None, end=None
+    ) -> tuple[str, ...]:
+        """只冻结本次命中顺序，不为翻页加载整箱公文或正文。"""
+        stmt = (
+            select(Row.notice_id)
+            .where(*self._filters(category, unread_only, search, False, notice_ids, start, end))
+            .order_by(*self._order())
+        )
+        with self.sessions() as db:
+            return tuple(db.scalars(stmt))
+
     def list_notices(
         self,
         *,
@@ -206,12 +227,7 @@ class NoticeInbox:
             .where(
                 *self._filters(category, unread_only, search, cached_only, notice_ids, start, end)
             )
-            .order_by(
-                Row.listed_on.desc(),
-                Row.first_seen_at.desc(),
-                func.length(Row.notice_id).desc(),
-                Row.notice_id.desc(),
-            )
+            .order_by(*self._order())
             .offset(offset)
             .limit(limit)
         )

@@ -84,7 +84,7 @@ class NoticeFilters(Filters):
     )
     unread_only: bool = False
     recommended: bool = Field(default=False, description="用户要求为我推荐或与我的方向相关时开启")
-    limit: int = Field(default=5, ge=1, le=10)
+    limit: int = Field(default=5, ge=1, description="本次展示条数。用户指定数量时照填，不是序号")
 
 
 class QueryFocus(Filters):
@@ -103,8 +103,42 @@ class TaskFocus(QueryFocus):
 class NoticeFocus(QueryFocus):
     tool: Literal["search_szu_notices"] = "search_szu_notices"
     filters: NoticeFilters
-    items: tuple[str, ...]  # 公文编号
+    items: tuple[str, ...]  # 当前页展示顺序，分析回复可能只展示部分或重新排序
     view: Literal["list", "detail"] = "list"
+    matches: tuple[str, ...] | None = None  # 完整命中序列，仅存本机。旧会话只有 items
+    offset: int = Field(default=0, ge=0)
+    end: int | None = Field(default=None, ge=0)
+    interrupted: bool = False
+
+    @property
+    def cursor(self) -> int:
+        return self.end if self.end is not None else self.offset + len(self.items)
+
+    @property
+    def total(self) -> int:
+        return len(self.matches) if self.matches is not None else len(self.items)
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.total - self.cursor)
+
+    def key_at(self, position: int) -> str | None:
+        """序号从 1 开始。当前页优先用用户看到的顺序，不能猜未能核对的编号。"""
+        if self.offset < position <= self.cursor:
+            index = position - self.offset - 1
+            return self.items[index] if index < len(self.items) else None
+        if self.matches and 1 <= position <= len(self.matches):
+            return self.matches[position - 1]
+        return None
+
+    def summary(self) -> str:
+        if self.matches is None:
+            return f"上次公文列表展示了 {len(self.items)} 条，可用 mode=next 续查。"
+        return (
+            f"公文通匹配 {self.total} 条，已翻至第 {self.cursor} 条，后面还有 {self.remaining} 条。"
+            if self.total
+            else "上次公文通查询没有匹配项。"
+        )
 
 
 Focus = TaskFocus | NoticeFocus
@@ -296,7 +330,9 @@ class WorkingMemory:
                 continue
             hints.append(
                 f"{priority} · 刚刚查过{domain}，时间范围为{focus.filters.period}，筛选字段：{fields or '无'}，"
-                f"可引用 {len(focus.items)} 项{selected}（{focus.tool}）。"
+                f"{focus.summary()}本页可引用 {len(focus.items)} 项{selected}（{focus.tool}）。"
+                "继续看列表用 mode=next，后面 N 条传 limit=N，剩余全部用 mode=remaining。"
+                "只有指定单条才用 position，沿用列表连续序号。"
             )
         if not hints:
             return ""

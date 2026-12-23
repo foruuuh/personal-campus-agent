@@ -2,6 +2,7 @@
 
 from app.memory import portrait
 from app.memory.tools import MemoryTurn
+from app.working_memory import NoticeFocus
 
 
 class ContextManager:
@@ -24,12 +25,16 @@ class ContextManager:
             turn.working.clear()
         today = turn.today
         instruction = f"\n今天是{today}，星期{'一二三四五六日'[today.weekday()]}。"
+        focus = turn.working.previous
+        browsing = isinstance(focus, NoticeFocus) and turn.tools.is_available(focus.tool)
+        event = focus.summary() if browsing else None
         if tasks and turn.tools.is_available("list_tasks"):
-            instruction += tasks.instruction()
-            if event := tasks.observation():
-                # 工具回执仅存本机。把无敏感字段的操作摘要放在旧聊天之后，
-                # 避免模型把更早的计划当成刚发生的交互。
-                current = [current[0], {"role": "assistant", "content": event}, *current[1:]]
+            instruction += tasks.instruction(include_pending=not browsing)
+            if not browsing:
+                event = tasks.observation()
+        # 只补充最近操作的摘要。后台保留的待办草稿不能覆盖正在浏览的公文。
+        if event:
+            current = [current[0], {"role": "assistant", "content": event}, *current[1:]]
         instruction += turn.working.instruction(turn.tools)
         current = [
             {**current[0], "content": current[0]["content"] + instruction},
@@ -43,6 +48,17 @@ class ContextManager:
         if current and turn.use_history and turn.working.pending:
             self.memory.focus = turn.working.finish(answer)
             self.memory.related = turn.working.secondary
+        elif (
+            current
+            and turn.use_history
+            and self.memory.allow_context
+            and isinstance(turn.working.previous, NoticeFocus)
+            and turn.working.previous.remaining
+            and not turn.working.previous.interrupted
+        ):
+            # 模型先问了一句澄清时，给接下来的补充保留一次未浏览完的列表。
+            self.memory.focus = turn.working.previous.model_copy(update={"interrupted": True})
+            self.memory.related = turn.working.related
         else:
             self.memory.focus = self.memory.related = None
         if not current:
