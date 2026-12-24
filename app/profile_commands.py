@@ -97,6 +97,7 @@ def local_command(memory: MemoryManager, line: str, *, today: date, confirm) -> 
     if command in ("/tasks", "/notices"):
         # 用户即将看到另一张仅本机可见的清单，不能再用旧清单解析序号。
         memory.focus = memory.related = None
+        memory.pending_is_latest = False
         if memory.pending_choice:
             memory.pending_action = None
     if command == "/notices":

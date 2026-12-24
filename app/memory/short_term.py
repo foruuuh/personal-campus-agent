@@ -4,6 +4,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 
 from app.core.budget import ContextBudget, estimate, fit_request, request_cost
 
@@ -14,11 +15,14 @@ log = logging.getLogger("campus.trace")
 class Exchange:
     question: str
     answer: str
+    day: date
     turn_id: int | None = None
 
-    def messages(self):
+    def messages(self, today: date | None = None):
+        # 仅对发给模型的跨日问答标明日期，保留本地原文和本轮用户输入。
+        prefix = f"【历史问答 · {self.day}】\n" if today and self.day != today else ""
         return [
-            {"role": "user", "content": self.question},
+            {"role": "user", "content": prefix + self.question},
             {"role": "assistant", "content": self.answer},
         ]
 
@@ -89,11 +93,14 @@ def summarize(old: Digest, removed: list[Exchange]) -> Digest:
                 if re.search(pattern, sentence):
                     tag = category
                     break
-            notes.append([tag if notes else "起点", excerpt(sentence)])
+            notes.append([tag if notes else "起点", f"{pair.day} · {excerpt(sentence)}"])
         answer = pair.answer.strip()
         if answer:
             notes.append(
-                ["助手追问" if answer.endswith(("？", "?")) else "助手建议", excerpt(answer)]
+                [
+                    "助手追问" if answer.endswith(("？", "?")) else "助手建议",
+                    f"{pair.day} · {excerpt(answer)}",
+                ]
             )
         if len(notes) > 64:
             notes = compact(notes)
@@ -128,8 +135,14 @@ class ShortTermMemory:
         self.chat_id = None
         self.warning = ""
 
-    def add_turn(self, user_input, assistant_output, turn_id=None):
-        self.history.append(Exchange(user_input, assistant_output, turn_id))
+    def add_turn(
+        self, user_input, assistant_output, turn_id=None, *, created_at: datetime | None = None
+    ):
+        # SQLite 的历史时间是无时区的 UTC，先转换到桌面日期再与本轮比较。
+        if created_at is not None and created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=UTC)
+        day = created_at.astimezone().date() if created_at else date.today()
+        self.history.append(Exchange(user_input, assistant_output, day, turn_id))
         if self.max_turns:
             del self.history[: -self.max_turns]
 
@@ -141,13 +154,19 @@ class ShortTermMemory:
             m for pair in self.history for m in pair.messages()
         ]
 
-    def compose(self, base, schemas=(), *, persist=None, include=True):
+    def compose(
+        self, base, schemas=(), *, persist=None, include=True, before_last=None, today=None
+    ):
         """base 中只有系统提示和已完成授权的当前问题。每次只移动完整的问答。"""
         self.warning = ""
         room = self.budget.available - request_cost(base, schemas)
         if room < 0 or not include:
             return fit_request(base, schemas, self.budget)
-        sizes = [sum(estimate(m) + 4 for m in p.messages()) for p in self.history]
+        sizes = [sum(estimate(m) + 4 for m in p.messages(today)) for p in self.history]
+        # 跨过一轮澄清的本机摘要必须位于那轮问答之前。一起计费、一起移出，
+        # 不写入可回放的原文或长期摘要。
+        if before_last and sizes:
+            sizes[-1] += estimate(before_last) + 4
         total = sum(sizes)
         allowance = min(3200, room // 3)
         digest = self.digest.message(allowance)
@@ -176,7 +195,12 @@ class ShortTermMemory:
         digest = self.digest.message(min(room - total, allowance))
         if self.digest.notes and not digest:
             self.warning = "本轮可用空间不足，早期摘要暂未带入。"
-        messages = [base[0], *digest, *(m for p in recent for m in p.messages()), *base[1:]]
+        messages = [base[0], *digest]
+        for pair in recent:
+            if before_last and pair is recent[-1]:
+                messages.append(before_last)
+            messages.extend(pair.messages(today))
+        messages.extend(base[1:])
         if self.digest.covered:
             log.info(
                 "[Context] 估计输入 %d / %d tokens · 保留 %d 轮原文",

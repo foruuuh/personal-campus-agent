@@ -15,6 +15,8 @@ def main():
     parser = argparse.ArgumentParser(description="个人校园助手桌面版")
     parser.add_argument("--local", action="store_true", help="仅使用本地命令")
     args = parser.parse_args()
+    # 荔园小巴使用按需加载的 Qt WebEngine，需在创建 QApplication 前启用。
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv[:1])
     app.setApplicationName("校园助手")
     app.styleHints().setColorScheme(Qt.ColorScheme.Light)

@@ -67,8 +67,8 @@ class TaskFilters(Filters):
     title: str = Field(default="", max_length=100, description="任务标题关键词，不确定时留空")
     topic: str = Field(default="", max_length=40, description="主聊天可限定已有专题名称")
     include_closed: bool = False
-    period: Literal["全部", "今天", "本周"] = Field(
-        default="全部", description="今天或本周内到期，含逾期。不限截止日期用全部"
+    period: Literal["全部", "今天", "本周", "逾期"] = Field(
+        default="全部", description="今天或本周内到期，含逾期。逾期仅指今天之前到期且未完成"
     )
 
 
@@ -98,6 +98,37 @@ class TaskFocus(QueryFocus):
     items: tuple[TaskRef, ...]  # 按展示顺序保存任务编号及版本
     operation: Literal["list", "add", "update", "delete"] = "list"
     last_changed: TaskRef | None = None  # 近期改动可能不在上次清单中
+    # 查询目的由模型给出，只用于衔接对话，不表示已执行、已授权或已进入确认流程。
+    purpose: Literal["read", "delete", "update"] | None = None  # 本机快捷清单无模型调用
+    interrupted: bool = False
+
+    @property
+    def displayed(self) -> tuple[TaskRef, ...]:
+        # 点击单条后 items 仍保留整张表供按序号追问，但本轮只展示了这一条。
+        if self.selected:
+            return self.items[self.selected - 1 : self.selected]
+        return self.items
+
+    @property
+    def can_resume(self) -> bool:
+        return (
+            self.operation == "list"
+            and self.purpose is not None
+            and bool(self.displayed)
+            and not self.interrupted
+        )
+
+    def summary(self) -> str:
+        if self.operation == "add":
+            return f"已确认新增 {len(self.items)} 项，已写入待办。现在可以直接修改已有任务。"
+        if self.operation == "update":
+            return "刚刚已修改一项待办。可以按名称继续修改其他任务，原清单顺序保持不变。"
+        if self.operation == "delete":
+            return f"已将 {len(self.items)} 项待办移至已取消。"
+        goal = {"delete": "准备删除", "update": "准备修改"}.get(self.purpose, "查看")
+        count = len(self.displayed)
+        objects = f"本机可定位 {count} 项" if count else "未能定位可引用的条目"
+        return f"上轮待办查询（{goal}，范围为{self.filters.period}），{objects}。尚未执行变更。"
 
 
 class NoticeFocus(QueryFocus):
@@ -121,6 +152,10 @@ class NoticeFocus(QueryFocus):
     @property
     def remaining(self) -> int:
         return max(0, self.total - self.cursor)
+
+    @property
+    def can_resume(self) -> bool:
+        return bool(self.remaining) and not self.interrupted
 
     def key_at(self, position: int) -> str | None:
         """序号从 1 开始。当前页优先用用户看到的顺序，不能猜未能核对的编号。"""
@@ -225,6 +260,7 @@ class WorkingMemory:
     secondary: Focus | None = None
     secondary_labels: tuple[str, ...] = ()
     labels: tuple[str, ...] = ()
+    deferred: bool = False  # 本轮刚展示了待办选择或暂缓了操作
 
     def current(self, kind: type[TaskFocus] | type[NoticeFocus]) -> Focus | None:
         # 同一轮搜索结果优先；跨工具追问仍可找回另一类引用。
@@ -322,11 +358,24 @@ class WorkingMemory:
                     "update": "已修改待办，保留原清单顺序",
                     "delete": "已删除待办，引用指向已取消项",
                 }[focus.operation]
+                if focus.interrupted:
+                    event = "前面展示的待办仍可定位，只有用户回到此话题时才参考"
                 hints.append(
                     f"{priority} · {event}，时间范围为{focus.filters.period}，"
                     f"本机清单可引用 {len(focus.items)} 项，仅代表展示过的对象。"
                     "用户点名时只传 target_title，勿猜编号。明确序号才用 position。"
                 )
+                if focus is self.previous and focus.operation == "list" and focus.displayed:
+                    if focus.purpose == "delete":
+                        hints.append(
+                            '当时准备删除，尚未变更。用户确认这组目标时用 delete_tasks(targets="shown") 预览。'
+                        )
+                    elif focus.purpose == "update":
+                        hints.append("当时准备修改，尚未变更。")
+                    elif focus.interrupted:
+                        hints.append(
+                            '若用户回到待办并要求删除这组，用 delete_tasks(targets="shown") 让用户在本机核对，无需重报标题。'
+                        )
                 continue
             hints.append(
                 f"{priority} · 刚刚查过{domain}，时间范围为{focus.filters.period}，筛选字段：{fields or '无'}，"

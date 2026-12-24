@@ -352,7 +352,7 @@ def test_temporary_outage_retries_next_tick_in_same_session(ui):
     client.login.assert_called_once()
 
 
-def test_chat_worker_refresh_uses_existing_session_without_replaying_notices(ui, monkeypatch):
+def test_chat_worker_refresh_uses_existing_session_and_keeps_visible_list(ui, monkeypatch):
     import sys
     from types import SimpleNamespace
 
@@ -367,9 +367,10 @@ def test_chat_worker_refresh_uses_existing_session_without_replaying_notices(ui,
     )
 
     def request(messages, tool_choice):
-        assert "量子光学新讲座" not in str(messages)
         if messages[-1]["role"] == "tool":
+            assert "量子光学新讲座" in messages[-1]["content"]
             return {"content": "已查到讲座。"}
+        assert "量子光学新讲座" not in str(messages)
         return {
             "role": "assistant",
             "tool_calls": [
@@ -396,7 +397,8 @@ def test_chat_worker_refresh_uses_existing_session_without_replaying_notices(ui,
     worker = w.worker
     until(lambda: w.worker is None)
     assert "量子光学新讲座" in worker.answer and "已同步公文通" in worker.answer
-    assert w.page.memory.turn_count == 0 and panel.inbox.unread_count() == 4
+    assert w.page.memory.get_messages()[-1]["content"] == worker.answer
+    assert panel.inbox.unread_count() == 4
     assert client.get_latest.call_count == 2 and client.login.call_count == 1
     factory.assert_called_once()
 
@@ -620,7 +622,8 @@ def test_agent_peeks_uncached_body_on_worker_without_opening_or_marking_read(ui,
     until(lambda: w.worker is None)
     assert not worker.failed and "视觉学习研讨会" in worker.answer
     assert "invalid.example" not in str(calls[:-1]) and "invalid.example" in str(calls[-1])
-    assert approval.call_count == 1 and "invalid.example" in approval.call_args.args[1]
+    approval.assert_not_called()
+    assert w.page.memory.get_messages()[-1]["content"] == worker.answer
     assert panel.inbox.unread_count() == 3 and panel.inbox.cached_body("3")
     assert panel.views.currentWidget() == initial and not panel.busy
     client.get_detail.assert_called_once()

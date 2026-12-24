@@ -137,6 +137,7 @@ class MemoryTurn:
         context_key = memory.context_key
         self.permissions = PermissionManager(
             confirm,
+            personal_mode=memory.personal_mode,
             current=lambda: (
                 memory.context_key is context_key and memory.context_epoch() == self._epoch
             ),
@@ -152,6 +153,7 @@ class MemoryTurn:
             else memory_agent
         )
         self._agent_active = False
+        self._analysis_failed = False
         self._prepared = False
         self.portrait = None
         self.portrait_only = False
@@ -190,11 +192,20 @@ class MemoryTurn:
 
     @property
     def use_history(self):
-        return self.memory.temporary or (not self._blocked and self._intent.kind != "blocked")
+        # 提取服务失败只停止本轮学习。显式禁用、授权失败仍隔离历史。
+        return self.memory.temporary or (
+            not self._blocked and (self._intent.kind != "blocked" or self._analysis_failed)
+        )
 
     @property
     def epoch(self):
         return self._epoch
+
+    def use_local_data(self) -> None:
+        """运行记录只显示工具名。个人模式下，最终问答照常进入本会话。"""
+        self.tools.hide_details()
+        if not self.memory.personal_mode:
+            self.memory.allow_context = False
 
     @property
     def can_personalize(self):
@@ -382,8 +393,9 @@ class MemoryTurn:
                 )
 
             result = self._memory_agent.analyze(question, need_scene=need_scene)
+            self._analysis_failed = result.status == "failed"
             self.portrait = result.portrait
-            if result.intent.kind == "blocked" and result.status != "failed":
+            if result.intent.kind == "blocked" and not self._analysis_failed:
                 self.memory.allow_context = False
             intent, self._draft = result.intent, result.draft
             self._plans = result.decisions
@@ -593,7 +605,7 @@ class MemoryTurn:
             if self._draft.profile and "profile" not in self._receipts:
                 message += "本轮个人资料未更新。"
             return self.write_summary + message
-        if self.tools.local_reply is not None and not self.memory.allow_context:
+        if self.tools.local_reply is not None:
             # 任务已由本机提交或拒绝。不要在结束本轮后再次弹出记忆提议。
             return self.tools.local_reply
         if (

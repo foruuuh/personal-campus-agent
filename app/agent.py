@@ -51,7 +51,7 @@ class CampusAgent:
         if self._prepare_context:
             messages = self._memory.compose(messages)
         answer = self._generate(messages)
-        # 本轮授权的任务或原话可能出现在回答中。只在本机展示，后续需要重新授权。
+        # 普通工具问答也按原顺序保留。单次授权的跨会话原话不进入后续上下文。
         if self._memory.allow_context:
             self._memory.add_turn(question, answer)
         return answer

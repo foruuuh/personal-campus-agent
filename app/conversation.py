@@ -6,6 +6,7 @@ from datetime import date
 from app.agent import CampusAgent
 from app.campus.szu.query import register_notice_tool
 from app.campus.szu.schemas import DetailFetch
+from app.campus.szu.shuttle import ShuttleService, ShuttleWatch, register_shuttle_tools
 from app.context_manager import ContextManager
 from app.memory import Extraction, MemoryAgent, MemoryManager, portrait
 from app.memory.agent import SemanticRequest
@@ -34,8 +35,11 @@ def create_agent(
     review_tasks: ReviewTasks | None = None,
     refresh_notices: Callable[[], str] | None = None,
     fetch_notice_detail: Callable[[str], DetailFetch] | None = None,
+    shuttle: ShuttleService | None = None,
+    shuttle_watch: ShuttleWatch | None = None,
 ) -> CampusAgent:
     memory_agent = MemoryAgent(extract) if auto_extract else None
+    shuttle = shuttle or ShuttleService()
 
     def generate(messages):
         memory.pending_learning = None
@@ -58,10 +62,11 @@ def create_agent(
             if memory.pending_choice:
                 memory.pending_action = None
             # 明确查看清单仍可离线完成，与模型查询使用相同的筛选和引用。
-            memory.allow_context = False
+            turn.use_local_data()
             return context.finish(task_list(memory.board, turn.today, period, working=turn.working))
         tasks = TaskTurn(turn, question, review_tasks) if memory.board else None
         notice_tools = register_notice_tool(turn, refresh_notices, fetch_notice_detail)
+        register_shuttle_tools(turn.tools, shuttle, shuttle_watch)
         if tasks and memory.pending_choice and (reply := tasks.resolve_choice()):
             return context.finish(reply)
         prepared = context.prepare(messages)

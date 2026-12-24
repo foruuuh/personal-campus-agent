@@ -88,6 +88,10 @@ class Task:
     def active(self):
         return self.data.status in OPEN
 
+    def overdue(self, today: date) -> bool:
+        """与「正在做」的日期标记一致，今天截止的任务不算逾期。"""
+        return self.active and self.data.due is not None and self.data.due[:10] < today.isoformat()
+
     @property
     def recorded(self) -> str:
         return self.created_at.replace(tzinfo=UTC).astimezone().strftime("%Y-%m-%d %H:%M")
@@ -103,10 +107,10 @@ class Task:
         }
 
 
-def describe(data: TaskDraft, topic: str | None) -> str:
+def describe(data: TaskDraft, topic: str | None, *, due_label: str | None = None) -> str:
     return (
         f"「{topic or '主聊天'}」{data.title} · {STATUS[data.status]} · {PRIORITY[data.priority]}\n"
-        f"截止  {data.due or '未设置'}\n进展  {data.progress or '未记录'}\n"
+        f"截止  {due_label or data.due or '未设置'}\n进展  {data.progress or '未记录'}\n"
         f"前置事项  {data.dependency or '无'}"
     )
 
@@ -292,13 +296,20 @@ class TaskBoard:
             raise TaskConflict("存在同名待办或重复提交，请刷新后修改已有任务。") from exc
 
     def read_source(
-        self, task: Task, confirm: Callable[[str], bool], *, for_model: bool
+        self,
+        task: Task,
+        confirm: Callable[[str], bool],
+        *,
+        for_model: bool,
+        current_chat: str | None = None,
     ) -> str | None:
-        """先查归属和时间。批准前 SQL 不选择 question、answer 或聊天标题。"""
+        """原话已在当前会话可回放时可直接读取。其余情况先核对来源再询问。"""
         stmt = self._accessible(
             select(
                 TaskRevision.interaction_id,
                 ChatTurn.id,
+                ChatTurn.session_id,
+                ChatTurn.allow_context,
                 ChatTurn.created_at,
                 Topic.name,
                 ChatTurn.context_epoch,
@@ -327,7 +338,8 @@ class TaskBoard:
             if for_model
             else "仅在本机打开一条任务原话，不发送给模型"
         )
-        if not confirm(
+        in_context = current_chat == meta.session_id and (not for_model or meta.allow_context)
+        if not in_context and not confirm(
             f"{purpose}\n来源  {meta.name or '主聊天'} · {when} · 问答 #{meta.id}\n"
             "只读取你当时发送的整条消息，可能包括其他私人内容。"
         ):
@@ -337,7 +349,10 @@ class TaskBoard:
                 raise LookupError("原话的使用权限已变化。")
             question = db.scalar(
                 stmt.with_only_columns(ChatTurn.question).where(
-                    TaskRevision.interaction_id == meta.interaction_id, ChatTurn.id == meta.id
+                    TaskRevision.interaction_id == meta.interaction_id,
+                    ChatTurn.id == meta.id,
+                    ChatTurn.session_id == meta.session_id,
+                    ChatTurn.allow_context == meta.allow_context,
                 )
             )
             if question is None:

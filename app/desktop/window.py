@@ -33,9 +33,11 @@ from app.desktop import dialogs
 from app.desktop.memory_panel import MemoryPanel
 from app.desktop.notice_panel import NoticePanel
 from app.desktop.runtime import TurnWorker
+from app.desktop.shuttle_panel import ShuttlePanel
 from app.desktop.long_term import Organizer
 from app.desktop.task_card import TaskCard
 from app.desktop.task_panel import TaskPanel
+from app.desktop.theme import COLORS, HEADER_HEIGHT, apply_theme, school_badge, school_icon
 from app.desktop.widgets import (
     ACCENT,
     HERE,
@@ -59,7 +61,9 @@ def shadow(widget, radius, y, alpha):
     effect = QGraphicsDropShadowEffect(widget)
     effect.setBlurRadius(radius)
     effect.setOffset(0, y)
-    effect.setColor(QColor(52, 61, 102, alpha))
+    color = QColor(COLORS["shadow"])
+    color.setAlpha(alpha)
+    effect.setColor(color)
     widget.setGraphicsEffect(effect)
 
 
@@ -76,15 +80,11 @@ class Window(QWidget):
         self.closing = False
         self.organizer = Organizer(self, sessions)
         self.setWindowTitle("校园助手")
-        self.setWindowIcon(QIcon(str(HERE / "academy.svg")))
+        self.setWindowIcon(school_icon())
         self.setObjectName("window")
         self.resize(1216, 827)
         self.setMinimumSize(842, 606)
-        self.setStyleSheet(
-            (HERE / "style.qss")
-            .read_text(encoding="utf-8")
-            .replace(":campus/", HERE.as_posix() + "/")
-        )
+        apply_theme(self)
         self.pages = QStackedWidget()
         self.rail = self.sidebar()
         self.body = QVBoxLayout()
@@ -92,15 +92,14 @@ class Window(QWidget):
         self.chat_header = self.header()
         self.body.addWidget(self.chat_header)
         self.inbox_header = QFrame(objectName="head")
-        self.inbox_header.setFixedHeight(69)
+        self.inbox_header.setFixedHeight(HEADER_HEIGHT)
         toolbar = QHBoxLayout(self.inbox_header)
         toolbar.setContentsMargins(24, 0, 20, 0)
         toolbar.addWidget(
             button("list", "", "展开或收起侧栏  ⌘B", self.toggle_sidebar, color=MUTED, size=21)
         )
-        toolbar.addWidget(label("校园助手", 16, "#263849", bold=True))
-        toolbar.addWidget(glyph("caret-right", "#9da6b4", 17))
-        toolbar.addWidget(label("公文通", 16, "#384f79", bold=True))
+        toolbar.addWidget(glyph("bell", ACCENT, 22))
+        toolbar.addWidget(label("公文通", 18, bold=True))
         toolbar.addStretch()
         toolbar.addWidget(
             button(
@@ -128,6 +127,26 @@ class Window(QWidget):
         self.alert_timeout = QTimer(self, singleShot=True, interval=25_000)
         self.alert_timeout.timeout.connect(self.alert.hide)
         self.body.addWidget(self.alert)
+        self.shuttle_alert = button(
+            "bus",
+            "荔园小巴",
+            "打开实时地图",
+            self.open_shuttle,
+            role="noticeAlert",
+            color=ACCENT,
+            size=16,
+        )
+        self.shuttle_alert.hide()
+        self.shuttle_timeout = QTimer(self, singleShot=True, interval=60_000)
+        self.shuttle_timeout.timeout.connect(self.shuttle_alert.hide)
+        self.body.addWidget(self.shuttle_alert)
+        self.shuttle = ShuttlePanel()
+        self.shuttle.hide()
+        self.shuttle.sidebar.connect(self.toggle_sidebar)
+        self.shuttle.dismissed.connect(self.close_shuttle)
+        self.shuttle.waiting.connect(self.shuttle_badge.setVisible)
+        self.shuttle.alert.connect(self.show_shuttle_alert)
+        self.body.addWidget(self.shuttle, 1)
         self.content = QWidget()
         self.content.setMaximumWidth(1024)
         column = QVBoxLayout(self.content)
@@ -162,7 +181,7 @@ class Window(QWidget):
         self.notices.dismissed.connect(self.close_notices)
         self.notices.stopped.connect(self.notices_stopped)
         self.notices.hide()
-        shadow(self.notices, 17, 4, 24)
+        shadow(self.notices, 12, 3, 10)
         self.notice_dock = QVBoxLayout()
         self.notice_dock.setContentsMargins(0, 0, 0, 0)
         self.notice_dock.addWidget(self.notices)
@@ -171,15 +190,14 @@ class Window(QWidget):
             self.update_unread(self.notices.inbox.unread_count())
         except SQLAlchemyError:
             self.notice_badge.hide()
-        self.body.addLayout(middle, 1)
+        self.chat_area = QWidget()
+        middle.setContentsMargins(0, 0, 0, 0)
+        self.chat_area.setLayout(middle)
+        self.body.addWidget(self.chat_area, 1)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        row.addSpacing(9)
-        left = QVBoxLayout()
-        left.setContentsMargins(0, 9, 0, 9)
-        left.addWidget(self.rail)
-        row.addLayout(left)
+        row.addWidget(self.rail)
         row.addLayout(self.body, 1)
         chats = self.history.list_chats()
         main = next((chat for chat in chats if chat.scope.main), None)
@@ -212,23 +230,23 @@ class Window(QWidget):
     def sidebar(self):
         rail = QFrame()
         rail.setObjectName("rail")
-        rail.setFixedWidth(228)
-        shadow(rail, 19, 4, 32)
-        column = QVBoxLayout(rail)
-        column.setContentsMargins(12, 17, 12, 10)
-        column.setSpacing(5)
-        brand = QHBoxLayout()
-        brand.setContentsMargins(2, 0, 0, 0)
-        brand.setSpacing(9)
-        brand.addWidget(avatar("academy", 39))
-        title = QVBoxLayout()
-        title.setSpacing(1)
-        title.addWidget(label("校园助手", 21, "#173144", bold=True))
-        title.addWidget(label("Campus AI Agent · 智能学术空间", 10, "#555f74"))
-        brand.addLayout(title)
-        brand.addStretch()
-        column.addLayout(brand)
-        column.addSpacing(19)
+        rail.setFixedWidth(236)
+        layout = QVBoxLayout(rail)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        brand = QFrame(objectName="head")
+        brand.setFixedHeight(HEADER_HEIGHT)
+        masthead = QHBoxLayout(brand)
+        masthead.setContentsMargins(20, 0, 12, 0)
+        masthead.setSpacing(11)
+        masthead.addWidget(school_badge(44))
+        masthead.addWidget(label("校园助手", 21, bold=True))
+        masthead.addStretch()
+        layout.addWidget(brand)
+        column = QVBoxLayout()
+        column.setContentsMargins(14, 16, 14, 10)
+        column.setSpacing(4)
+        layout.addLayout(column, 1)
         self.new_btn = button(
             "plus-bold",
             "新建独立对话",
@@ -238,28 +256,23 @@ class Window(QWidget):
             color="white",
             size=17,
         )
-        shadow(self.new_btn, 15, 5, 54)
         shortcut = QHBoxLayout(self.new_btn)
         shortcut.setContentsMargins(0, 0, 12, 0)
         shortcut.addStretch()
-        keycap = label("⌘ N" if sys.platform == "darwin" else "Ctrl N", 12, "white")
-        keycap.setStyleSheet(
-            "color:white;background:rgba(255,255,255,38);border-radius:6px;padding:3px 6px;"
-        )
+        keycap = label("⌘ N" if sys.platform == "darwin" else "Ctrl N", 12, role="shortcut")
         keycap.setFixedHeight(22)
         shortcut.addWidget(keycap)
         column.addWidget(self.new_btn)
-        column.addSpacing(11)
+        column.addSpacing(8)
 
         def nav(symbol, name, tip, slot):
-            return button(symbol, name, tip, slot, role="nav", color="#606b7e", size=22)
+            return button(symbol, name, tip, slot, role="nav", color=MUTED, size=21)
 
-        def badge(control, text, color="#535bd5", bg="#e9ecfb"):
+        def badge(control, text, role="badge"):
             line = QHBoxLayout(control)
             line.setContentsMargins(0, 0, 10, 0)
             line.addStretch()
-            item = label(text, 12, color, bold=True)
-            item.setStyleSheet(f"color:{color};background:{bg};border-radius:10px;padding:2px 7px;")
+            item = label(text, 12, bold=True, role=role)
             item.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             item.setFixedHeight(22)
             item.setMinimumWidth(23)
@@ -268,12 +281,14 @@ class Window(QWidget):
             return item
 
         self.home_btn = nav("chat-circle", "主聊天", "打开长期主聊天", self.open_main)
-        self.home_btn.setIcon(QIcon(str(HERE / "bubble.svg")))
-        self.home_dot = badge(self.home_btn, "●", "#686fe8", "transparent")
+        self.home_dot = badge(self.home_btn, "●", "activeDot")
         self.topic_btn = nav("folder", "专题会话", "打开专题或新建专题", self.topic_menu)
-        self.topic_count = badge(self.topic_btn, str(len(self.topics)), "#515b6c", "#edf0f5")
+        self.topic_count = badge(self.topic_btn, str(len(self.topics)), "counter")
         self.notice_btn = nav("bell", "公文通", "打开深大公文通收件箱", self.toggle_notices)
-        self.notice_badge = badge(self.notice_btn, "0", "white", "#5961df")
+        self.notice_badge = badge(self.notice_btn, "0", "unread")
+        self.shuttle_btn = nav("bus", "荔园小巴", "查看实时地图和到站提醒", self.open_shuttle)
+        self.shuttle_badge = badge(self.shuttle_btn, "等车中")
+        self.shuttle_badge.hide()
         self.tasks_btn = nav(
             "check-circle", "正在做", "查看当前范围内的任务和进展", self.show_tasks
         )
@@ -285,6 +300,7 @@ class Window(QWidget):
             self.home_btn,
             self.topic_btn,
             self.notice_btn,
+            self.shuttle_btn,
             self.tasks_btn,
             self.memory_btn,
         ):
@@ -357,16 +373,50 @@ class Window(QWidget):
         self.alert.setAccessibleName(text)
         self.alert.show()
         self.alert_timeout.start()
-        if (
-            native
-            and QSystemTrayIcon.isSystemTrayAvailable()
-            and QSystemTrayIcon.supportsMessages()
-        ):
+        if native:
+            self.native_alert("校园助手", text, self.open_alert)
+
+    def native_alert(self, title, text, open_page):
+        if QSystemTrayIcon.isSystemTrayAvailable() and QSystemTrayIcon.supportsMessages():
             if not self.tray:
                 self.tray = QSystemTrayIcon(self.windowIcon(), self)
-                self.tray.messageClicked.connect(self.open_alert)
+                self.tray.messageClicked.connect(lambda: self._open_notification())
                 self.tray.show()
-            self.tray.showMessage("校园助手", text, QSystemTrayIcon.MessageIcon.Information)
+            self._open_notification = open_page
+            self.tray.showMessage(title, text, QSystemTrayIcon.MessageIcon.Information)
+
+    def show_shuttle_alert(self, text):
+        if self.closing:
+            return
+        self.shuttle_alert.setText(f"  荔园小巴  ·  {text}")
+        self.shuttle_alert.setAccessibleName(text)
+        self.shuttle_alert.show()
+        self.shuttle_timeout.start()
+        self.native_alert("荔园小巴", text, self.open_shuttle)
+
+    def open_shuttle(self):
+        if self.closing:
+            return
+        self.shuttle_alert.hide()
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        if not self.shuttle.isHidden():
+            return
+        self.close_search()
+        self.close_notices()
+        self.shuttle.open_page()
+        self.fit_chrome()
+        self.update_navigation()
+
+    def close_shuttle(self):
+        if self.shuttle.isHidden():
+            return
+        self.shuttle.leave()
+        self.fit_chrome()
+        self.update_navigation()
+        self.editor.setFocus()
 
     def open_alert(self):
         if self.closing:
@@ -381,6 +431,7 @@ class Window(QWidget):
         self.notices.show_recommended()
 
     def toggle_notices(self):
+        self.close_shuttle()
         if not self.notices.isHidden():
             self.close_notices()
             return
@@ -408,17 +459,26 @@ class Window(QWidget):
 
     def update_navigation(self):
         active = not self.notices.isHidden()
-        for btn, selected in (
-            (self.home_btn, self.page.memory.scope.main and not active),
-            (self.notice_btn, active),
+        shuttle = not self.shuttle.isHidden()
+        main = self.page.memory.scope.main and not active and not shuttle
+        for btn, symbol, selected in (
+            (self.home_btn, "chat-circle", main),
+            (
+                self.topic_btn,
+                "folder",
+                bool(self.page.memory.scope.topic_id) and not active and not shuttle,
+            ),
+            (self.notice_btn, "bell", active),
+            (self.shuttle_btn, "bus", shuttle),
         ):
             btn.setProperty("active", selected)
+            btn.setIcon(icon(symbol, ACCENT if selected else MUTED))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
-        self.notice_btn.setIcon(icon("bell", ACCENT if active else "#606b7e"))
-        self.home_dot.setVisible(self.page.memory.scope.main and not active)
+        self.home_dot.setVisible(main)
 
     def focus_chat(self):
+        self.close_shuttle()
         if self.content.isHidden():
             self.close_notices()
         self.close_search()
@@ -462,29 +522,18 @@ class Window(QWidget):
 
     def header(self):
         head = QFrame(objectName="head")
-        head.setFixedHeight(69)
+        head.setFixedHeight(HEADER_HEIGHT)
         row = QHBoxLayout(head)
         row.setContentsMargins(24, 0, 20, 0)
         row.setSpacing(7)
         row.addWidget(
             button("list", "", "展开或收起侧栏  ⌘B", self.toggle_sidebar, color=MUTED, size=21)
         )
-        self.crumb = label("校园助手", 16, "#263849", bold=True)
-        self.crumb_sep = glyph("caret-right", "#9da6b4", 17)
-        row.addWidget(self.crumb)
-        row.addWidget(self.crumb_sep)
-        self.engine_logo = avatar("whale", 21)
-        self.engine_title = label("", 16, "#384f79", bold=True)
-        row.addWidget(self.engine_logo)
-        row.addWidget(self.engine_title)
-        self.location = label("", 16, "#384f79", bold=True)
+        self.location = label("", 18, bold=True)
         row.addWidget(self.location)
-        row.addSpacing(5)
-        self.engine_state = label("", 13, "#394a9c")
-        self.engine_state.setStyleSheet(
-            "background:#e9edff;color:#3d5097;border:1px solid #ccd5f8;border-radius:12px;padding:3px 9px;"
-        )
-        self.engine_state.setFixedHeight(26)
+        row.addSpacing(6)
+        self.engine_state = label("", 13, role="modelState")
+        self.engine_state.setFixedHeight(30)
         row.addWidget(self.engine_state)
         row.addStretch()
         self.trace_btn = button(
@@ -493,7 +542,7 @@ class Window(QWidget):
             "查看记忆判断和工具调用",
             self.trace,
             role="trace",
-            color=MUTED,
+            color=ACCENT,
             size=18,
         )
         row.addWidget(self.trace_btn)
@@ -597,7 +646,7 @@ class Window(QWidget):
 
     def composer(self):
         self.box = QFrame(objectName="composer")
-        shadow(self.box, 25, 5, 36)
+        shadow(self.box, 14, 3, 14)
         stack = QVBoxLayout(self.box)
         stack.setContentsMargins(0, 0, 0, 0)
         stack.setSpacing(0)
@@ -621,7 +670,7 @@ class Window(QWidget):
             "选择一条本机命令",
             self.command_menu,
             role="commands",
-            color="white",
+            color=ACCENT,
             size=17,
         )
         tools.addWidget(self.commands)
@@ -670,7 +719,7 @@ class Window(QWidget):
         self.stop.hide()
         self.skip.hide()
         for action in (self.send, self.stop, self.skip):
-            action.setFixedSize(37, 37)
+            action.setFixedSize(40, 40)
             tools.addWidget(action)
         stack.addWidget(bar)
         return self.box
@@ -680,14 +729,8 @@ class Window(QWidget):
         self.fit_chrome()
 
     def fit_chrome(self):
-        room = self.width() - (0 if self.rail.isHidden() else self.rail.width() + 9)
-        for part in (self.crumb, self.crumb_sep):
-            part.setVisible(room >= 790)
-        self.engine_state.setVisible(room >= 900)
-        self.engine_title.setVisible(room >= 730 and not self.local)
-        self.engine_logo.setVisible(
-            room >= 730 and not self.local and "deepseek" in (self.model or "").lower()
-        )
+        room = self.width() - (0 if self.rail.isHidden() else self.rail.width())
+        self.engine_state.setVisible(room >= 710)
         for item, title in (
             (self.share_btn, "分享"),
             (self.pref_btn, "设置"),
@@ -696,9 +739,11 @@ class Window(QWidget):
             item.setText("  " + title if room >= 860 or item is self.trace_btn else "")
         opened = not self.notices.isHidden()
         narrow = opened and room < 960
-        self.chat_header.setVisible(not narrow)
+        map_open = not self.shuttle.isHidden()
+        self.chat_area.setVisible(not map_open)
+        self.chat_header.setVisible(not narrow and not map_open)
         self.inbox_header.setVisible(narrow)
-        self.content.setVisible(not narrow)
+        self.content.setVisible(not narrow and not map_open)
         if opened:
             width = min(400, max(348, int(room * 0.34)))
             self.notices.setFixedWidth(room - 38 if narrow else width)
@@ -827,9 +872,13 @@ class Window(QWidget):
         except SQLAlchemyError:
             QMessageBox.warning(self, "读取失败", "暂时无法打开本机任务。")
 
+    def _chat_memory(self, scope, *, temporary=False):
+        return MemoryManager(self.sessions, temporary=temporary, scope=scope, personal_mode=True)
+
     def new_chat(self, *, temporary=False, scope=INDEPENDENT):
         if self.worker:
             return
+        self.close_shuttle()
         if self.content.isHidden():
             self.close_notices()
         if not self.search.isHidden():
@@ -847,7 +896,7 @@ class Window(QWidget):
             self.editor.setFocus()
             return
         page = ChatPage(
-            MemoryManager(self.sessions, temporary=temporary, scope=scope),
+            self._chat_memory(scope, temporary=temporary),
             temporary=temporary,
         )
         self.pages.addWidget(page)
@@ -883,7 +932,7 @@ class Window(QWidget):
             QMessageBox.warning(self, "对话不存在", "这段对话已被删除，请重新打开应用。")
             return False
         scope = self.chats.item(index).data(Qt.ItemDataRole.UserRole + 1)
-        page = ChatPage(MemoryManager(self.sessions, scope=scope), chat_id=chat_id)
+        page = ChatPage(self._chat_memory(scope), chat_id=chat_id)
         page.older.clicked.connect(lambda: self.load_older(page))
         try:
             page.prepend(turns, more)
@@ -906,6 +955,7 @@ class Window(QWidget):
     def switch(self, index):
         if index < 0 or self.worker:
             return
+        self.close_shuttle()
         if self.content.isHidden():
             self.close_notices()
         if not self.load_page(index):
@@ -935,7 +985,7 @@ class Window(QWidget):
         name = "临时对话" if self.page.temporary else self.location_name(scope)
         self.location.setToolTip(name)
         self.location.setText(
-            self.location.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 97)
+            self.location.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 152)
         )
         self.tasks_btn.setEnabled(self.page.memory.board is not None)
         self.tasks_btn.setToolTip(
@@ -948,7 +998,6 @@ class Window(QWidget):
         self.mode.setToolTip(model + " · 模型及偏好设置")
         self.mode.setAccessibleName("模型及偏好设置 · " + model)
         deepseek = "deepseek" in model.lower()
-        self.engine_title.setText("DeepSeek ·" if deepseek else "校园 AI ·")
         self.mode.setIcon(
             QIcon(str(HERE / "whale.svg"))
             if deepseek
@@ -960,7 +1009,7 @@ class Window(QWidget):
             if self.local
             else "临时对话不归档，不提取或调用个人记忆。消息仍会发给模型。"
             if self.page.temporary
-            else "模型可见可用问答、摘要和上次查询范围。协作偏好可在「个人记忆」管理。"
+            else "模型按需使用本会话、待办、公文和个人记忆。跨会话查看原话前会询问。"
         )
         memory = self.page.memory
         if memory.turn_count or memory.context.digest.covered:
@@ -1054,7 +1103,7 @@ class Window(QWidget):
         self.chats.takeItem(i)
         if not delete or not self.pages.count():
             page = ChatPage(
-                MemoryManager(self.sessions, temporary=old.temporary, scope=old.memory.scope),
+                self._chat_memory(old.memory.scope, temporary=old.temporary),
                 temporary=old.temporary,
             )
             self.pages.insertWidget(i, page)
@@ -1188,6 +1237,8 @@ class Window(QWidget):
             extract=self.extract,
             history=None if self.page.temporary else self.history,
             chat_id=self.page.chat_id,
+            shuttle=self.shuttle.service,
+            shuttle_watch=self.shuttle.watch,
         )
         self.worker.approval.connect(self.approve)
         self.worker.task_review.connect(self.review_tasks)
@@ -1220,7 +1271,7 @@ class Window(QWidget):
             text = f"已重新打开这 {count} 条待办，确认勾选的项目后即可加入{target}「正在做」。"
         row = ReplyRow(text, "校园助手", model=self.page.model, question=self.page.last_question)
         card = TaskCard(review)
-        shadow(card, 13, 3, 24)
+        shadow(card, 12, 3, 12)
         row.content.addWidget(card)
         self.page.live = row
         self.page.feed.insertWidget(self.page.feed.count() - 1, row)
@@ -1302,6 +1353,7 @@ class Window(QWidget):
 
     def closeEvent(self, event):
         self.notices.restore_timer.stop()
+        self.shuttle.shutdown()
         if self.tray:
             self.tray.hide()
         if self.notices.worker:

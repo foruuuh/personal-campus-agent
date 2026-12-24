@@ -124,9 +124,6 @@ def test_direct_profile_answers_without_offering_tools(api, monkeypatch, capsys)
             "我是什么专业的？",
             "/profile 小禾 数学 2",
             "我叫什么名字？",
-            "确认",
-            "我叫什么名字？",
-            "取消",
             "你好",
             "/exit",
         ]
@@ -140,13 +137,13 @@ def test_direct_profile_answers_without_offering_tools(api, monkeypatch, capsys)
         assert "tools" not in request and "tool_choice" not in request
     assert "tools" in api.requests[2]
     assert "你叫小禾" in str(api.requests[2]) and "我叫小禾" not in str(api.requests[2])
-    assert "没有授权我查看姓名" in api.requests[2]["messages"][-2]["content"]
+    assert "你叫小禾" in api.requests[2]["messages"][-2]["content"]
 
 
 def test_t13_denial_is_local_and_next_turn_can_approve(api, monkeypatch, caplog, capsys):
     caplog.set_level(logging.INFO, logger="campus.trace")
     api.responses.append({"content": "你叫小禾。"})
-    monkeypatch.setattr(sys, "argv", ["main.py"])
+    monkeypatch.setattr(sys, "argv", ["main.py", "--confirm-reads"])
     lines = iter(
         ["/profile 小禾 数学 2", "我叫什么名字？", "取消", "我叫什么名字？", "确认", "/exit"]
     )
@@ -180,7 +177,7 @@ def test_t13_no_recall_stops_after_the_first_tool_request(api, monkeypatch, caps
             ]
         }
     )
-    monkeypatch.setattr(sys, "argv", ["main.py", "--no-recall"])
+    monkeypatch.setattr(sys, "argv", ["main.py", "--no-recall", "--confirm-reads"])
     lines = iter(["/profile 小禾 数学 2", "我叫什么名字？", "取消", "/exit"])
     monkeypatch.setattr("builtins.input", lambda _: next(lines))
     main.main()
@@ -195,7 +192,7 @@ def test_mixed_question_keeps_non_memory_tasks_after_denial(api, monkeypatch, ca
             {"content": "姓名未获授权。共 65 分钟。"},
         ]
     )
-    monkeypatch.setattr(sys, "argv", ["main.py"])
+    monkeypatch.setattr(sys, "argv", ["main.py", "--confirm-reads"])
     question = "我叫什么名字？另外请计算学习两轮，每轮专注30分钟、休息5分钟的总耗时。"
     lines = iter(["/profile 小禾 数学 2", "你好", question, "取消", "/exit"])
     monkeypatch.setattr("builtins.input", lambda _: next(lines))

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout
 
-from app.desktop.theme import glyph, label
+from app.desktop.theme import ACCENT, CHAT_FONT_PX, COLORS, MUTED, glyph, label
 
 _TIME = r"(?:[01]?\d|2[0-3]):[0-5]\d"
 _SLOT = re.compile(
@@ -136,15 +136,12 @@ class ScheduleCard(QFrame):
         head = QHBoxLayout(strip)
         head.setContentsMargins(17, 14, 17, 14)
         head.setSpacing(8)
-        head.addWidget(glyph("timer", "#5b6483", 20))
+        head.addWidget(glyph("timer", ACCENT, 20))
         title = label(plan.title, 16, bold=True)
         title.setWordWrap(True)
         head.addWidget(title, 1)
-        self.bar = QFrame(objectName="readyBar")
-        self.bar.setFixedSize(89, 7)
-        head.addWidget(self.bar)
         total = sum(item.minutes for item in plan.slots)
-        head.addWidget(label(f"共 {total} 分钟", 14, "#454dc0", bold=True))
+        head.addWidget(label(f"共 {total} 分钟", 14, bold=True, role="badge"))
         box.addWidget(strip)
         grid = QVBoxLayout()
         grid.setContentsMargins(17, 10, 17, 16)
@@ -158,25 +155,25 @@ class ScheduleCard(QFrame):
             clock = label(f"{slot.start} – {slot.end}", 15, bold=True)
             clock.setFixedWidth(104)
             row.addWidget(clock)
-            duration = label(f"{slot.minutes}分钟", 13, "#394884")
+            duration = label(f"{slot.minutes}分钟", 13, role="duration")
             duration.setAlignment(Qt.AlignmentFlag.AlignCenter)
             duration.setFixedSize(63, 25)
-            duration.setStyleSheet("color:#394884;background:#edf0fc;border-radius:12px;")
             row.addWidget(duration)
             marker = QVBoxLayout()
             marker.setSpacing(4)
             for j, visible in enumerate((i > 0, i < len(plan.slots) - 1)):
                 if j:
                     marker.addWidget(
-                        glyph("circle-fill", "#595ee2", 13), 0, Qt.AlignmentFlag.AlignCenter
+                        glyph("circle-fill", ACCENT, 13), 0, Qt.AlignmentFlag.AlignCenter
                     )
                 line = QFrame()
                 line.setFixedWidth(2)
                 line.setMinimumHeight(13)
-                line.setStyleSheet("background:#cbd3fc;" if visible else "background:transparent;")
+                if visible:
+                    line.setObjectName("timeline")
                 marker.addWidget(line, 1, Qt.AlignmentFlag.AlignHCenter)
             row.addLayout(marker)
-            body = label(slot.text, 16)
+            body = label(slot.text, CHAT_FONT_PX)
             body.setWordWrap(True)
             body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             body.setContentsMargins(2, 6, 0, 6)
@@ -187,13 +184,13 @@ class ScheduleCard(QFrame):
                 content = QHBoxLayout(badge)
                 content.setSpacing(4)
                 content.setContentsMargins(7, 3, 7, 3)
-                content.addWidget(glyph(symbol, "#505cac", 15))
-                caption = label(tag, 13, "#364281")
+                content.addWidget(glyph(symbol, ACCENT, 15))
+                caption = label(tag, 13, ACCENT)
                 caption.setMinimumWidth(caption.fontMetrics().horizontalAdvance(tag) + 1)
                 content.addWidget(caption)
                 self.tags.append((badge, bool(slot.tag)))
                 row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
-            number = label(f"{i + 1:02}", 14, "#82899b")
+            number = label(f"{i + 1:02}", 14, MUTED)
             self.numbers.append(number)
             row.addWidget(number)
             grid.addLayout(row)
@@ -202,7 +199,7 @@ class ScheduleCard(QFrame):
             tip = QFrame(objectName="studyTip")
             content = QHBoxLayout(tip)
             content.setContentsMargins(12, 9, 12, 9)
-            content.addWidget(glyph("lightbulb", "#cd9325", 18))
+            content.addWidget(glyph("lightbulb", COLORS["favorite"], 18))
             note = label(self.tail, 15)
             note.setWordWrap(True)
             note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -218,5 +215,4 @@ class ScheduleCard(QFrame):
             item.setVisible(explicit or width >= 675)
         for item in self.numbers:
             item.setVisible(width >= 600)
-        self.bar.setVisible(width >= 590)
         super().resizeEvent(event)

@@ -50,7 +50,7 @@ def personalize(turn, messages):
         if not turn.permissions.approve("portrait.read", prompt):
             turn.decline_portrait()
             return messages
-        memory.allow_context = False
+        turn.use_local_data()
     if not turn.permissions.current():
         turn.decline_portrait()
         return messages
@@ -130,7 +130,7 @@ def observations(turn, question):
     ]
     if notes and not turn.permissions.approve(
         "portrait.write",
-        "将保存到「关于我」，仅在相关场景请求共享。\n"
+        "将保存到「关于我」，仅在相关场景使用。\n"
         + "\n".join(
             f"{CATEGORIES[s.category]} · {SCENES[plan.scene]} · {'当前专题' if s.scope == 'topic' else '全局'} · {s.value}"
             for s in notes

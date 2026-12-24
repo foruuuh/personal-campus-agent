@@ -1,9 +1,22 @@
-"""一次提问的工具权限与共享授权。新一轮重新创建，不序列化同意记录。"""
+"""个人助手按需读取，重要变更和跨会话原话由用户确认。"""
 
 from collections.abc import Callable
 from typing import Literal
 
 Decision = Literal["cancelled", "skipped"]
+
+# 工具由本机注册。只放行这些具体用途，不让模型传入“已确认”或跳过写入预览。
+AUTOMATIC_ACTIONS = frozenset(
+    {
+        "tasks.read",
+        "notices.list",
+        "notices.preview",
+        "notices.detail",
+        "notices.mark",
+        "memory.read",
+        "portrait.read",
+    }
+)
 
 
 class PermissionManager:
@@ -13,8 +26,10 @@ class PermissionManager:
         *,
         current: Callable[[], bool] | None = None,
         check_cancelled: Callable[[], None] | None = None,
+        personal_mode: bool = False,
     ):
         self._confirm = confirm
+        self._personal_mode = personal_mode
         self._current = current
         self._check_cancelled = check_cancelled
         self._allowed: set[str] | None = None
@@ -44,6 +59,8 @@ class PermissionManager:
 
     def approve(self, action: str, prompt: str, *, reuse: bool = False) -> bool:
         """相同用途和完全相同的只读预览才可复用。写入每次独立确认。"""
+        if self._personal_mode and action in AUTOMATIC_ACTIONS:
+            return self.current() and action not in self._declined
         if self._confirm is None:
             return False
         reuse = reuse and not action.endswith(".write")

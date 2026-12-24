@@ -56,7 +56,7 @@ class LongTermPanel(Panel):
         self.epoch = memory.context_epoch()
         settings = self.store.options()
         self.info(
-            "勾选后，普通对话可自动向模型发送这些资料，无需逐次询问。协作偏好按场景使用。更改内容后需重新勾选。"
+            "核心记忆优先用于普通对话，其他画像按需检索。协作偏好按场景使用。更改内容后需重新勾选。"
         )
         self.items = [i for i in self.store.list() if i.pinnable]
         self.table = RecordTable(
@@ -88,7 +88,7 @@ class LongTermPanel(Panel):
         self.refresh()
         self.auto_notes = self.setting(
             "自动积累兴趣和技能",
-            "仅处理本人明确表达的低敏、稳定信息。共享前仍需确认，已选核心除外。",
+            "学习你明确表达的稳定兴趣和技能，在相关对话中自动参考。",
             settings.auto_notes,
         )
         self.background = self.setting(

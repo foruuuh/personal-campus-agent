@@ -517,7 +517,7 @@ def test_cli_extracts_once_then_reuses_memory_after_restart(
     )
     monkeypatch.setattr(main, "request_memory", lambda *_: extraction)
     query = "我的研究方向是什么？"
-    lines = iter([question, "确认", "确认", "/exit", query, "确认", "/exit"])
+    lines = iter([question, "确认", "确认", "/exit", query, "/exit"])
 
     def enter(prompt):
         if "输入“确认”" in prompt:
@@ -540,7 +540,8 @@ def test_cli_extracts_once_then_reuses_memory_after_restart(
     main.main()
     main.main()
     output = capsys.readouterr().out
-    assert len(requests) == 2 and len(prompts) == 3
+    assert len(requests) == 2 and len(prompts) == 2
+    assert all("将保存" in prompt for prompt in prompts)
     assert "校园助手：你的研究方向是图像分割。" in output
     assert "小禾" not in str(requests[1])
     with open_database(path) as sessions:

@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from app.core.budget import estimate
 from app.tool_registry import Tool
 from app.tool_result import ToolResult
 from app.working_memory import (
@@ -40,7 +41,7 @@ class NoticeQuery(NoticeFilters):
         default=False, description="用户要求最新或立即刷新时，复用已登录的桌面会话同步"
     )
     analyze: bool = Field(
-        default=False, description="仅在用户需要综合分析时申请共享列表。普通列举由本机直接展示"
+        default=False, description="需要综合分析时读取列表内容。普通列举由本机直接展示"
     )
 
 
@@ -233,7 +234,7 @@ class NoticeTools:
             (
                 "search_szu_notices",
                 (
-                    "查深圳大学通知和讲座。默认只在本机展示列表，模型收到数量。"
+                    "查深圳大学通知和讲座。普通列表由界面直接展示，无需重复列举。"
                     "继续看列表用 mode=next，后面 N 条用 next 和 limit=N，剩下全部用 remaining；"
                     "第 N 条才用 position=N。按标题解释时先搜关键词，再用 get_notice_detail 读正文。比较列表才用 analyze。"
                     "列表日期不能作为活动或截止日期。"
@@ -244,7 +245,7 @@ class NoticeTools:
             (
                 "get_notice_detail",
                 (
-                    "读取并申请共享一条公文正文。解释、总结、时间地点和报名要求优先用它。"
+                    "读取一条公文正文。解释、总结、时间地点和报名要求优先用它。"
                     "按序号或已选公文直接读，无需重新搜索。不改变已读状态。"
                 ),
                 DetailRequest,
@@ -252,7 +253,7 @@ class NoticeTools:
             ),
             (
                 "mark_notice_read",
-                "仅在用户明确要求时，确认后修改一条公文的已读状态。",
+                "仅在用户明确要求时，修改一条公文的已读状态。",
                 MarkRequest,
                 self.mark,
             ),
@@ -268,17 +269,13 @@ class NoticeTools:
                 )
             )
 
-    def _private(self):
-        self.turn.memory.allow_context = False
-        self.turn.tools.hide_details()
-
     def _refresh(self):
         if self.sync_message is None:
             self.sync_message = self.refresh() if self.refresh else "请在桌面端登录同步。"
         return self.sync_message
 
     def sync(self, args: Filters):
-        self._private()
+        self.turn.use_local_data()
         return {"message": self._refresh()}
 
     def render(self, answer: str) -> str:
@@ -297,7 +294,7 @@ class NoticeTools:
         return ToolResult.local(text, status="cancelled")
 
     def query(self, args: NoticeQuery) -> ToolResult:
-        self._private()
+        self.turn.use_local_data()
         working = self.turn.working
         previous = working.current(NoticeFocus)
         result = search(self.inbox, args, self.turn.today, self._refresh, previous=previous)
@@ -332,7 +329,7 @@ class NoticeTools:
         else:
             self.local_list = result.text
         if args.position and result.items:
-            # 兼容仅在本机打开某项。需要模型解释时仍须调用正文工具并确认。
+            # 兼容直接打开某项。需要模型解释时仍须调用正文工具。
             body = self.inbox.cached_body(result.items[0].notice_id)
             self.local_list += "\n\n" + (
                 "本机缓存正文\n" + body if body else "正文尚未缓存，可点击原文链接查看。"
@@ -344,6 +341,15 @@ class NoticeTools:
         else:
             message = "本地没有匹配项，可调整筛选条件或同步。"
         payload = {"status": "ok" if result.count else "empty", **page_info, "message": message}
+        # 普通列举仍由本机排版，同时让模型能在同一轮按标题选中要解释的通知。
+        # 很长的整页保留在界面，避免一次「其余全部」挤掉提问和后续工具调用。
+        if result.count and self.turn.memory.personal_mode:
+            titles = [
+                {"position": pos, "title": item.title}
+                for pos, item in enumerate(result.items, focus.selected or focus.offset + 1)
+            ]
+            if estimate(titles) <= self.turn.memory.context.budget.available // 4:
+                payload["titles"] = titles
         if args.refresh:
             payload["sync"] = self.sync_message
         return ToolResult.from_payload(payload, details=focus)
@@ -448,7 +454,7 @@ class NoticeTools:
         )
 
     def detail(self, args: DetailRequest):
-        self._private()
+        self.turn.use_local_data()
         item = self._select(args)
         if isinstance(item, dict):
             return item
@@ -489,14 +495,14 @@ class NoticeTools:
         )
 
     def mark(self, args: MarkRequest):
-        self._private()
+        self.turn.use_local_data()
         item = self._select(args)
         if isinstance(item, dict):
             return item
         state = "已读" if args.read else "未读"
         if item.is_read != args.read:
             if not self.turn.permissions.approve(
-                "notices.write",
+                "notices.mark",
                 f"将以下公文标为{state}，仅修改本机收件箱。\n{item.title}\n{item.url}",
             ):
                 return self._stop("已取消修改公文阅读状态。")

@@ -144,7 +144,7 @@ class History:
         interaction_id: str | None = None,
         epoch: int | None = None,
         scope: ChatScope | None = None,
-        allow_context: bool = True,
+        allow_context: bool | None = None,
         last_query: str | None = None,
         learning=None,
         portrait_only: bool = False,
@@ -197,7 +197,7 @@ class History:
                 question=question,
                 answer=answer,
                 context_epoch=epoch,
-                allow_context=allow_context,
+                allow_context=allow_context is not False,
             )
             db.add(turn)
             if interaction_id:
@@ -228,7 +228,9 @@ class History:
                     db.flush()
                     revision.turn_id = turn.id
                     revision.archived_at = turn.created_at
-                    turn.allow_context = False
+                    # 归档必须尊重会话层的决定，否则重启后写入任务的那轮又会消失。
+                    if allow_context is None:
+                        turn.allow_context = False
             db.flush()
             learned = ()
             if learning:

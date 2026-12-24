@@ -12,6 +12,7 @@ from PySide6.QtCore import QThread, Signal
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.campus.szu.schemas import DetailFetch
+from app.campus.szu.shuttle import ShuttleService, ShuttleWatch
 from app.conversation import create_agent
 from app.core.budget import ContextOverflow
 from app.db.history import ChatSummary, History
@@ -60,6 +61,8 @@ class TurnWorker(QThread):
         extract: bool,
         history: History | None = None,
         chat_id: str | None = None,
+        shuttle: ShuttleService | None = None,
+        shuttle_watch: ShuttleWatch | None = None,
     ):
         super().__init__()
         self.memory = memory
@@ -74,6 +77,8 @@ class TurnWorker(QThread):
         self.trace = []
         self.history = history
         self.chat_id = chat_id
+        self.shuttle = shuttle
+        self.shuttle_watch = shuttle_watch
         self.interaction_id = uuid4().hex
         self.saved: ChatSummary | None = None
         self.save_failed = False
@@ -153,6 +158,8 @@ class TurnWorker(QThread):
                     review_tasks=self.review_tasks,
                     refresh_notices=self.refresh_notices,
                     fetch_notice_detail=self.fetch_notice_detail,
+                    shuttle=self.shuttle,
+                    shuttle_watch=self.shuttle_watch,
                 )
                 self.answer = agent.chat(self.question)
                 if self.history is not None and not self.memory.temporary:

@@ -189,7 +189,7 @@ class MemoryPanel(Panel):
                 if claim.policy == SharePolicy.LOCAL
                 else "核心记忆"
                 if claim.id in core
-                else "逐次询问"
+                else "按需使用"
             )
             for j, text in enumerate(
                 (LABELS[claim.field], format_value(claim), scope_name(claim), permission)
@@ -212,7 +212,7 @@ class MemoryPanel(Panel):
             return
         self.heading.setText(f"{LABELS[self.claim.field]}  ·  来源记录")
         self.policy.setText(
-            "改为逐次询问" if self.claim.policy == SharePolicy.LOCAL else "设为仅本机"
+            "改为按需使用" if self.claim.policy == SharePolicy.LOCAL else "设为仅本机"
         )
         for entry in self.claim.evidence:
             when = entry.recorded_at.replace(tzinfo=UTC).astimezone().strftime("%Y-%m-%d %H:%M")

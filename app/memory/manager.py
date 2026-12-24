@@ -67,11 +67,14 @@ class MemoryManager:
         budget=None,
         temporary: bool = False,
         scope: ChatScope = INDEPENDENT,
+        personal_mode: bool = False,
     ):
         self.context = ShortTermMemory(max_turns=max_turns, budget=budget)
         self._sessions = sessions
         self._user_id = user_id
         self.temporary = temporary
+        # 桌面和终端使用个人模式。临时会话仍不连接个人工具。
+        self.personal_mode = personal_mode and not temporary
         self.portrait = Portrait(sessions, user_id) if sessions and not temporary else None
         self.long_term = MemoryStore(sessions, user_id) if self.portrait else None
         self.inbox = NoticeInbox(sessions, owner_id=user_id) if sessions and not temporary else None
@@ -87,6 +90,7 @@ class MemoryManager:
         self.focus: Focus | None = None
         self.related: Focus | None = None
         self.pending_action: PendingAction | None = None
+        self.pending_is_latest = False
         self.scope = INDEPENDENT if self.temporary else scope
         self.board = (
             None
@@ -142,7 +146,7 @@ class MemoryManager:
                 .order_by(ChatTurn.id)
             )
             for t in turns:
-                self.context.add_turn(t.question, t.answer, t.id)
+                self.context.add_turn(t.question, t.answer, t.id, created_at=t.created_at)
 
     def archived(self, saved):
         self.context.chat_id = saved.id
@@ -203,17 +207,24 @@ class MemoryManager:
                 )
             )
 
-    def compose(self, messages, schemas=(), *, include=True):
+    def compose(self, messages, schemas=(), *, include=True, before_last=None, today=None):
         self.sync_context()
         return self.context.compose(
-            messages, schemas, persist=self._persist_digest, include=include
+            messages,
+            schemas,
+            persist=self._persist_digest,
+            include=include,
+            before_last=before_last,
+            today=today,
         )
 
     def restore_turns(self, turns) -> None:
         self.sync_context()
         for turn in turns:
             if turn.context_epoch == self._epoch and turn.allow_context:
-                self.add_turn(turn.question, turn.answer)
+                self.context.add_turn(
+                    turn.question, turn.answer, turn.id, created_at=turn.created_at
+                )
 
     # 短期对话只包含成功的用户提问和最终回答。
     def get_messages(self) -> list[dict[str, str]]:
@@ -230,6 +241,7 @@ class MemoryManager:
         self.context.clear()
         self.focus = self.related = None
         self.pending_action = None
+        self.pending_is_latest = False
 
     @property
     def pending_choice(self) -> PendingSelection | None:

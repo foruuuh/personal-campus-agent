@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.desktop.widgets import ACCENT, MUTED, glyph, label
+from app.desktop.theme import ACCENT, MUTED, glyph, label
 
 
 class RecordTable(QTableWidget):
@@ -26,7 +26,7 @@ class RecordTable(QTableWidget):
         self.setObjectName("memories")
         self.setHorizontalHeaderLabels(titles)
         self.verticalHeader().hide()
-        self.verticalHeader().setDefaultSectionSize(39)
+        self.verticalHeader().setDefaultSectionSize(43)
         self.setShowGrid(False)
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -41,7 +41,7 @@ class RecordTable(QTableWidget):
         placeholder.setSpacing(9)
         placeholder.setContentsMargins(0, 2, 0, 2)
         placeholder.addStretch()
-        placeholder.addWidget(glyph(symbol, "#919ac7", 29), 0, Qt.AlignmentFlag.AlignHCenter)
+        placeholder.addWidget(glyph(symbol, ACCENT, 29), 0, Qt.AlignmentFlag.AlignHCenter)
         placeholder.addWidget(label(empty, 14, MUTED), 0, Qt.AlignmentFlag.AlignHCenter)
         placeholder.addStretch()
         layout = QVBoxLayout(self.viewport())
@@ -65,9 +65,9 @@ class Panel(QDialog):
         self.top = heading
         heading.setSpacing(10)
         badge = glyph(symbol, ACCENT, 22)
-        badge.setFixedSize(35, 35)
+        badge.setFixedSize(40, 40)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge.setStyleSheet("background:#e8ebff;border-radius:10px;")
+        badge.setObjectName("softMark")
         heading.addWidget(badge)
         heading.addWidget(label(title, 19, bold=True))
         heading.addStretch()
@@ -133,6 +133,9 @@ def confirm(parent, prompt):
     action = "确认共享" if sharing else "确认清除" if deleting else "确认保存"
     if deleting and task:
         action = "确认删除"
+    shuttle = prompt.startswith(("开启荔园小巴提醒", "取消荔园小巴提醒"))
+    if shuttle:
+        action = "开启提醒" if prompt.startswith("开启") else "取消提醒"
     dialog = Panel(parent, "请核对本次操作", "shield-check")
     preview = QPlainTextEdit(prompt)
     preview.setObjectName("record")
@@ -141,13 +144,23 @@ def confirm(parent, prompt):
     preview.setFixedHeight(260 if task else 135)
     dialog.body.addWidget(preview)
     dialog.info(
-        "本轮完整问答会保存在本机历史中，不会作为后续对话的上下文自动重发给模型。"
+        "提醒仅在应用运行且电脑唤醒时有效。可在侧栏「荔园小巴」查看或取消。"
+        if shuttle
+        else "仅本轮读取这条跨会话原话。相关回答保存在本机，不会自动用于后续对话。"
+        if task and sharing
+        else "操作结果会保存在当前会话。涉及多项时，请一次核对整份清单。"
         if task
         else "本轮会把这些资料发给模型。回复中提到的内容可能随本会话上下文或摘要再次发送。"
         if sharing
         else "此次修改会影响本机保存的长期记忆或当日设置。"
     )
-    if not task and not parent.page.temporary and parent.worker and not parent.worker.local:
+    if (
+        not shuttle
+        and not task
+        and not parent.page.temporary
+        and parent.worker
+        and not parent.worker.local
+    ):
         dialog.info("这项授权与聊天历史分开管理。本轮完整问答仍会保存在本机。")
     dialog.buttons(action, deleting)
     approved = dialog.exec() == QDialog.DialogCode.Accepted
@@ -170,7 +183,7 @@ class Preferences(Panel):
         self.local.setEnabled(bool(parent.model))
         self.recall = self.setting(
             "自动检索个人记忆",
-            "可自动使用已选核心与协作偏好。其他个人资料共享前确认。",
+            "按当前话题使用相关资料和偏好。标为「仅本机」的条目不会参与检索。",
             parent.recall,
         )
         self.extract = self.setting(

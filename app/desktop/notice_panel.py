@@ -31,24 +31,24 @@ from app.campus.szu.schemas import CATEGORIES, DetailFetch
 from app.desktop.dialogs import Panel
 from app.desktop.notice_account import LoginDialog, VerificationDialog
 from app.desktop.notice_worker import NoticeRequest, NoticeWorker
-from app.desktop.theme import ACCENT, INK, MUTED, glyph, icon, label
+from app.desktop.theme import ACCENT, COLORS as THEME, DANGER, INK, MUTED, glyph, icon, label
 from app.desktop.widgets import button
 
 PAGE_SIZE = 15
 COLORS = {
-    "教务教学": ("#3266ad", "#ebf3ff"),
-    "科研动态": ("#7853b6", "#f3edfc"),
-    "党务行政": ("#55647e", "#edf1f7"),
-    "学生工作": ("#ac632e", "#fff2e5"),
-    "学术讲座": ("#4b53c9", "#eceeff"),
-    "校园生活": ("#177d73", "#e4f6f2"),
+    "教务教学": (THEME["reverse"], THEME["subtle"]),
+    "科研动态": (ACCENT, THEME["soft"]),
+    "党务行政": (MUTED, THEME["subtle"]),
+    "学生工作": (THEME["warning"], THEME["guide"]),
+    "学术讲座": (ACCENT, THEME["soft"]),
+    "校园生活": (THEME["favorite"], THEME["guide"]),
 }
 
 
-def chip(text, fg="#646e86", bg="#eff2f8"):
+def chip(text, fg=MUTED, bg=THEME["subtle"]):
     badge = label(text, 12, fg, bold=True)
     badge.setFixedHeight(23)
-    badge.setStyleSheet(f"color:{fg};background:{bg};border-radius:5px;padding:3px 6px;")
+    badge.setStyleSheet(f"color:{fg};background:{bg};border-radius:7px;padding:3px 6px;")
     return badge
 
 
@@ -98,11 +98,11 @@ class NoticeRow(QPushButton):
         line = QHBoxLayout()
         line.setSpacing(7)
         if not item.is_read:
-            dot = glyph("circle-fill", "#6269ed", 9)
+            dot = glyph("circle-fill", ACCENT, 9)
             line.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
             dot.setContentsMargins(0, 5, 0, 0)
             dot.setFixedHeight(18)
-        title = label(item.title, 15, MUTED if item.is_read else "#1c2949", bold=not item.is_read)
+        title = label(item.title, 15, MUTED if item.is_read else INK, bold=not item.is_read)
         title.setWordWrap(True)
         title.setMinimumWidth(0)
         title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -170,7 +170,7 @@ class NoticePanel(QFrame):
         layout.setSpacing(9)
         header = QHBoxLayout()
         header.addWidget(glyph("bell", ACCENT, 21))
-        header.addWidget(label("公文通", 18, "#1b2846", bold=True))
+        header.addWidget(label("公文通", 18, INK, bold=True))
         header.addWidget(chip("深圳大学"))
         header.addStretch()
         self.account_btn = button(
@@ -227,8 +227,10 @@ class NoticePanel(QFrame):
         self.search.addAction(icon("magnifying-glass"), QLineEdit.ActionPosition.LeadingPosition)
         self.search.setClearButtonEnabled(True)
         layout.addWidget(self.search)
-        tabs = QHBoxLayout()
-        tabs.setSpacing(0)
+        segment = QFrame(objectName="noticeTabs")
+        tabs = QHBoxLayout(segment)
+        tabs.setContentsMargins(4, 4, 4, 4)
+        tabs.setSpacing(3)
         self.tabs = QButtonGroup(self)
         for index, title in enumerate(("全部公文", "未读", "已缓存", "为我推荐")):
             tab = QPushButton(title)
@@ -239,7 +241,7 @@ class NoticePanel(QFrame):
             tab.setChecked(index == 0)
             tabs.addWidget(tab, 1)
         self.tabs.idClicked.connect(self.reset_page)
-        layout.addLayout(tabs)
+        layout.addWidget(segment)
         filters = QHBoxLayout()
         self.category = QComboBox()
         self.category.setObjectName("noticeFilter")
@@ -276,7 +278,7 @@ class NoticePanel(QFrame):
         art = glyph("tray", ACCENT, 43)
         art.setFixedSize(80, 80)
         art.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        art.setStyleSheet("background:#eef0ff;border-radius:40px;")
+        art.setObjectName("emptyMark")
         empty.addWidget(art, 0, center)
         self.blank_title = label("", 17, INK, bold=True)
         empty.addWidget(self.blank_title, 0, center)
@@ -400,7 +402,7 @@ class NoticePanel(QFrame):
         self.reload()
 
     def notify(self, message="", *, error=False):
-        self.message.setStyleSheet("color:#ad502d;" if error else "color:#5159d9;")
+        self.message.setStyleSheet(f"color:{DANGER if error else ACCENT};")
         self.message.setText(message)
         self.message.setVisible(bool(message))
 
@@ -561,11 +563,11 @@ class NoticePanel(QFrame):
             meta.append(detail.updated_at.strftime("%Y-%m-%d %H:%M 更新"))
         body = escape(detail.body).replace("\n", "<br>")
         if detail.has_media_or_links:
-            body += "<p style='color:#697181'>图片、附件或链接请在学校原文中查看。</p>"
+            body += f"<p style='color:{MUTED}'>图片、附件或链接请在学校原文中查看。</p>"
         self.article.setHtml(
-            "<div style='font-size:15px;color:#283550'>"
+            f"<div style='font-size:15px;color:{INK}'>"
             f"<p style='font-size:19px;font-weight:600;line-height:135%'>{escape(item.title)}</p>"
-            f"<p style='color:#697181;font-size:13px'>{escape('  ·  '.join(meta))}</p>"
+            f"<p style='color:{MUTED};font-size:13px'>{escape('  ·  '.join(meta))}</p>"
             f"<p style='line-height:145%'>{body}</p></div>"
         )
         self.article.verticalScrollBar().setValue(0)

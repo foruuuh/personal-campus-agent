@@ -70,9 +70,9 @@ class PortraitEditor(Panel):
         self.fields = form
         self.body.addLayout(form)
         self.local = QCheckBox("仅在本机查看")
-        self.local.setChecked(entry.local_only if entry else True)
+        self.local.setChecked(entry.local_only if entry else False)
         self.body.addWidget(self.local)
-        self.info("取消勾选后，相关场景会自动使用协作方式。其他内容发送给模型前仍需逐次确认。")
+        self.info("未勾选时，助手可以在相关对话中自动使用这条画像。")
         self.info("确认后自动推断不能覆盖此项。更正后不再发送旧问答与摘要。")
         self.category.currentIndexChanged.connect(self.update_fields)
         self.update_fields()
@@ -173,7 +173,7 @@ class PortraitPanel(Panel):
                 if r.version == r.core_version
                 else "自动适配"
                 if r.category == "preference"
-                else "逐次确认"
+                else "按需使用"
             )
             for col, text in enumerate(
                 (CATEGORIES[r.category], display(r), SCENES[r.scene], BASIS[r.basis], mode)

@@ -203,7 +203,7 @@ def test_profile_chat_and_restart(
     )
     monkeypatch.setattr(main, "request_memory", lambda *_: extraction)
     query = "帮我查一下保存的学历阶段和研究方向"
-    lines = iter([intro, "确认", "/exit", "/profile", query, "确认", "/exit"])
+    lines = iter([intro, "确认", "/exit", "/profile", query, "/exit"])
 
     def enter(prompt):
         if "输入“确认”" in prompt:
@@ -264,7 +264,7 @@ def test_profile_chat_and_restart(
     ]:
         assert value in output and value in prompts[0]
         assert value not in caplog.text
-    assert len(prompts) == 2 and "计算机视觉" in prompts[1] and "小北" not in prompts[1]
+    assert len(prompts) == 1 and "将保存个人资料" in prompts[0]
     assert caplog.text.count("[Tool Call] get_user_profile") == (0 if auto_recall else 1)
     assert UPDATE not in registry
 

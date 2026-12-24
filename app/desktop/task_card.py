@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from app.db.tasks import PRIORITY, TaskDraft, title_key
 from app.desktop.dialogs import Panel
-from app.desktop.theme import ACCENT, MUTED, glyph, icon, label
+from app.desktop.theme import ACCENT, DANGER, MUTED, glyph, icon, label
 from app.desktop.widgets import button
 from app.task_tools import TaskReview
 from app.working_memory import PausedTasks, TaskEdit
@@ -216,10 +216,7 @@ class TaskCard(QFrame):
         top.addWidget(glyph("clipboard-text", ACCENT, 21))
         top.addWidget(label(f"待确认待办 · {len(review.drafts)} 项", 16, bold=True))
         top.addStretch()
-        tag = label("待你确认", 13, ACCENT, bold=True)
-        tag.setStyleSheet(
-            "background:#e3e5ff; color:#4a50bb; border-radius:12px; padding:3px 11px;"
-        )
+        tag = label("待你确认", 13, bold=True, role="badge")
         top.addWidget(tag)
         stack.addWidget(head)
         self.rows = []
@@ -229,7 +226,7 @@ class TaskCard(QFrame):
             row.changed.connect(self.refresh)
             self.rows.append(row)
             stack.addWidget(row)
-        self.error = label("", 13, "#b44224")
+        self.error = label("", 13, DANGER)
         self.error.setContentsMargins(17, 8, 12, 0)
         self.error.setWordWrap(True)
         self.error.hide()

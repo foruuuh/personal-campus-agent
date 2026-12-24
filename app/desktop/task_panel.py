@@ -1,4 +1,4 @@
-"""本机进展管理。任务表只展示已提交状态，查看聊天原话另行确认。"""
+"""本机进展管理。任务表只展示已提交状态，跨会话查看聊天原话另行确认。"""
 
 from datetime import date
 
@@ -18,7 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.tasks import PRIORITY, STATUS, TaskConflict, TaskDraft, deadline, describe
 from app.desktop.dialogs import Panel, RecordTable
-from app.desktop.widgets import ACCENT, label
+from app.desktop.theme import ACCENT, DANGER, label
 
 
 class TaskEditor(Panel):
@@ -83,7 +83,7 @@ class TaskEditor(Panel):
         self.info(
             "确认后主聊天和所属专题可见这些字段。旧版本也会在本机保留。不会创建提醒或代为提交。"
         )
-        self.error = label("", 13, "#a3422e")
+        self.error = label("", 13, DANGER)
         self.error.setWordWrap(True)
         self.error.hide()
         self.body.addWidget(self.error)
@@ -128,6 +128,7 @@ class TaskPanel(Panel):
     def __init__(self, parent):
         super().__init__(parent, "正在做", "check-square")
         self.board = parent.page.memory.board
+        self.chat_id = parent.page.chat_id
         self.topics = {t.id: t.name for t in parent.history.topics()}
         self.resize(748, 625)
         self.setMinimumWidth(610)
@@ -178,6 +179,7 @@ class TaskPanel(Panel):
         self.edit = self.action(controls, "更新进展", self.edit_task)
         self.complete = self.action(controls, "标为完成", self.complete_task)
         self.remove = self.action(controls, "删除待办", self.remove_task)
+        self.remove.setObjectName("forget")
         controls.addStretch()
         self.action(controls, "关闭", self.accept)
         self.body.addLayout(controls)
@@ -215,7 +217,7 @@ class TaskPanel(Panel):
             if t.id == selected:
                 current = i
             due = t.data.due or "未设置"
-            if t.active and t.data.due and t.data.due[:10] < date.today().isoformat():
+            if t.overdue(date.today()):
                 due += " · 逾期"
             for j, value in enumerate(
                 (
@@ -340,7 +342,10 @@ class TaskPanel(Panel):
 
         try:
             question = self.board.read_source(
-                self.history[self.versions.currentIndex()], approve, for_model=False
+                self.history[self.versions.currentIndex()],
+                approve,
+                for_model=False,
+                current_chat=self.chat_id,
             )
         except (SQLAlchemyError, LookupError):
             QMessageBox.warning(self, "原话不可用", "原话已删除或暂时无法读取。")

@@ -25,8 +25,9 @@ def main():
         "--local", action="store_true", help="只使用本地资料、偏好和学习计算，无需模型密钥"
     )
     parser.add_argument(
-        "--no-recall", action="store_true", help="关闭自动检索，保留需要确认的记忆工具"
+        "--no-recall", action="store_true", help="关闭自动检索，保留模型主动调用记忆工具的能力"
     )
+    parser.add_argument("--confirm-reads", action="store_true", help="恢复逐次确认读取的模式")
     parser.add_argument(
         "--no-extract", action="store_true", help="关闭自动提取，保留明确要求的保存操作"
     )
@@ -37,7 +38,9 @@ def main():
 
     with open_database() as sessions:
         # 本地账户由程序指定。整个会话共享记忆，每次提问重新创建工具和授权状态。
-        memory = MemoryManager(sessions, user_id=1, scope=MAIN)
+        memory = MemoryManager(
+            sessions, user_id=1, scope=MAIN, personal_mode=not args.confirm_reads
+        )
         agent = None
         if not args.local:
             agent = create_agent(
@@ -65,7 +68,9 @@ def chat_loop(agent: CampusAgent | None, memory: MemoryManager, *, auto_extract:
     else:
         print("Enter   发送消息")
         print(
-            "聊天和可用上下文会发送给模型。协作偏好可自动学习与适配，其他资料需单独确认。取消简单资料查询时由本地回答。"
+            "聊天及相关待办、公文和个人记忆会按需发送给模型。跨会话查看原话和修改待办前会确认。"
+            if memory.personal_mode
+            else "聊天和可用上下文会发送给模型。读取本机资料前会询问。"
         )
         if auto_extract:
             print("自动提取可能单独发送本轮原话，格式有误时可再请求一次。加 --no-extract 关闭。")

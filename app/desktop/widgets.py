@@ -22,7 +22,18 @@ from PySide6.QtWidgets import (
 )
 
 from app.desktop.schedule import ScheduleCard, parse_schedule
-from app.desktop.theme import ACCENT, HERE, INK, MUTED, glyph, icon, label
+from app.desktop.theme import (
+    ACCENT,
+    CHAT_FONT_PX,
+    DANGER,
+    HERE,
+    INK,
+    MUTED,
+    glyph,
+    icon,
+    label,
+    school_badge,
+)
 
 
 def button(name, text, tip, action, *, role="flat", color=INK, size=19):
@@ -137,14 +148,14 @@ class Welcome(QWidget):
         column.setSpacing(0)
         center = Qt.AlignmentFlag.AlignHCenter
         column.addStretch(3)
-        art = QSvgWidget(str(HERE / "academy.svg"))
+        art = QSvgWidget(str(HERE / "welcome.svg"))
         art.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        art.setMinimumHeight(56)
-        art.setMaximumHeight(84)
+        art.setMinimumHeight(60)
+        art.setMaximumHeight(112)
         art.renderer().setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
         column.addWidget(art, 2)
         column.addSpacing(12)
-        self.greeting = label("", 30, bold=True)
+        self.greeting = label("", 29, bold=True)
         column.addWidget(self.greeting, 0, center)
         column.addSpacing(6)
         self.date = label("", 14, MUTED)
@@ -165,6 +176,7 @@ class RichAnswer(QTextBrowser):
 
     def __init__(self, text):
         super().__init__()
+        self.setObjectName("chatAnswer")
         self.streaming = False
         self.setOpenLinks(False)
         self.setOpenExternalLinks(False)
@@ -234,7 +246,7 @@ def date_chip(when):
         label(
             f"{today.month}月{today.day}日 星期{'一二三四五六日'[today.weekday()]}  ·  {period}会话",
             13,
-            "#565d70",
+            MUTED,
         )
     )
     return tag
@@ -257,32 +269,28 @@ class ReplyRow(QWidget):
         head.setSpacing(9)
         if local:
             head.addWidget(
-                glyph("warning-circle" if error else "terminal", "#ae512c" if error else MUTED, 19)
+                glyph("warning-circle" if error else "terminal", DANGER if error else MUTED, 19)
             )
         else:
-            head.addWidget(avatar("agent"))
-        head.addWidget(label(sender, 14 if local else 16, MUTED if local else INK, bold=True))
+            head.addWidget(school_badge(35))
+        head.addWidget(
+            label(sender, 14 if local else CHAT_FONT_PX, MUTED if local else INK, bold=True)
+        )
         if not local:
-            badge = label("AI Agent", 12, "white", bold=True)
-            badge.setStyleSheet(
-                "color:white;background:#5158d8;border-radius:10px;padding:2px 9px;"
-            )
+            badge = label("AI Agent", 12, bold=True, role="agentTag")
             badge.setFixedHeight(22)
             head.addWidget(badge)
             if model:
-                info = label("", 12, MUTED)
+                info = label("", 12, role="modelName")
                 info.setText(info.fontMetrics().elidedText(model, Qt.TextElideMode.ElideRight, 130))
                 info.setToolTip(model)
-                info.setStyleSheet(
-                    "color:#5a6377;border:1px solid #d8dce8;border-radius:10px;padding:1px 8px;"
-                )
                 info.setFixedHeight(22)
                 head.addWidget(info)
         head.addStretch()
         self.actions = []
 
         def action(name, tip, slot):
-            item = button(name, "", tip, slot, color="#636d80", size=20)
+            item = button(name, "", tip, slot, color=MUTED, size=19)
             item.setFixedSize(28, 28)
             head.addWidget(item)
             self.actions.append(item)
@@ -302,7 +310,7 @@ class ReplyRow(QWidget):
         self.content.setContentsMargins(28 if local else align, 0, 0, 0)
         self.box.addLayout(self.content)
         if local:
-            self.body = label(text, 14, "#a14527" if error else INK)
+            self.body = label(text, 14, DANGER if error else INK)
             self.body.setWordWrap(True)
             self.body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             self.content.addWidget(self.body)
@@ -368,7 +376,7 @@ def question_row(text):
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(12)
-    bubble = label(text, 16)
+    bubble = label(text, CHAT_FONT_PX, role="question")
     bubble.setWordWrap(True)
     width = max(bubble.fontMetrics().horizontalAdvance(s) for s in text.split("\n"))
     bubble.setMaximumWidth(min(660, width + 43))
@@ -376,9 +384,6 @@ def question_row(text):
         bubble.setFixedHeight(bubble.fontMetrics().height() + 26)
     bubble.setMinimumWidth(0)
     bubble.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-    bubble.setStyleSheet(
-        "background:#eaeefd;color:#17203a;padding:12px 17px;border-radius:14px;border:1px solid #cdd2f3;"
-    )
     layout.addStretch(0)
     layout.addWidget(bubble, 1)
     layout.addWidget(avatar("student"), 0, Qt.AlignmentFlag.AlignTop)

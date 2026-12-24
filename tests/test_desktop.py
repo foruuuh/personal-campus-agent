@@ -61,6 +61,26 @@ def finish(window):
     pytest.fail("后台任务未结束")
 
 
+def test_campus_theme_keeps_emblem_and_header_aligned_in_compact_mode(ui):
+    from app.desktop.theme import ACCENT
+    from PySide6.QtGui import QPalette
+    from PySide6.QtSvgWidgets import QSvgWidget
+
+    w, _ = ui
+    assert not w.windowIcon().pixmap(128, 128).isNull()
+    assert w.palette().color(QPalette.ColorRole.Link).name() == ACCENT
+    assert w.page.widget(0).findChild(QSvgWidget).renderer().isValid()
+    w.resize(842, 606)
+    QTest.qWait(15)
+    w.page.add_text("测试回复", sender="校园助手")
+    badges = [item for item in w.findChildren(QLabel) if item.accessibleName() == "深圳大学校徽"]
+    assert len(badges) == 2
+    assert all(not item.pixmap().isNull() for item in badges)
+    assert w.chat_header.height() == w.inbox_header.height() == w.shuttle.remind.parent().height()
+    assert w.new_btn.geometry().bottom() < w.home_btn.geometry().top()
+    assert w.memory_btn.geometry().bottom() < w.settings_btn.geometry().top()
+
+
 def test_local_commands_cannot_contact_model(ui):
     w, client = ui
     w.local = True
@@ -145,7 +165,7 @@ def test_real_preview_and_write(ui, qt, decision_json, decision):
     client.generate_reply.assert_not_called()
 
 
-def test_declined_profile_read_stops_before_chat(ui, monkeypatch):
+def test_personal_profile_read_without_prompt_then_local_only(ui, monkeypatch):
     w, client = ui
     w.page.memory.set_basic_profile("小溪", "物理", 2)
     check = Mock(return_value=False)
@@ -153,8 +173,17 @@ def test_declined_profile_read_stops_before_chat(ui, monkeypatch):
     w.compose("我叫什么名字？")
     w.submit()
     finish(w)
-    assert check.call_count == 1 and "小溪" in check.call_args.args[1]
-    assert "小溪" not in w.page.memory.get_messages()[-1]["content"]
+    check.assert_not_called()
+    assert "小溪" in str(client.generate_reply.call_args.args[0])
+    from app.db.claims import SharePolicy
+
+    name = next(c for c in w.page.memory.list_claims() if c.field == "name")
+    w.page.memory.set_policy(name, SharePolicy.LOCAL)
+    client.generate_reply.reset_mock()
+    w.compose("我叫什么名字？")
+    w.submit()
+    finish(w)
+    check.assert_not_called()
     client.generate_reply.assert_not_called()
 
 
@@ -696,7 +725,7 @@ def test_task_panel_relative_date_and_reversible_delete_confirm_once(ui, qt):
     panel.close()
 
 
-def test_topic_tool_save_then_local_list_never_in_next_context(ui, monkeypatch):
+def test_topic_save_and_main_list_keep_separate_conversations(ui, monkeypatch):
     from app.db.history import ChatScope
 
     w, client = ui
@@ -720,11 +749,11 @@ def test_topic_tool_save_then_local_list_never_in_next_context(ui, monkeypatch):
     finish(w)
     assert len(prompts) == 1 and "主聊天" in prompts[0] and "私下讨论" not in prompts[0]
     chat = w.page.chat_id
-    assert chat and not w.page.memory.turn_count
+    assert chat and w.page.memory.turn_count == 1
     (task,) = w.page.memory.board.tasks()
     (turn,) = w.history.read(chat)[0]
     assert task.turn_id == turn.id and "本机已添加任务" in turn.answer
-    assert not turn.allow_context
+    assert turn.allow_context
     w.home_btn.click()
     w.compose("我有哪些任务？")
     w.submit()
@@ -737,7 +766,7 @@ def test_topic_tool_save_then_local_list_never_in_next_context(ui, monkeypatch):
     w.compose("今天天气怎么样")
     w.submit()
     finish(w)
-    assert "一份保密报告" not in str(client.generate_reply.call_args.args)
+    assert client.generate_reply.call_args.args[0][-2]["content"] == answer
     assert "私下讨论" not in str(client.generate_reply.call_args.args)
 
 
@@ -1083,7 +1112,8 @@ def test_task_card_edit_select_and_commit_once(ui, qt, monkeypatch):
         and saved.data.priority == "low"
     )
     (turn,) = w.history.read(w.page.chat_id)[0]
-    assert turn.id == saved.turn_id and not turn.allow_context and not w.page.memory.get_messages()
+    assert turn.id == saved.turn_id and turn.allow_context
+    assert w.page.memory.get_messages()[-1]["content"] == turn.answer
     assert "新的报告" in turn.answer and "提交材料" not in turn.answer
     assert "新的报告" not in str(w.page.records)
     panel = TaskPanel(w)
