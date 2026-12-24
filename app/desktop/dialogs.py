@@ -168,10 +168,14 @@ class Preferences(Panel):
             "仅使用本地命令", "在这台电脑上查看资料、任务和学习偏好。", parent.local
         )
         self.local.setEnabled(bool(parent.model))
-        self.recall = self.setting("自动检索个人记忆", "共享个人资料前先向你确认。", parent.recall)
+        self.recall = self.setting(
+            "自动检索个人记忆",
+            "可自动使用已选核心与协作偏好。其他个人资料共享前确认。",
+            parent.recall,
+        )
         self.extract = self.setting(
             "自动提取长期记忆",
-            "模型可能单独接收本轮消息，校验失败时重试一次。协作偏好可以自动学习，其他资料保存前会显示预览。",
+            "模型可能单独接收本轮消息。可在「个人记忆 → 核心与整理」管理偏好学习与低敏兴趣、技能的自动保存。",
             parent.extract,
         )
         for box in (self.recall, self.extract):

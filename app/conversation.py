@@ -39,6 +39,7 @@ def create_agent(
 
     def generate(messages):
         memory.pending_learning = None
+        memory.portrait_only = False
         notices = []
         question = messages[-1]["content"]
         turn = MemoryTurn(
@@ -104,8 +105,13 @@ def create_agent(
                 check_cancelled()
             if archive:
                 memory.pending_learning = batch
+                memory.portrait_only = turn.portrait_only
+                if turn.portrait_only:
+                    answer = "已识别画像，等待本机归档。" if batch else "本轮没有新增或更改画像。"
             else:
-                portrait.commit(memory.portrait, batch, notify)
+                changes = portrait.commit(memory.portrait, batch, notify)
+                if turn.portrait_only:
+                    answer = portrait.receipt(batch, changes)
             return context.finish(answer)
         except Exception:
             if tasks and tasks.receipt:

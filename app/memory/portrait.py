@@ -3,42 +3,59 @@
 import json
 import logging
 
+from app.core.budget import request_cost, estimate
+from app.memory.retrieval import retrieve
+from app.memory.intent import ONE_TURN
+
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.db.portrait import CATEGORIES, SCENES, STYLES, Learning, display, slot_for
+from app.db.portrait import CATEGORIES, SCENES, STYLES, Learning, slot_for
 
 logger = logging.getLogger("campus.trace")
 
 
 def personalize(turn, messages):
     plan, memory = turn.portrait, turn.memory
-    if not plan or not plan.use or not turn.can_personalize:
+    if not turn.can_personalize or not memory.long_term or not turn.permissions.current():
         return messages
-    entries = memory.portrait.relevant(plan, memory.scope.topic_id)
-    if not entries:
+    from app.memory.tools import LABELS
+
+    eligible = memory.long_term.candidates(memory.scope.topic_id, turn.epoch)
+    active = memory.long_term.core_fields(turn.today, turn.epoch)
+    eligible = [i for i in eligible if i.kind != "claim" or i.slot in active]
+    entries = retrieve(eligible, turn.question, plan, exclude=turn.recall_exclusions())
+    # 为系统说明和本轮工具结果留出余量。先控制预算再请求授权。
+    budget = min(
+        850, memory.context.budget.available - request_cost(messages, turn.tools.schemas()) - 200
+    )
+    data, notes = [], []
+    for item in entries:
+        name = LABELS[item.slot] if item.kind == "claim" else CATEGORIES[item.category]
+        row = {
+            "类别": name,
+            "参考": item.value,
+            "依据": "推断" if item.basis == "inferred" else "本人提供",
+        }
+        size = estimate(row) + 4
+        if size > budget:
+            continue
+        data.append(row)
+        budget -= size
+        if item.access == "ask":
+            notes.append(f"{name} · {item.value}")
+    if not data:
         return messages
-    notes = [r for r in entries if r.category != "preference"]
     if notes:
-        prompt = "将向模型发送以下画像，仅限本轮，不含来源原话。\n" + "\n".join(
-            f"{CATEGORIES[r.category]} · {display(r)}" for r in notes
-        )
+        prompt = "将向模型发送以下画像，仅限本轮，不含来源原话。\n" + "\n".join(notes)
         if not turn.permissions.approve("portrait.read", prompt):
             turn.decline_portrait()
             return messages
-        # 一次性分享的自述可能出现在回复里，不允许其进入摘要或普通历史。
         memory.allow_context = False
-    if memory.context_epoch() != turn.epoch:
+    if not turn.permissions.current():
         turn.decline_portrait()
         return messages
-    data = [
-        {
-            "类别": CATEGORIES[r.category],
-            "参考": display(r),
-            "依据": "推断" if r.basis == "inferred" else "本人提供",
-        }
-        for r in entries
-    ]
-    logger.info("[Portrait] %s · 参考 %d 项", SCENES[plan.scene], len(data))
+    turn.tools.hide_details()
+    logger.info("[Portrait] 本轮选中 %d 项", len(data))
     system = {
         **messages[0],
         "content": messages[0]["content"]
@@ -86,7 +103,9 @@ def observations(turn, question):
         if item.category == "preference":
             if STYLES[item.value][0] == "order" and plan.scene != "coding":
                 continue
-            if item.basis == "request" and not item.repeatable:
+            if item.basis == "request" and (
+                not item.repeatable or plan.one_off or ONE_TURN.search(question)
+            ):
                 continue
         elif item.basis == "request" or item.value not in item.evidence or previous:
             continue
@@ -100,7 +119,15 @@ def observations(turn, question):
         if slot in signals and signals[slot] != item:
             return None
         signals[slot] = item
-    notes = [s for s in signals.values() if s.category != "preference"]
+    auto = memory.long_term.options().auto_notes if signals else False
+    notes = [
+        s
+        for s in signals.values()
+        if s.category != "preference"
+        and not (
+            auto and s.low_risk and s.category in ("interest", "skill") and s.basis == "explicit"
+        )
+    ]
     if notes and not turn.permissions.approve(
         "portrait.write",
         "将保存到「关于我」，仅在相关场景请求共享。\n"
@@ -109,6 +136,7 @@ def observations(turn, question):
             for s in notes
         ),
     ):
+        turn.decline_portrait()
         return None
     if signals:
         return Learning(
@@ -133,3 +161,18 @@ def commit(store, batch, notify, turn_id=None):
         notify(
             "关于我 · " + "、".join(dict.fromkeys(changes)) + "。可在「个人记忆」查看依据或更正。"
         )
+    return changes
+
+
+def receipt(batch, changes):
+    if not batch or not changes:
+        return "本轮没有新增或更改画像。"
+    if len(changes) != len(batch.signals):
+        return f"本机已更新 {len(changes)} 项画像，其余未更改。可在「个人记忆」中核对。"
+    return (
+        "本机已保存到「关于我」："
+        + "、".join(
+            STYLES[s.value][1] if s.category == "preference" else s.value for s in batch.signals
+        )
+        + "。"
+    )

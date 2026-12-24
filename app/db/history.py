@@ -60,6 +60,8 @@ class ChatSummary:
     title: str
     scope: ChatScope = INDEPENDENT
     turn_id: int | None = field(default=None, compare=False)
+    final_answer: str | None = field(default=None, compare=False, repr=False)
+    learned: tuple[str, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -144,6 +146,8 @@ class History:
         scope: ChatScope | None = None,
         allow_context: bool = True,
         last_query: str | None = None,
+        learning=None,
+        portrait_only: bool = False,
     ) -> ChatSummary:
         if not question.strip() or not answer.strip() or question.lstrip().startswith("/"):
             raise ValueError("只能保存完整的普通问答")
@@ -226,7 +230,18 @@ class History:
                     revision.archived_at = turn.created_at
                     turn.allow_context = False
             db.flush()
-            return ChatSummary(chat.id, chat.title, scope, turn.id)
+            learned = ()
+            if learning:
+                from app.memory.consolidation import archive
+
+                if learning.topic != scope.topic_id or learning.interaction_id != interaction_id:
+                    raise ValueError("画像来源与本次问答不符")
+                learned = tuple(archive(db, self.sessions, self.owner_id, turn, learning))
+                if portrait_only:
+                    from app.memory.portrait import receipt
+
+                    turn.answer = receipt(learning, learned)
+            return ChatSummary(chat.id, chat.title, scope, turn.id, turn.answer, learned)
 
     def read(self, chat_id: str, *, before: int | None = None) -> tuple[list[Turn], bool]:
         """从新到旧分页，返回页内正序问答和是否还有更早记录。"""

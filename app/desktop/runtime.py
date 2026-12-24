@@ -15,7 +15,7 @@ from app.campus.szu.schemas import DetailFetch
 from app.conversation import create_agent
 from app.core.budget import ContextOverflow
 from app.db.history import ChatSummary, History
-from app.memory import MemoryManager, portrait
+from app.memory import MemoryManager
 from app.profile_commands import local_command
 from app.task_tools import TaskReview
 from app.tool_calling import AgentLoopError
@@ -157,26 +157,22 @@ class TurnWorker(QThread):
                 self.answer = agent.chat(self.question)
                 if self.history is not None and not self.memory.temporary:
                     try:
-                        self.saved = self.history.append(
+                        self.saved = self.memory.archive_turn(
+                            self.history,
                             self.chat_id,
                             self.question,
                             self.answer,
                             interaction_id=self.interaction_id,
                             epoch=epoch,
-                            scope=self.memory.scope,
-                            allow_context=self.memory.allow_context,
-                            last_query=self.memory.query_snapshot(epoch),
+                            notify=self.notices.append,
                         )
-                        self.memory.archived(self.saved)
-                        portrait.commit(
-                            self.memory.portrait,
-                            self.memory.pending_learning,
-                            self.notices.append,
-                            self.saved.turn_id,
-                        )
+                        self.answer = self.saved.final_answer or self.answer
                     except (LookupError, SQLAlchemyError, ValueError):
                         # 生成已完成，保存失败不应丢掉用户可见的答案或重跑 Agent。
                         self.save_failed = True
+                        if self.memory.portrait_only:
+                            self.answer = "本机归档失败，画像未保存。"
+                            self.memory.clear_short_term()
         except Exception as exc:  # noqa: BLE001 - 仅显示已知错误，原始异常可能包含密钥或原话。
             self.failed = True
             if isinstance(exc, InterruptedError):

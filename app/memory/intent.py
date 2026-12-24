@@ -24,6 +24,9 @@ _PRIVATE = re.compile(
 )
 _DAY = re.compile(r"今[天晚日]|明[天晚日]|\d{4}-\d{1,2}-\d{1,2}")
 
+# 用户明确限定本次的指示不能作为多次学习的凭据，即使提取器只引用了后半句。
+ONE_TURN = re.compile(r"(?:只|仅|就)?(?:这|本)(?:一)?(?:次|回|轮)(?!以后|起|开始|之后)")
+
 
 def skip_extraction(question: str) -> MemoryIntent | None:
     """默认通路只拦截明确禁用、简单查询和单日设置。不要求匹配某种自我介绍句式。"""

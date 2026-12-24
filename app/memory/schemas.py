@@ -125,10 +125,14 @@ class Observation(MemorySchema):
     scope: Literal["global", "topic"] = "global"
     # 语义模型判断这次行为与同场景、同值的独立观察能否共同支持默认值。
     repeatable: bool = False
+    # 缺省需确认。仅稳定、低敏、本人自述的兴趣或技能可提议自动积累。
+    low_risk: bool = False
 
 
 class PortraitPlan(MemorySchema):
     scene: Scene
+    keywords: list[ProfileText] = Field(default_factory=list, max_length=5)
+    one_off: bool = False
     use: list[Dimension] = Field(default_factory=list, max_length=5)
     signals: list[Observation] = Field(default_factory=list, max_length=4)
 

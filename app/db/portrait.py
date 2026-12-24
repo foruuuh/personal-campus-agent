@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from app.db.claims import context_epoch, invalidate_context
 from app.db.history import topic_for_owner
@@ -136,6 +136,11 @@ class Portrait:
         with self.sessions.begin() as db:
             opt = db.get(PortraitOptOut, (self.owner, category))
             if not enabled and not opt:
+                db.execute(
+                    update(PortraitEntry)
+                    .where(PortraitEntry.owner_id == self.owner, PortraitEntry.category == category)
+                    .values(core_version=None)
+                )
                 db.add(PortraitOptOut(owner_id=self.owner, category=category))
                 invalidate_context(db, self.owner)
             elif enabled and opt:
@@ -217,6 +222,7 @@ class Portrait:
                 if changed:
                     db.execute(delete(PortraitEvidence).where(PortraitEvidence.entry_id == row.id))
                 row.basis = "corrected" if changed else "confirmed"
+                row.core_version = None
                 row.version += 1
                 invalidate_context(db, self.owner)
             else:
@@ -243,91 +249,96 @@ class Portrait:
 
     def learn(self, batch: Learning, turn_id=None):
         """桌面在归档成功后写入。CLI 只记录来源类型，不另存原话。"""
-        changed = []
         with self.sessions.begin() as db:
-            if context_epoch(db, self.owner) != batch.epoch:
+            return self.apply(db, batch, turn_id)
+
+    def apply(self, db, batch, turn_id):
+        """与归档或消费队列共用事务，失败时来源和结果共同回滚。"""
+        changed = []
+        if context_epoch(db, self.owner) != batch.epoch:
+            return []
+        if turn_id is not None:
+            turn = db.get(ChatTurn, turn_id)
+            if (
+                not turn
+                or not turn.allow_context
+                or turn.context_epoch != batch.epoch
+                or db.get(ChatSession, turn.session_id).owner_id != self.owner
+            ):
                 return []
-            if turn_id is not None:
-                turn = db.get(ChatTurn, turn_id)
-                if (
-                    not turn
-                    or not turn.allow_context
-                    or turn.context_epoch != batch.epoch
-                    or db.get(ChatSession, turn.session_id).owner_id != self.owner
+        if batch.topic:
+            topic_for_owner(db, self.owner, batch.topic)
+        corrected = False
+        for signal in batch.signals:
+            if signal.subject != "self" or signal.basis == "exception":
+                continue
+            if turn_id is not None and signal.evidence not in turn.question:
+                continue
+            if db.get(PortraitOptOut, (self.owner, signal.category)):
+                continue
+            scope = batch.topic if signal.scope == "topic" else 0
+            if scope is None:
+                continue
+            slot = slot_for(signal.category, signal.value)
+            row = self._find(db, scope, batch.scene, slot)
+            automatic = signal.basis == "request"
+            if automatic and (not signal.repeatable or signal.category != "preference"):
+                continue
+            if row:
+                if turn_id and db.scalar(
+                    select(PortraitEvidence).where(
+                        PortraitEvidence.entry_id == row.id, PortraitEvidence.turn_id == turn_id
+                    )
                 ):
-                    return []
-            if batch.topic:
-                topic_for_owner(db, self.owner, batch.topic)
-            corrected = False
-            for signal in batch.signals:
-                if signal.subject != "self" or signal.basis == "exception":
                     continue
-                if turn_id is not None and signal.evidence not in turn.question:
+                if db.get(PortraitEvidence, (row.id, batch.interaction_id)) or row.local_only:
                     continue
-                if db.get(PortraitOptOut, (self.owner, signal.category)):
+                if row.basis in ("corrected", "confirmed"):
                     continue
-                scope = batch.topic if signal.scope == "topic" else 0
-                if scope is None:
-                    continue
-                slot = slot_for(signal.category, signal.value)
-                row = self._find(db, scope, batch.scene, slot)
-                automatic = signal.basis == "request"
-                if automatic and (not signal.repeatable or signal.category != "preference"):
-                    continue
-                if row:
-                    if turn_id and db.scalar(
-                        select(PortraitEvidence).where(
-                            PortraitEvidence.entry_id == row.id, PortraitEvidence.turn_id == turn_id
-                        )
-                    ):
+                if row.value != signal.value:
+                    if automatic and row.basis != "pending":
                         continue
-                    if db.get(PortraitEvidence, (row.id, batch.interaction_id)) or row.local_only:
-                        continue
-                    if row.basis in ("corrected", "confirmed"):
-                        continue
-                    if row.value != signal.value:
-                        if automatic and row.basis != "pending":
-                            continue
-                        db.execute(
-                            delete(PortraitEvidence).where(PortraitEvidence.entry_id == row.id)
-                        )
-                        row.value = signal.value
-                        corrected |= row.basis != "pending"
-                        if automatic:
-                            # 相反的单次观察不能帮新值凑够两份证据。
-                            row.basis = "pending"
-                    elif automatic and row.basis == "pending":
-                        row.basis = "inferred"
-                    if not automatic:
-                        row.basis = "explicit"
-                    row.version += 1
-                    row.updated_at = utc_now()
-                else:
-                    row = PortraitEntry(
-                        id=uuid4().hex,
-                        owner_id=self.owner,
-                        category=signal.category,
-                        slot=slot,
-                        scene=batch.scene,
-                        scope=scope,
-                        value=signal.value,
-                        version=1,
-                        local_only=False,
-                        basis="pending" if automatic else "explicit",
-                    )
-                    db.add(row)
-                db.flush()
-                db.add(
-                    PortraitEvidence(
-                        entry_id=row.id,
-                        interaction_id=batch.interaction_id,
-                        origin="chat" if turn_id else "cli",
-                        turn_id=turn_id,
-                    )
+                    db.execute(delete(PortraitEvidence).where(PortraitEvidence.entry_id == row.id))
+                    row.value = signal.value
+                    corrected |= row.basis != "pending"
+                    if automatic:
+                        # 相反的单次观察不能帮新值凑够两份证据。
+                        row.basis = "pending"
+                elif automatic and row.basis == "pending":
+                    row.basis = "inferred"
+                if not automatic:
+                    row.basis = "explicit"
+                if row.core_version is not None:
+                    row.core_version = None
+                    corrected = True
+                row.version += 1
+                row.updated_at = utc_now()
+            else:
+                row = PortraitEntry(
+                    id=uuid4().hex,
+                    owner_id=self.owner,
+                    category=signal.category,
+                    slot=slot,
+                    scene=batch.scene,
+                    scope=scope,
+                    value=signal.value,
+                    version=1,
+                    local_only=False,
+                    basis="pending" if automatic else "explicit",
                 )
-                changed.append(BASIS[row.basis])
-            if corrected:
-                invalidate_context(db, self.owner)
+                db.add(row)
+            db.flush()
+            db.add(
+                PortraitEvidence(
+                    entry_id=row.id,
+                    interaction_id=batch.interaction_id,
+                    origin="chat" if turn_id else "cli",
+                    turn_id=turn_id,
+                )
+            )
+            changed.append(BASIS[row.basis])
+        if corrected:
+            invalidate_context(db, self.owner)
         return changed
 
 

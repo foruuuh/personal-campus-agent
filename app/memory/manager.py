@@ -18,6 +18,7 @@ from app.db.models import (
     ChatSession,
     ChatTurn,
     EducationLevel,
+    MemoryJob,
     MemoryRevision,
     MemorySource,
     PortraitEntry,
@@ -27,6 +28,7 @@ from app.db.portrait import Portrait
 from app.db.tasks import TaskBoard
 from app.memory.schemas import PROFILE_FIELDS, ProfileMemory, StudyPreferences
 from app.memory.short_term import Digest, ShortTermMemory
+from app.memory.store import MemoryStore, MemoryItem
 from app.working_memory import Focus, PausedTasks, PendingAction, PendingSelection, SavedQuery
 
 
@@ -71,8 +73,10 @@ class MemoryManager:
         self._user_id = user_id
         self.temporary = temporary
         self.portrait = Portrait(sessions, user_id) if sessions and not temporary else None
+        self.long_term = MemoryStore(sessions, user_id) if self.portrait else None
         self.inbox = NoticeInbox(sessions, owner_id=user_id) if sessions and not temporary else None
         self.pending_learning = None
+        self.portrait_only = False
         self.allow_context = True
         self.bind_scope(scope)
         self._epoch: int | None = None
@@ -144,6 +148,32 @@ class MemoryManager:
         self.context.chat_id = saved.id
         if self.allow_context and self.context.history:
             self.context.history[-1].turn_id = saved.turn_id
+            if saved.final_answer:
+                self.context.history[-1].answer = saved.final_answer
+
+    def archive_turn(self, history, chat_id, question, answer, *, interaction_id, epoch, notify):
+        """归档、画像来源、后台任务和本机回执一次提交。"""
+        saved = history.append(
+            chat_id,
+            question,
+            answer,
+            interaction_id=interaction_id,
+            epoch=epoch,
+            scope=self.scope,
+            allow_context=self.allow_context,
+            last_query=self.query_snapshot(epoch),
+            learning=self.pending_learning,
+            portrait_only=self.portrait_only,
+        )
+        self.archived(saved)
+        if saved.learned:
+            notify(
+                "关于我 · "
+                + "、".join(dict.fromkeys(saved.learned))
+                + "。可在「个人记忆」查看依据或更正。"
+            )
+        self.pending_learning = None
+        return saved
 
     def query_snapshot(self, epoch: int) -> str | None:
         if self.focus is None or self.temporary or epoch != self._epoch:
@@ -251,9 +281,10 @@ class MemoryManager:
             removed = session.execute(
                 delete(PortraitEntry).where(PortraitEntry.owner_id == self._user_id)
             )
+            pending = session.execute(delete(MemoryJob).where(MemoryJob.owner_id == self._user_id))
             if user is not None:
                 session.delete(user)
-            if user is not None or removed.rowcount:
+            if user is not None or removed.rowcount or pending.rowcount:
                 claims.invalidate_context(session, self._user_id)
 
     def get_preferences(self, day: date | None = None) -> profiles.StudySettings:
@@ -324,8 +355,14 @@ class MemoryManager:
         with self._transaction() as db:
             return claims.list_claims(db, self._user_id)
 
-    def source_question(self, claim: MemoryClaim, source_id: str) -> str | None:
+    def source_question(self, claim: MemoryClaim | MemoryItem, source_id: str) -> str | None:
         """本机主动展开时才取用户原话。来源编号本身不能授予读取权限。"""
+        if isinstance(claim, MemoryItem):
+            if not self.long_term:
+                return None
+            claim = self.long_term.resolve(claim)
+            if isinstance(claim, PortraitEntry):
+                return self.portrait.original(claim, source_id)
         with self._transaction() as db:
             row = claims.checked_claim(db, self._user_id, claim)
             return db.scalar(
@@ -350,10 +387,23 @@ class MemoryManager:
             if row.policy != policy:
                 row.policy = policy
                 if policy == SharePolicy.LOCAL:
+                    row.core_version = None
                     claims.invalidate_context(db, self._user_id)
 
-    def correct(self, claim: MemoryClaim, value: str | int) -> None:
+    def correct(self, claim: MemoryClaim | MemoryItem, value: str | int) -> None:
         self._require_writable()
+        if isinstance(claim, MemoryItem):
+            claim = self.long_term.resolve(claim)
+            if isinstance(claim, PortraitEntry):
+                self.portrait.edit(
+                    previous=claim,
+                    scene=claim.scene,
+                    category=claim.category,
+                    value=str(value),
+                    scope=claim.scope,
+                    local_only=claim.local_only,
+                )
+                return
         with self._transaction() as db:
             row = claims.checked_claim(db, self._user_id, claim)
             change = {row.field: value}
@@ -371,7 +421,12 @@ class MemoryManager:
                     db, self._user_id, only_on=claim.only_on, **parsed, source=source
                 )
 
-    def forget(self, claim: MemoryClaim) -> None:
+    def forget(self, claim: MemoryClaim | MemoryItem) -> None:
         self._require_writable()
+        if isinstance(claim, MemoryItem):
+            claim = self.long_term.resolve(claim)
+            if isinstance(claim, PortraitEntry):
+                self.portrait.forget(claim)
+                return
         with self._transaction() as db:
             claims.forget(db, self._user_id, claim)

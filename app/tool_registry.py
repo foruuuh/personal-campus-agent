@@ -20,6 +20,7 @@ class Tool:
     trace_details: bool = False
     # 仅允许明确声明的只读工具在一次提问中复用结果。
     reusable: bool = False
+    preview_batch: Callable | None = None
 
     def schema(self) -> dict:
         return {
@@ -74,6 +75,20 @@ class ToolRegistry:
 
     def can_reuse(self, name: str) -> bool:
         return self.is_available(name) and self._tools[name].reusable
+
+    def preview_batch(self, calls):
+        """只有同一只读工具的一组有效参数才可以合并授权。"""
+        if len(calls) < 2 or len({name for name, _ in calls}) != 1:
+            return
+        name = calls[0][0]
+        tool = self._tools[name]
+        if not tool.preview_batch or not self.can_reuse(name):
+            return
+        try:
+            args = [tool.args_model.model_validate_json(raw) for _, raw in calls]
+        except ValidationError:
+            return
+        tool.preview_batch(args)
 
     def is_available(self, name: str) -> bool:
         return name in self._tools and self._terminal is None and self.permissions.visible(name)

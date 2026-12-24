@@ -154,6 +154,9 @@ class MemoryTurn:
         self._agent_active = False
         self._prepared = False
         self.portrait = None
+        self.portrait_only = False
+        self.auto_recall = False
+        self.question = ""
         self._no_portrait = False
         self.tools = build_registry(self.permissions)
         self._register_tools()
@@ -200,8 +203,17 @@ class MemoryTurn:
             and not self._blocked
             and not self._no_portrait
             and not self._profile_lookup
-            and not self._statement_only
+            and (not self._statement_only or self.portrait_only)
             and self._intent.kind not in ("material", "blocked")
+        )
+
+    def recall_exclusions(self):
+        return (
+            set(self._profile)
+            | set(self._draft.profile)
+            | set(self._draft.preferences)
+            | set(self._actions)
+            | {k for group in self._preferences.values() for k in group}
         )
 
     def decline_portrait(self):
@@ -286,10 +298,19 @@ class MemoryTurn:
             raise AgentLoopError("暂时无法读取本地记忆，请稍后再试。") from exc
 
         preview = []
-        if any(value is not None for value in new_profile.values()):
-            preview.append(f"个人资料 · {_preview(new_profile)}")
-        if any(value is not None for value in new_prefs.values()):
-            preview.append(f"学习偏好（{plan.day or '长期'}） · {_preview(new_prefs)}")
+        core = (
+            self.memory.long_term.core_fields(plan.day, self.epoch)
+            if self.auto_recall and self.memory.long_term
+            else set()
+        )
+        ask_profile = {k: v for k, v in new_profile.items() if k not in core}
+        ask_prefs = {k: v for k, v in new_prefs.items() if k not in core}
+        if any(value is not None for value in ask_profile.values()):
+            preview.append(f"个人资料 · {_preview(ask_profile)}")
+        if any(value is not None for value in ask_prefs.values()):
+            preview.append(f"学习偏好（{plan.day or '长期'}） · {_preview(ask_prefs)}")
+        if core.intersection(fields):
+            self.tools.hide_details()
         if preview:
             if not self._approve("memory.read", "将向模型发送" + "；".join(preview)):
                 return {}
@@ -366,7 +387,18 @@ class MemoryTurn:
                 self.memory.allow_context = False
             intent, self._draft = result.intent, result.draft
             self._plans = result.decisions
-            self._memory_only = result.memory_only
+            self.portrait_only = bool(
+                result.intent.kind == "facts"
+                and self.portrait
+                and not self._draft.profile
+                and not self._draft.preferences
+                and self.portrait.signals
+                and any(
+                    s.subject == "self" and s.basis in ("explicit", "correction")
+                    for s in self.portrait.signals
+                )
+            )
+            self._memory_only = result.memory_only or self.portrait_only
             self._review_only(result.review_only)
         else:
             intent = plan_intent(question)
@@ -421,6 +453,8 @@ class MemoryTurn:
             raise ValueError("记忆处理需要以本轮用户消息结尾")
         question = messages[-1]["content"]
         self._prepared = True
+        self.auto_recall = auto_recall
+        self.question = question
         if self.memory.temporary:
             if messages[0]["role"] == "system":
                 instruction = "\n当前是临时对话。只能参考这段对话，不能访问或保存个人记忆。"
@@ -433,7 +467,7 @@ class MemoryTurn:
         if self._intent.kind == "material":
             self.tools.restrict_to(status="skipped")
             return messages
-        if self._statement_only:
+        if self._statement_only or self.portrait_only:
             return messages
         if self._plans and self._intent.kind == "mixed" and messages[0]["role"] == "system":
             # 只传固定职责说明，不把旧资料、提取 JSON 或未经确认的提议发给聊天模型。
@@ -656,6 +690,40 @@ class MemoryTurn:
             return {"status": self.status, **data["profile"]}
         return {"status": self.status}
 
+    def _preview_preferences(self, queries):
+        if (
+            self._blocked
+            or self._statement_only
+            or not self.memory.long_term
+            or self._intent.kind in ("blocked", "material")
+        ):
+            return
+        grouped = {}
+        try:
+            for query in queries:
+                day = query.resolve(self.today)
+                grouped.setdefault(day, {}).update(dict.fromkeys(query.fields))
+        except (ValueError, OverflowError):
+            return
+        pending = {}
+        lines = []
+        for day, fields in grouped.items():
+            if not self.memory.can_request_sharing(tuple(fields), day, self.epoch):
+                self._decline()
+                return
+            _, data = self._fetch_missing(RecallPlan(preferences=tuple(fields), day=day))
+            pending[day] = data
+            core = self.memory.long_term.core_fields(day, self.epoch) if self.auto_recall else set()
+            visible = {k: v for k, v in data.items() if k not in core and v is not None}
+            if visible:
+                lines.append(f"学习偏好（{day or '长期'}） · {_preview(visible)}")
+        if lines and not self._approve("memory.read", "将向模型发送" + "；".join(lines)):
+            return
+        if self.permissions.current():
+            self.tools.hide_details()
+            for day, data in pending.items():
+                self._preferences.setdefault(day, {}).update(data)
+
     def preferences(self, args: PreferenceQuery) -> dict:
         if self._intent.kind == "material":
             return {"status": "skipped", "reason": "本轮仅处理材料"}
@@ -798,7 +866,7 @@ class MemoryTurn:
         self.tools.register(
             Tool(
                 "get_user_profile",
-                "查询当前用户已保存的称呼、学校、学院、专业、学历阶段、年级和研究方向。只查尚未提供的字段。",
+                "仅核对身份资料中与本次问题直接相关、尚未提供的字段。此工具不含兴趣、习惯、经历或协作偏好，不能用身份资料推断这些内容。",
                 ProfileQuery,
                 self.profile,
                 reusable=True,
@@ -817,10 +885,11 @@ class MemoryTurn:
         self.tools.register(
             Tool(
                 "get_study_preferences",
-                f"查询长期偏好或指定日实际生效的偏好。今天是 {self.today}。只选需要的字段。",
+                f"仅查询学习计时数据（专注分钟、休息分钟、最晚结束时间）。今天是 {self.today}。讲解顺序和其他协作偏好由上下文提供。",
                 PreferenceQuery,
                 self.preferences,
                 reusable=True,
+                preview_batch=self._preview_preferences,
             )
         )
         self.tools.register(

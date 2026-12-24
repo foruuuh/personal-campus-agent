@@ -330,7 +330,7 @@ def test_explicit_opt_out_still_allows_an_unrelated_question():
     assert current.tools.schemas() == []
 
 
-def test_today_and_tomorrow_are_separate_even_with_identical_fields(memory):
+def test_dates_have_separate_values_in_one_read_preview(memory):
     prompts = []
     current = turn(memory, lambda message: prompts.append(message) or True)
     original = messages("今天和明天我最晚学到几点？")
@@ -359,7 +359,28 @@ def test_today_and_tomorrow_are_separate_even_with_identical_fields(memory):
         return {"content": "今天 22:00，明天 21:00。"}
 
     run_with_tools(context, request, tools=current.tools)
-    assert len(prompts) == 2
+    (preview,) = prompts
+    today, tomorrow = preview.split("；")
+    assert "2026-12-15" in today and "22:00" in today
+    assert "2026-12-16" in tomorrow and "21:00" in tomorrow
+
+
+def test_declining_combined_preview_withholds_both_days(memory):
+    prompts = []
+    current = turn(memory, lambda prompt: prompts.append(prompt) or False)
+    current.prepare_messages(messages("今天和明天我最晚学到几点？"))
+    current.tools.preview_batch(
+        [
+            ("get_study_preferences", json.dumps({"scope": scope, "fields": ["study_end"]}))
+            for scope in ("今天", "明天")
+        ]
+    )
+    for scope in ("今天", "明天"):
+        data = current.tools.execute(
+            "get_study_preferences", json.dumps({"scope": scope, "fields": ["study_end"]})
+        )
+        assert "22:00" not in data.content and "21:00" not in data.content
+    assert len(prompts) == 1 and current.status is MemoryStatus.DECLINED
 
 
 def test_tool_cache_does_not_replay_a_value_after_edit_or_refusal(memory):

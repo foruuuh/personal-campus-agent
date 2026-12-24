@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.db.claims import SharePolicy, StaleClaim
 from app.db.models import EDUCATION_LABELS
 from app.desktop.dialogs import Panel, RecordTable
+from app.desktop.long_term import LongTermPanel
 from app.desktop.portrait_panel import PortraitPanel
 from app.desktop.widgets import ACCENT, icon, label
 from app.memory.tools import LABELS
@@ -97,6 +98,7 @@ class MemoryPanel(Panel):
         self.resize(660, 570)
         self.setMinimumWidth(580)
         if memory.portrait:
+            self.settings = self.action(self.top, "核心与整理", self.show_long_term)
             self.about = self.action(self.top, " 关于我", self.show_portrait)
             self.about.setObjectName("portraitLink")
             self.about.setIcon(icon("user-circle", ACCENT))
@@ -137,6 +139,15 @@ class MemoryPanel(Panel):
         self.sources.currentIndexChanged.connect(self.select_source)
         self.reload()
 
+    def show_long_term(self):
+        try:
+            dialog = LongTermPanel(self, self.memory)
+            dialog.exec()
+            dialog.deleteLater()
+            self.refresh()
+        except SQLAlchemyError:
+            QMessageBox.warning(self, "打开失败", "暂时无法读取记忆设置。")
+
     def show_portrait(self):
         try:
             dialog = PortraitPanel(self, self.memory.portrait)
@@ -164,11 +175,22 @@ class MemoryPanel(Panel):
         )
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.claims))
+        core = (
+            {i.id for i in self.memory.long_term.list() if i.access == "core"}
+            if self.memory.long_term
+            else set()
+        )
         current = 0
         for i, claim in enumerate(self.claims):
             if selected == claim.id:
                 current = i
-            permission = "仅本机" if claim.policy == SharePolicy.LOCAL else "逐次询问"
+            permission = (
+                "仅本机"
+                if claim.policy == SharePolicy.LOCAL
+                else "核心记忆"
+                if claim.id in core
+                else "逐次询问"
+            )
             for j, text in enumerate(
                 (LABELS[claim.field], format_value(claim), scope_name(claim), permission)
             ):
@@ -229,7 +251,7 @@ class MemoryPanel(Panel):
         try:
             if change:
                 change()
-            self.reload(self.claim.id)
+            self.reload(self.claim.id if self.claim else None)
         except (SQLAlchemyError, StaleClaim):
             QMessageBox.warning(self, "操作未完成", "无法核对当前内容，请重新打开个人记忆。")
             self.reject()

@@ -77,6 +77,9 @@ class ToolExecutor:
     def execute_batch(self, raw_calls: list) -> BatchResult:
         calls = validate_calls(raw_calls, self.tools)
         signature = tuple(_call_key(call.function) for call in calls)
+        if len(calls) > 1:
+            self.checkpoint()
+            self.tools.preview_batch(signature)
         messages = []
         cached_only = True
         for call, key in zip(calls, signature, strict=True):

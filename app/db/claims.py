@@ -175,6 +175,10 @@ def record_changes(
                 is not None
             ):
                 raise StaleClaim("该轮已提交过这项记忆。")
+            if claim.core_version is not None:
+                claim.core_version = None
+                if source.origin == "chat":
+                    invalidate_context(db, owner)
             claim.version += 1
         revisions.append(
             MemoryRevision(claim_id=claim.id, version=claim.version, source_id=source.id)

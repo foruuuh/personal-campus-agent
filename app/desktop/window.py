@@ -33,6 +33,7 @@ from app.desktop import dialogs
 from app.desktop.memory_panel import MemoryPanel
 from app.desktop.notice_panel import NoticePanel
 from app.desktop.runtime import TurnWorker
+from app.desktop.long_term import Organizer
 from app.desktop.task_card import TaskCard
 from app.desktop.task_panel import TaskPanel
 from app.desktop.widgets import (
@@ -73,6 +74,7 @@ class Window(QWidget):
         self.recall = self.extract = True
         self.worker = None
         self.closing = False
+        self.organizer = Organizer(self, sessions)
         self.setWindowTitle("校园助手")
         self.setWindowIcon(QIcon(str(HERE / "academy.svg")))
         self.setObjectName("window")
@@ -1316,4 +1318,5 @@ class Window(QWidget):
         elif self.notices.worker:
             event.ignore()
         else:
+            self.organizer.close()
             event.accept()

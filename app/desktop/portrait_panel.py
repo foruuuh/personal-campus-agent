@@ -169,6 +169,8 @@ class PortraitPanel(Panel):
                 if r.local_only
                 else "暂不使用"
                 if r.basis == "pending"
+                else "核心记忆"
+                if r.version == r.core_version
                 else "自动适配"
                 if r.category == "preference"
                 else "逐次确认"

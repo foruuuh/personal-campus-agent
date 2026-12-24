@@ -768,6 +768,10 @@ def test_desktop_portrait_link_edit_and_scope(ui):
         w.submit()
         finish(w)
         store = w.page.memory.portrait
+        # 推进一次真实的后台工作周期，不在 GUI 线程里等待默认的 30 秒。
+        w.organizer.last = 0
+        w.organizer.tick()
+        w.organizer.task.result(timeout=5)
         (entry,) = store.entries()
         evidence, session_id = store.sources(entry)[0]
         assert session_id == w.page.chat_id
@@ -886,7 +890,7 @@ def test_timeline_for_streamed_and_restored_reply_preserves_original(ui, qt):
     w.submit()
     finish(w)
     card = w.page.findChild(ScheduleCard)
-    assert card and any(l.text() == "共 80 分钟" for l in card.findChildren(QLabel))
+    assert card and any(label.text() == "共 80 分钟" for label in card.findChildren(QLabel))
     row = w.page.findChild(ReplyRow)
     assert row.text == text == w.history.read(w.page.chat_id)[0][-1].answer
     w.compose("不要覆盖已有草稿")
@@ -1120,3 +1124,27 @@ def test_task_card_close_while_pending_does_not_write(ui):
     w.close()
     finish(w)
     assert not board.tasks() and not w.isVisible()
+
+
+def test_core_memory_panel_and_persistent_settings(ui):
+    from app.desktop.long_term import LongTermPanel
+    from app.desktop.memory_panel import MemoryPanel
+    from app.memory import MemoryManager
+
+    window, _ = ui
+    memory = window.page.memory
+    memory.portrait.edit(scene="general", category="interest", value="手工装帧", local_only=False)
+    memory.portrait.edit(scene="general", category="interest", value="本机记录", local_only=True)
+    panel = MemoryPanel(window, memory)
+    dialog = LongTermPanel(panel, memory)
+    assert dialog.table.rowCount() == 1
+    dialog.table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+    dialog.background.setChecked(False)
+    dialog.interval.setValue(60)
+    dialog.accept()
+    panel.refresh()
+    store = MemoryManager(window.sessions).long_term
+    assert not store.options().background and store.options().interval == 60
+    assert [i.value for i in store.list() if i.access == "core"] == ["手工装帧"]
+    dialog.deleteLater()
+    panel.deleteLater()

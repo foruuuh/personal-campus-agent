@@ -132,6 +132,7 @@ class MemoryClaimRow(Base):
     scope: Mapped[str]  # global 或 ISO 日期。空日期不能用于 SQLite 唯一约束。
     version: Mapped[int]
     policy: Mapped[str] = mapped_column(default="ask")
+    core_version: Mapped[int | None]
 
 
 class MemorySource(Base):
@@ -278,6 +279,7 @@ class PortraitEntry(Base):
     value: Mapped[str]
     basis: Mapped[str]
     local_only: Mapped[bool]
+    core_version: Mapped[int | None]
     version: Mapped[int]
     updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)
 
@@ -301,6 +303,31 @@ class PortraitOptOut(Base):
 
     owner_id: Mapped[int] = mapped_column(primary_key=True)
     category: Mapped[str] = mapped_column(primary_key=True)
+
+
+class MemoryOptions(Base):
+    __tablename__ = "memory_options"
+
+    owner_id: Mapped[int] = mapped_column(primary_key=True)
+    background: Mapped[bool]
+    interval: Mapped[int]
+    batch_size: Mapped[int]
+    auto_notes: Mapped[bool]
+
+
+class MemoryJob(Base):
+    """仅指向已归档的用户轮次，无原文副本。"""
+
+    __tablename__ = "memory_jobs"
+
+    turn_id: Mapped[int] = mapped_column(
+        ForeignKey("chat_turns.id", ondelete="CASCADE"), primary_key=True
+    )
+    owner_id: Mapped[int]
+    interaction_id: Mapped[str]
+    topic_id: Mapped[int | None]
+    scene: Mapped[str]
+    signals: Mapped[str]
 
 
 class SZUNoticeRow(Base):
