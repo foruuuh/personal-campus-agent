@@ -39,6 +39,8 @@ class AgentLoop:
             if monotonic() >= deadline:
                 raise AgentLoopError("本轮运行已超时，请稍后重试。")
 
+        self.tools.executions.clear()
+        corrected = False
         executor = ToolExecutor(self.tools, checkpoint)
         context = list(messages)
         previous = None
@@ -55,6 +57,41 @@ class AgentLoop:
                 text = reply.get("content")
                 if not isinstance(text, str) or not text.strip():
                     raise AgentLoopError("模型未返回最终文本")
+                if self.tools.check_draft:
+                    issue = self.tools.check_draft(text.strip())
+                    checkpoint()
+                    if issue:
+                        correction, fallback, lookup = issue
+                        # 保留已执行的只读结果，丢弃草稿。写入、拒绝和授权变化均不可重放。
+                        if (
+                            not correction
+                            or corrected
+                            or at_limit
+                            or not self.tools.has_available_tools
+                            or self.tools.receipt
+                            or any(
+                                e.result.status in {"saved", "cancelled"}
+                                for e in self.tools.executions
+                            )
+                        ):
+                            return fallback
+                        corrected = True
+                        # 相同查询连续出现时曾要求直接回答。核验指出新问题后仍可补查其他来源。
+                        finish = False
+                        system = {
+                            **context[0],
+                            "content": context[0]["content"] + "\n" + correction,
+                        }
+                        context = [system, *context[1:]]
+                        if lookup:
+                            # 独立审阅器提出的只读补查也必须经正常的权限、参数和执行记录路径。
+                            batch = executor.execute_batch([lookup])
+                            if batch.local_reply is not None:
+                                return batch.local_reply
+                            context.extend(
+                                [{"role": "assistant", "tool_calls": [lookup]}, *batch.messages]
+                            )
+                        continue
                 return text.strip()
             if not isinstance(calls, list):
                 raise AgentLoopError("模型返回的工具调用列表无效")

@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from app.tool_registry import ToolRegistry
+from app.tool_result import ToolResult
 
 logger = logging.getLogger("campus.trace")
 MAX_CALLS_PER_ROUND = 4
@@ -72,7 +73,7 @@ class ToolExecutor:
     def __init__(self, tools: ToolRegistry, checkpoint: Callable[[], None]):
         self.tools = tools
         self.checkpoint = checkpoint
-        self._cache: dict[tuple[str, str], str] = {}
+        self._cache: dict[tuple[str, str], ToolResult] = {}
 
     def execute_batch(self, raw_calls: list) -> BatchResult:
         calls = validate_calls(raw_calls, self.tools)
@@ -85,19 +86,18 @@ class ToolExecutor:
         for call, key in zip(calls, signature, strict=True):
             self.checkpoint()
             fn = call.function
-            if self.tools.can_reuse(fn.name) and key in self._cache:
+            cached = self._cache.get(key) if self.tools.can_reuse(fn.name) else None
+            result = self.tools.dispatch(fn.name, fn.arguments, call_id=call.id, cached=cached)
+            if cached is not None:
                 logger.info("[Tool Cache] 复用本轮结果 %s", fn.name)
-                content = self._cache[key]
             else:
                 cached_only = False
-                result = self.tools.execute(fn.name, fn.arguments)
                 if result.terminate:
                     # 不再发模型请求，避免建立不完整的请求/结果对。
                     return BatchResult([], signature, False, result.local_reply)
-                content = result.content
                 if self.tools.can_reuse(fn.name) and result.status == "ok":
-                    self._cache[key] = content
+                    self._cache[key] = result
                 else:
                     self._cache.clear()
-            messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": result.content})
         return BatchResult(messages, signature, cached_only)

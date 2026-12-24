@@ -25,7 +25,7 @@ from app.memory.extractor import (
     supports_profile,
     temporary_scope,
 )
-from app.memory.intent import MemoryIntent, plan_intent
+from app.memory.intent import MemoryIntent, isolate_history, plan_intent
 from app.memory.recall import (
     MemoryStatus,
     RecallPlan,
@@ -39,6 +39,8 @@ from app.memory.schemas import (
     PREFERENCES,
     PROFILE_FIELDS,
     FieldDecision,
+    HistoryScope,
+    HistoryTopic,
     MemoryAction,
     MemoryDraft,
     MemoryField,
@@ -47,6 +49,7 @@ from app.memory.schemas import (
     PreferenceField,
     ProfileField,
     ProfileMemory,
+    RequestKind,
     StudyPreferences,
 )
 from app.permissions import PermissionManager
@@ -131,7 +134,9 @@ class MemoryTurn:
         self.memory = memory
         # 独立创建工具时也先同步会话版本，再捕获查询引用和授权范围。
         self._epoch = memory.sync_context()
-        self.working = WorkingMemory(memory.focus, memory.related)
+        self.working = WorkingMemory(
+            memory.focus, memory.related, topics=memory.topics.model_copy(deep=True)
+        )
         self.interaction_id = interaction_id or uuid4().hex
         self.today = today
         context_key = memory.context_key
@@ -153,9 +158,14 @@ class MemoryTurn:
             else memory_agent
         )
         self._agent_active = False
-        self._analysis_failed = False
         self._prepared = False
         self.portrait = None
+        self.needs_evidence = True
+        self.request_kind: RequestKind = "contextual"
+        self.history_scope: HistoryScope = "conversation"
+        self.history_topics: tuple[HistoryTopic, ...] = ()
+        self.history_terms: tuple[str, ...] = ()
+        self._isolate_history = False
         self.portrait_only = False
         self.auto_recall = False
         self.question = ""
@@ -192,10 +202,8 @@ class MemoryTurn:
 
     @property
     def use_history(self):
-        # 提取服务失败只停止本轮学习。显式禁用、授权失败仍隔离历史。
-        return self.memory.temporary or (
-            not self._blocked and (self._intent.kind != "blocked" or self._analysis_failed)
-        )
+        # 长期提取器可以拒绝学习，但不控制本轮问答和操作引用。
+        return self.memory.temporary or (not self._blocked and not self._isolate_history)
 
     @property
     def epoch(self):
@@ -378,25 +386,36 @@ class MemoryTurn:
 
     def _prepare_writes(self, question: str, *, auto_extract: bool, auto_recall: bool) -> None:
         """只处理注入资料前的用户原话。工具可见性与实际执行分别检查。"""
+        self._isolate_history = isolate_history(question)
+        if self._isolate_history:
+            self.memory.allow_context = False
         if auto_extract and self._memory_agent is not None:
             self._agent_active = True
 
             def need_scene():
                 text = "".join(question.split()).rstrip("！!。")
                 return bool(
-                    auto_recall
-                    and self.memory.portrait
-                    and text
+                    text
                     and text not in {"你好", "您好", "谢谢", "好的", "确认", "取消", "继续"}
                     and not is_profile_lookup(text)
-                    and self.memory.portrait.has_active(self.memory.scope.topic_id)
+                    and (
+                        (self.memory.personal_mode and self.working.topics.turns)
+                        or (
+                            auto_recall
+                            and self.memory.portrait
+                            and self.memory.portrait.has_active(self.memory.scope.topic_id)
+                        )
+                    )
                 )
 
             result = self._memory_agent.analyze(question, need_scene=need_scene)
-            self._analysis_failed = result.status == "failed"
+            if self.memory.personal_mode:
+                self.needs_evidence = result.needs_evidence
+                self.request_kind = result.request_kind
+                self.history_scope = result.history_scope
+                self.history_topics = result.history_topics
+                self.history_terms = result.history_terms
             self.portrait = result.portrait
-            if result.intent.kind == "blocked" and not self._analysis_failed:
-                self.memory.allow_context = False
             intent, self._draft = result.intent, result.draft
             self._plans = result.decisions
             self.portrait_only = bool(

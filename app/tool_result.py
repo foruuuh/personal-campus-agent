@@ -2,6 +2,26 @@
 
 import json
 from dataclasses import dataclass, field
+from typing import NamedTuple
+
+
+class Revision(NamedTuple):
+    correction: str
+    fallback: str
+    lookup: dict | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Source:
+    """本轮已授权的原文片段或列表字段，与显示链接一起取自同一条记录。"""
+
+    url: str
+    title: str
+    fields: tuple[str, ...] = field(repr=False)
+    body: str = field(default="", repr=False)
+
+    def supports(self, quote: str) -> bool:
+        return bool(quote.strip()) and any(quote in value for value in (*self.fields, self.body))
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,7 +33,12 @@ class ToolResult:
     details: object | None = field(default=None, repr=False)
     local_reply: str | None = field(default=None, repr=False)
 
+    source: Source | None = field(default=None, repr=False)
+    committed: bool = False
+
     def __post_init__(self):
+        if self.committed and not self.local_reply:
+            raise ValueError("已提交的操作需要本机回执")
         if not isinstance(self.content, str):
             raise TypeError("模型可见内容必须是文本")
         if not isinstance(self.status, str) or not self.status.strip():
@@ -31,7 +56,9 @@ class ToolResult:
         return self.status in ("error", "invalid", "failed", "unavailable")
 
     @classmethod
-    def from_payload(cls, payload: dict, *, details: object | None = None) -> "ToolResult":
+    def from_payload(
+        cls, payload: dict, *, details: object | None = None, source: Source | None = None
+    ) -> "ToolResult":
         """只序列化明确提供的公开数据，保留原有工具的 JSON 格式。"""
         if not isinstance(payload, dict):
             raise TypeError("工具处理函数应返回 ToolResult 或字典")
@@ -40,11 +67,17 @@ class ToolResult:
             content=json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
             status=status,
             details=details,
+            source=source,
         )
 
     @classmethod
     def local(
-        cls, reply: str, *, status: str = "displayed_locally", details: object | None = None
+        cls,
+        reply: str,
+        *,
+        status: str = "displayed_locally",
+        details: object | None = None,
+        committed: bool = False,
     ) -> "ToolResult":
         """本机回执或展示。对外只保留操作状态。"""
         return cls(
@@ -52,4 +85,15 @@ class ToolResult:
             status=status,
             details=details,
             local_reply=reply,
+            committed=committed,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class Execution:
+    """只在一次提问内存活。审阅器只接收公开结果，不序列化本机细节。"""
+
+    call_id: str
+    name: str
+    result: ToolResult = field(repr=False)
+    cached: bool = False

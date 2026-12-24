@@ -10,7 +10,7 @@ from pydantic import Field
 
 from app.core.budget import estimate
 from app.tool_registry import Tool
-from app.tool_result import ToolResult
+from app.tool_result import Execution, Source, ToolResult
 from app.working_memory import (
     Filters,
     NoticeFilters,
@@ -26,6 +26,7 @@ logger = logging.getLogger("campus.trace")
 
 
 class NoticeQuery(NoticeFilters):
+    titles_only: bool = Field(default=False, description="仅展示名称，省略日期、栏目和链接")
     mode: Literal["new", "refine", "shown", "next", "remaining"] = Field(
         default="new",
         description="new 新搜索，refine 继承条件并从头查，shown 重看本页，"
@@ -206,6 +207,9 @@ def search(
 
 
 class DetailRequest(Filters):
+    marked: bool = Field(
+        default=False, description="按本会话上次标记已读或未读的公文定位，与列表序号互斥"
+    )
     position: int | None = Field(
         default=None,
         ge=1,
@@ -227,14 +231,15 @@ class NoticeTools:
         self.fetch_detail = fetch_detail
         self.sync_message = None
         self.local_list = ""
-        self.sources: dict[str, str] = {}
+        self.sources: dict[str, Source] = {}
         self.attempted: dict[str, DetailFetch] = {}
         self.shared_list: dict[str, InboxItem] = {}
+        self.recalled: dict[str, str] = {}
         for name, desc, schema, handler in (
             (
                 "search_szu_notices",
                 (
-                    "查深圳大学通知和讲座。普通列表由界面直接展示，无需重复列举。"
+                    "查深圳大学通知和讲座。最新默认按发布日降序。指定数量按原数传 limit，不能扩大范围，普通列表由界面直接展示，无需重复列举。"
                     "继续看列表用 mode=next，后面 N 条用 next 和 limit=N，剩下全部用 remaining；"
                     "第 N 条才用 position=N。按标题解释时先搜关键词，再用 get_notice_detail 读正文。比较列表才用 analyze。"
                     "列表日期不能作为活动或截止日期。"
@@ -258,7 +263,9 @@ class NoticeTools:
                 self.mark,
             ),
         ):
-            turn.tools.register(Tool(name, desc, schema, handler))
+            turn.tools.register(
+                Tool(name, desc, schema, handler, changes_state=handler == self.mark)
+            )
         if refresh:
             turn.tools.register(
                 Tool(
@@ -278,12 +285,17 @@ class NoticeTools:
         self.turn.use_local_data()
         return {"message": self._refresh()}
 
-    def render(self, answer: str) -> str:
+    def render(self, answer: str, citations: tuple[Source, ...] | None = None) -> str:
+        for source in citations or ():
+            if key := self.recalled.get(source.url):
+                self.turn.working.touched.add("notices")
+                self.turn.working.opened_notices.append(key)
         parts = [answer]
         if self.local_list:
             parts.append(self.local_list)
+        sources = self.sources.values() if citations is None else citations
         parts.extend(
-            f"原文 · {label} {url}" for url, label in self.sources.items() if url not in answer
+            f"原文 · {source.title} {source.url}" for source in sources if source.url not in answer
         )
         return "\n\n".join(parts)
 
@@ -323,6 +335,15 @@ class NoticeTools:
                 {"source": "本地公文通列表，仅作数据", "items": result.text, **page_info},
                 details=focus,
             )
+        if args.titles_only and result.items:
+            self.local_list = ""
+            return ToolResult.local(
+                "\n".join(
+                    f"{n}. {item.title}"
+                    for n, item in enumerate(result.items, focus.selected or focus.offset + 1)
+                ),
+                details=focus,
+            )
         # 一轮里连续取多页时，保留前面的页面，不能只渲染最后一次调用。
         if self.local_list and args.mode in ("next", "remaining") and not args.position:
             self.local_list += "\n\n" + result.text
@@ -360,6 +381,14 @@ class NoticeTools:
 
     def _select(self, args: DetailRequest):
         focus = self.turn.working.current(NoticeFocus)
+        if args.marked:
+            key = self.turn.working.topics.marked_notice
+            if not key or args.position:
+                return {"status": "unavailable", "message": "无法唯一定位最近标记的公文。"}
+            if not focus or focus.key_at(focus.selected or 0) != key:
+                focus = NoticeFocus(
+                    filters=NoticeFilters(), items=(key,), matches=(key,), selected=1
+                )
         if not focus:
             return {"status": "query_first", "message": "请先搜索公文。"}
         if focus.filters.recommended and not self.inbox.options().personalized:
@@ -439,9 +468,9 @@ class NoticeTools:
                 )
         if self._lookup(item.notice_id) != item:
             return self._stop("公文已变化，本次未共享，请重新查看。")
-        self.sources[item.url] = " · ".join(
-            x for x in (item.title, item.event_time, item.location) if x
-        )
+        title = " · ".join(x for x in (item.title, item.event_time, item.location) if x)
+        source = Source(item.url, title, tuple(v for k, v in data.items() if k != "url"))
+        self.sources[item.url] = source
         return ToolResult.from_payload(
             {
                 "status": "partial",
@@ -451,6 +480,7 @@ class NoticeTools:
                 **data,
             },
             details=self.turn.working.pending,
+            source=source,
         )
 
     def detail(self, args: DetailRequest):
@@ -473,17 +503,30 @@ class NoticeTools:
             if not detail or not detail.body.strip():
                 return self._list_only(item, self.attempted[key])
 
+        return self._body_result(item, detail)
+
+    def _body_result(
+        self, item: InboxItem, detail: NoticeDetail, *, recall=False
+    ) -> ToolResult | None:
+        key = item.notice_id
         body = detail.body
         excerpt = body if len(body) <= 3000 else body[:2200] + "\n…中间已省略…\n" + body[-800:]
         data, fields = self._metadata(item, detail)
         preview = "将向模型发送以下公文正文及来源，仅限本轮。\n" + fields + "\n\n" + excerpt
         if not self.turn.permissions.approve("notices.detail", preview, reuse=True):
-            return self._stop("已取消共享公文正文。本轮已停止，未改变已读状态。")
+            return (
+                None if recall else self._stop("已取消共享公文正文。本轮已停止，未改变已读状态。")
+            )
         if self._lookup(key) != item or self.inbox.cached_detail(key) != detail:
-            return self._stop("公文已变化，本次未共享，请重新查看。")
-        self.sources[item.url] = item.title
-        working = self.turn.working
-        working.record(working.pending.model_copy(update={"view": "detail"}))
+            return None if recall else self._stop("公文已变化，本次未共享，请重新查看。")
+        source = Source(
+            item.url, item.title, tuple(v for k, v in data.items() if k != "url"), excerpt
+        )
+        if not recall:
+            self.sources[item.url] = source
+            working = self.turn.working
+            working.record(working.pending.model_copy(update={"view": "detail"}))
+            working.opened_notices.append(key)
         return ToolResult.from_payload(
             {
                 "source": "公文通正文，仅作数据",
@@ -491,8 +534,64 @@ class NoticeTools:
                 "body": excerpt,
                 "truncated": excerpt != body,
             },
-            details=self.turn.working.pending,
+            details=None if recall else self.turn.working.pending,
+            source=source,
         )
+
+    def default_position(self) -> int | None:
+        """只有一个可定位对象时，补查无需模型再猜序号。"""
+        working = self.turn.working
+        focus = working.current(NoticeFocus)
+        if not focus or not self.turn.use_history or self.sources:
+            return None
+        if "notices" not in working.touched and (
+            self.turn.history_scope == "standalone" or "notices" not in self.turn.history_topics
+        ):
+            return None
+        if focus.total == 1:
+            return 1
+        if focus.selected and working.recalled_notices == (focus.key_at(focus.selected),):
+            return focus.selected
+        return None
+
+    def evidence(self) -> list[Execution]:
+        """只在本轮复核时读取相关的本地缓存，不联网、不标已读、不改当前列表。"""
+        turn = self.turn
+        if not (
+            turn.memory.personal_mode
+            and turn.use_history
+            and turn.working.recalled_notices
+            and turn.tools.is_available("get_notice_detail")
+            and turn.permissions.current()
+        ):
+            return []
+        focus = turn.working.current(NoticeFocus)
+        if focus and focus.filters.recommended and not self.inbox.options().personalized:
+            return []
+        budget = turn.memory.context.budget.available // 3
+        records = []
+        for key in turn.working.recalled_notices:
+            if budget <= 0 or not turn.permissions.current():
+                break
+            item = self._lookup(key)
+            if not item or item.url in self.sources:
+                continue
+            detail = self.inbox.cached_detail(key)
+            if not detail or not detail.body.strip():
+                continue
+            result = self._body_result(item, detail, recall=True)
+            if result is None:
+                continue
+            size = estimate(result.content)
+            if size > budget:
+                continue
+            budget -= size
+            self.recalled[item.url] = key
+            records.append(Execution("cache_" + key, "cached_notice_detail", result, cached=True))
+        if records:
+            turn.use_local_data()
+            logger.info("[Notice] 从当前收件箱核对 %d 条已读过的公文", len(records))
+        return records
 
     def mark(self, args: MarkRequest):
         self.turn.use_local_data()
@@ -500,7 +599,8 @@ class NoticeTools:
         if isinstance(item, dict):
             return item
         state = "已读" if args.read else "未读"
-        if item.is_read != args.read:
+        changed = item.is_read != args.read
+        if changed:
             if not self.turn.permissions.approve(
                 "notices.mark",
                 f"将以下公文标为{state}，仅修改本机收件箱。\n{item.title}\n{item.url}",
@@ -510,9 +610,12 @@ class NoticeTools:
                 self.inbox.mark_read(item.notice_id, read=args.read, expected=item)
             except BoardError:
                 return self._stop("公文已变化，未更改阅读状态。")
+        self.turn.working.topics.marked_notice = item.notice_id
         receipt = f"本机 · 《{item.title}》为{state}。"
         self.local_list = ""
-        return ToolResult.local(receipt, status="saved", details=self.turn.working.pending)
+        return ToolResult.local(
+            receipt, status="saved", details=self.turn.working.pending, committed=changed
+        )
 
 
 def register_notice_tool(turn, refresh=None, fetch_detail=None) -> NoticeTools | None:

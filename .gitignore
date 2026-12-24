@@ -38,17 +38,21 @@ __pycache__/
 /build/
 /dist/
 
-# 测试、静态检查和覆盖率产物
+# 测试代码和用例只保留在本机，适用于各级目录
+test/
+tests/
+
+# 测试报告、静态检查和覆盖率产物
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
 .coverage
 .coverage.*
-/htmlcov/
-/coverage.xml
-/test-reports/
-/test-results/
-/playwright-report/
+htmlcov/
+coverage.xml
+test-reports/
+test-results/
+playwright-report/
 
 # 本机运行产物和模型权重
 /.cache/

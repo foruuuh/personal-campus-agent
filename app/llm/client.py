@@ -1,9 +1,18 @@
+import json
 import logging
 from collections.abc import Callable
 
 import instructor
 from instructor.core import Hooks
-from openai import APIConnectionError, APIStatusError, OpenAI
+from openai import APIConnectionError, APIStatusError, OpenAI, OpenAIError
+from pydantic import BaseModel, ValidationError
+
+from app.answer_review import (
+    INSTRUCTION as REVIEW_INSTRUCTION,
+    PROPOSAL_INSTRUCTION,
+    ProposedChange,
+    Verdict,
+)
 from openai.types.chat import ChatCompletion
 
 from app.core.budget import ContextBudget, ContextOverflow, fit_request, request_cost
@@ -65,6 +74,61 @@ def request_extraction(instruction: str, question: str) -> LiveExtraction:
         timeout=12.0,
         stream=False,
     )
+
+
+def review_answer(payload: str, current: Callable[[], bool]) -> Verdict | None:
+    return _review(payload, current, REVIEW_INSTRUCTION, Verdict)
+
+
+def review_proposal(payload: str, current: Callable[[], bool]) -> ProposedChange | None:
+    return _review(payload, current, PROPOSAL_INSTRUCTION, ProposedChange)
+
+
+def _review[T: BaseModel](
+    payload: str, current: Callable[[], bool], instruction: str, schema: type[T]
+) -> T | None:
+    """同一提供商的独立只读请求。既不注册工具，也不发送本机回执和未授权字段。"""
+    messages = [
+        {"role": "system", "content": instruction},
+        {"role": "user", "content": payload},
+    ]
+    limit = min(768, budget.reply_tokens)
+    if request_cost(messages) + limit > budget.context_tokens:
+        # 公文正文和本轮工具结果优先于旧对话。只移走完整的旧问答，不更改证据编号。
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError:
+            return None
+        history = data.get("history") if isinstance(data, dict) else None
+        if not isinstance(history, list):
+            return None
+        while request_cost(messages) + limit > budget.context_tokens:
+            if len(history) < 2 or [m["role"] for m in history[:2]] != ["user", "assistant"]:
+                return None
+            del history[:2]
+            messages[1]["content"] = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+    def send():
+        if not current():
+            raise AgentLoopError("会话或授权已变化，请重新提问。")
+        return client.chat.completions.create(
+            model=settings.llm_model,
+            messages=messages,
+            response_format={"type": "json_object"},
+            temperature=0,
+            stream=False,
+            timeout=15.0,
+            max_tokens=limit,
+            extra_body={"thinking": {"type": "disabled"}},
+        )
+
+    try:
+        response = request_with_retry(send)
+        if response.choices and response.choices[0].finish_reason == "stop":
+            return schema.model_validate_json(response.choices[0].message.content or "")
+    except (OpenAIError, ValidationError):
+        logger.warning("[Review] 未取得有效的核验结果")
+    return None
 
 
 def request_memory_json(instruction: str, question: str) -> str:
@@ -155,7 +219,18 @@ def generate_reply(
     tools: ToolRegistry = registry,
     on_delta: Callable[[str], None] | None = None,
 ) -> str:
-    def request(context, tool_choice):
-        return _request(context, tool_choice, tools, on_delta)
+    buffered = False
 
-    return run_with_tools(messages, request, tools=tools)
+    def request(context, tool_choice):
+        nonlocal buffered
+        if on_delta is None or not tools.hold_preview():
+            return _request(context, tool_choice, tools, on_delta)
+
+        buffered = True
+        # 仍逐片检查取消，未核验的候选正文不进入界面。最终由桌面已有的分帧渲染器展示。
+        return _request(context, tool_choice, tools, lambda _: tools.permissions.check_cancelled())
+
+    answer = run_with_tools(messages, request, tools=tools)
+    if buffered and on_delta is not None and tools.local_reply is None:
+        on_delta(answer)
+    return answer

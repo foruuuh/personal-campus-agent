@@ -155,13 +155,35 @@ class ShortTermMemory:
         ]
 
     def compose(
-        self, base, schemas=(), *, persist=None, include=True, before_last=None, today=None
+        self,
+        base,
+        schemas=(),
+        *,
+        persist=None,
+        include=True,
+        recent_only=False,
+        selected_turns=None,
+        before_last=None,
+        today=None,
     ):
         """base 中只有系统提示和已完成授权的当前问题。每次只移动完整的问答。"""
         self.warning = ""
         room = self.budget.available - request_cost(base, schemas)
         if room < 0 or not include:
             return fit_request(base, schemas, self.budget)
+        if selected_turns is not None:
+            # 被压缩的轮次不再有原话，不能把另一轮内容错当成它。
+            matches = [
+                message
+                for number, pair in enumerate(self.history, self.digest.covered + 1)
+                if number in selected_turns
+                for message in pair.messages(today)
+            ]
+            return fit_request([base[0], *matches, *base[1:]], schemas, self.budget)
+        if recent_only:
+            # 只投影最近的问答，不能因为未选中就压缩或丢弃其他历史。
+            previous = self.history[-1].messages(today) if self.history else []
+            return fit_request([base[0], *previous, *base[1:]], schemas, self.budget)
         sizes = [sum(estimate(m) + 4 for m in p.messages(today)) for p in self.history]
         # 跨过一轮澄清的本机摘要必须位于那轮问答之前。一起计费、一起移出，
         # 不写入可回放的原文或长期摘要。

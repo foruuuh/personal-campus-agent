@@ -1253,6 +1253,8 @@ class Window(QWidget):
     def progress(self, text):
         if text.startswith("[Memory Agent]"):
             self.status.setText("正在核对记忆…")
+        elif text.startswith("[Review]"):
+            self.status.setText("正在核对回答依据…")
         elif text.startswith("[Agent Loop]"):
             self.status.setText("正在思考…")
         elif text.startswith("[Tool Call]"):

@@ -8,13 +8,35 @@ from typing import Literal
 from app.memory.evidence import check_evidence, may_have_facts
 from app.memory.extractor import explicit_save
 from app.memory.intent import MemoryIntent, plan_intent, skip_extraction
-from app.memory.schemas import Extraction, FieldDecision, MemoryDraft, MemoryField, PortraitPlan
+from app.memory.schemas import (
+    Extraction,
+    FieldDecision,
+    HistoryScope,
+    HistoryTopic,
+    MemoryDraft,
+    MemoryField,
+    PortraitPlan,
+    RequestKind,
+)
 
 logger = logging.getLogger("campus.trace")
 SemanticRequest = Callable[[str, str], Extraction | str]
 
 INSTRUCTION = """你是校园助手的独立记忆助手。只分析本轮学生原话，输出一个 JSON 对象。
-返回 intent、candidates、decisions 和 portrait。遵循下方结构，返回实际数据。
+needs_evidence 表示回答是否依赖用户数据、当前状态、工具、操作或原文。纯闲聊、创作和通用知识讨论为 false，涉及真实对象或无法确定时为 true。
+request_kind 单独描述用户现在的目标。只查信息或进度为 inspect，比较对象或核对差异为 compare，
+明确要改变实际状态（包括查询后执行变更）为 change。简短确认、依赖前文才能判断的续接或其他对话为 contextual。
+提到已发生的操作不等于要再次执行。只统计或追问操作结果属于 inspect。
+返回 request_kind、needs_evidence、history_scope、history_topics、history_terms、intent、candidates、decisions 和 portrait。遵循下方结构，返回实际数据。
+history_topics 是本轮需要的操作对象列表，取 tasks 待办、notices 公文/讲座/奖学金、shuttle 校园车/车距/到站提醒。
+选择句中涉及的所有领域，日程与校园通知可以同时出现。只提序号、过期、截止或代词不能推断领域，应填 [] 承接上文。
+history_terms 逐字摘录回指对象的名称或主题名词，取能区分不同对象的短词。不要写时间、动作、属性、序号、代词或泛称。
+例如“之前的实习合同什么时候到期”可提取“实习合同”，但“哪几项到期”没有对象名称，两个列表均为空。
+history_scope 只判断回答本轮需要哪些旧对话，与保存意图、画像及工具选择无关，每次填写。
+- standalone：独立的实时查询或操作，凭本句与当前工具数据即可处理。重复查最新状态也属此类。要比较前后或找新增项时需要历史。
+  已指定筛选条件的批量操作也是 standalone，须按原始条件查真实数据，不根据旧清单改动条件。
+- recent：追问、确认、更正或延续，包括切回之前的话题。省略了申请或报名对象、只询问条件或材料，属于承接上文。需要沿用前次对象、路线或修改现有提醒时，选最近相关问答与操作引用。
+- conversation：需要更早的聊天、跨话题关联、多轮约束、个性化讨论，或无法确定需要哪段历史。
 portrait 独立于上面的资料字段。即使 intent=none 也判断场景，普通请求不要改成纯记忆轮次。
 scene 取 coding 实现/调试、architecture 架构讨论、study 学习、writing 写作、planning 规划或 general 日常。
 先看整段的时间和适用范围，判断 one_off。这一次、仅今天、临时换个方式等单次要求标 true，相关信号
@@ -85,6 +107,11 @@ class MemoryAnalysis:
     # 只有模型明确标为纯记忆的有效响应才允许跳过聊天，兼容旧响应省略 intent。
     memory_only: bool = False
     portrait: PortraitPlan | None = field(default=None, repr=False)
+    needs_evidence: bool = True
+    request_kind: RequestKind = "contextual"
+    history_scope: HistoryScope = "conversation"
+    history_topics: tuple[HistoryTopic, ...] = ()
+    history_terms: tuple[str, ...] = ()
 
 
 class MemoryAgent:
@@ -112,12 +139,19 @@ class MemoryAgent:
         skip = skip_extraction(question)
         if skip is not None:
             if skip.kind == "none" and need_scene and need_scene():
-                # 纯问句只允许选场景，不借这个入口学习事实或提议写入。
-                plan = self._analyze(question, skip).portrait
-                if plan:
-                    return MemoryAnalysis(
-                        "skipped", skip, portrait=plan.model_copy(update={"signals": []})
-                    )
+                # 纯问句只选上下文，不借这个入口学习事实或提议写入。
+                analysis = self._analyze(question, skip)
+                plan = analysis.portrait
+                return MemoryAnalysis(
+                    "skipped",
+                    skip,
+                    portrait=plan.model_copy(update={"signals": []}) if plan else None,
+                    needs_evidence=analysis.needs_evidence,
+                    request_kind=analysis.request_kind,
+                    history_scope=analysis.history_scope,
+                    history_topics=analysis.history_topics,
+                    history_terms=analysis.history_terms,
+                )
             logger.info("[Memory Agent] skipped · 跳过提取 · %s", skip.kind)
             return MemoryAnalysis("skipped", skip)
         return self._analyze(question, MemoryIntent("facts", "".join(question.split())))
@@ -177,7 +211,24 @@ class MemoryAgent:
             and status == "ready"
         )
         plan = extraction.portrait if intent.kind not in ("material", "blocked") else None
-        return MemoryAnalysis(status, intent, draft, decisions, review_only, memory_only, plan)
+        return MemoryAnalysis(
+            status,
+            intent,
+            draft,
+            decisions,
+            review_only,
+            memory_only,
+            plan,
+            needs_evidence=extraction.needs_evidence,
+            request_kind=extraction.request_kind,
+            history_scope=extraction.history_scope,
+            history_topics=tuple(dict.fromkeys(extraction.history_topics)),
+            history_terms=tuple(
+                dict.fromkeys(
+                    t for t in extraction.history_terms if 2 <= len(t) <= 64 and t in question
+                )
+            ),
+        )
 
     @staticmethod
     def _failed(reason: str) -> MemoryAnalysis:

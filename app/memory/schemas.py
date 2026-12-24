@@ -16,8 +16,11 @@ from pydantic import (
 from pydantic.dataclasses import dataclass
 
 from app.db.models import EducationLevel
+from app.working_memory import HistoryTopic
 
 IntentKind = Literal["facts", "mixed", "material", "blocked", "none"]
+RequestKind = Literal["inspect", "compare", "change", "contextual"]
+HistoryScope = Literal["standalone", "recent", "conversation"]
 MemoryKind = Literal["profile", "preferences"]
 ProfileField = Literal[
     "name", "university", "college", "major", "education_level", "grade", "research_direction"
@@ -141,6 +144,21 @@ class Extraction(MemorySchema):
     """一次模型提取的完整响应。旧响应可省略 intent。"""
 
     intent: IntentKind = "facts"
+    request_kind: RequestKind = Field(
+        default="contextual",
+        description="本轮用户希望得到的结果，独立于话题和记忆保存意图，不代表操作授权",
+    )
+    needs_evidence: bool = Field(
+        default=True,
+        description="依赖真实数据、外部来源或操作的回答需要核实，纯闲聊或知识讨论为 false",
+    )
+    history_scope: HistoryScope = "conversation"
+    history_topics: list[HistoryTopic] = Field(default_factory=list, max_length=3)
+    history_terms: list[str] = Field(
+        default_factory=list,
+        max_length=5,
+        description="用户原话中用于回指的事物名称或主题词，无具体名称时为空",
+    )
     candidates: list[Candidate] = Field(max_length=10)
     portrait: PortraitPlan | None = None
     decisions: dict[MemoryField, FieldDecision] | None = None

@@ -88,9 +88,14 @@ class Task:
     def active(self):
         return self.data.status in OPEN
 
+    def overdue_days(self, today: date) -> int:
+        """按本地日历计算。尚未到期、今天到期或已经结束均为零。"""
+        if not self.active or not self.data.due:
+            return 0
+        return max(0, (today - date.fromisoformat(self.data.due[:10])).days)
+
     def overdue(self, today: date) -> bool:
-        """与「正在做」的日期标记一致，今天截止的任务不算逾期。"""
-        return self.active and self.data.due is not None and self.data.due[:10] < today.isoformat()
+        return self.overdue_days(today) > 0
 
     @property
     def recorded(self) -> str:

@@ -4,6 +4,7 @@ from collections.abc import Callable
 from datetime import date
 
 from app.agent import CampusAgent
+from app.answer_review import AnswerReview
 from app.campus.szu.query import register_notice_tool
 from app.campus.szu.schemas import DetailFetch
 from app.campus.szu.shuttle import ShuttleService, ShuttleWatch, register_shuttle_tools
@@ -66,25 +67,42 @@ def create_agent(
             return context.finish(task_list(memory.board, turn.today, period, working=turn.working))
         tasks = TaskTurn(turn, question, review_tasks) if memory.board else None
         notice_tools = register_notice_tool(turn, refresh_notices, fetch_notice_detail)
-        register_shuttle_tools(turn.tools, shuttle, shuttle_watch)
+        register_shuttle_tools(turn.tools, shuttle, shuttle_watch, working=turn.working)
         if tasks and memory.pending_choice and (reply := tasks.resolve_choice()):
             return context.finish(reply)
         prepared = context.prepare(messages)
 
+        review = None
+
         def chat_reply():
+            nonlocal review
             from app.llm.client import generate_reply
 
             prompt = context.compose(prepared, tasks)
             if memory.context.warning:
                 notify(memory.context.warning)
+
+            if memory.personal_mode and not memory.temporary:
+                review = AnswerReview(
+                    turn.tools,
+                    prompt,
+                    turn.today,
+                    turn.needs_evidence or bool(turn.history_topics),
+                    request_kind=turn.request_kind,
+                    evidence=notice_tools.evidence if notice_tools else None,
+                    default_notice_position=notice_tools.default_position if notice_tools else None,
+                )
+                turn.tools.check_proposal = review.check_proposal
+                turn.tools.check_draft = review
+                turn.tools.hold_preview = lambda: review.enabled
+
             if on_delta is None:
                 return generate_reply(prompt, tools=turn.tools)
 
             def preview(delta: str):
-                # 运行中工具也可能改变授权状态。最终内容始终取 respond 的返回值。
                 if check_cancelled:
                     check_cancelled()
-                if turn.can_preview or not delta:
+                if not delta or turn.can_preview:
                     on_delta(delta)
 
             return generate_reply(prompt, tools=turn.tools, on_delta=preview)
@@ -100,9 +118,11 @@ def create_agent(
             if tasks:
                 tasks.remember_options(answer)
             if notice_tools and turn.tools.local_reply is None:
-                answer = notice_tools.render(answer)
-            if tasks and tasks.receipt:
-                answer = tasks.receipt + ("\n" + turn.write_summary if turn.write_summary else "")
+                answer = notice_tools.render(answer, review.citations if review else None)
+            if turn.tools.receipt:
+                answer = turn.tools.receipt + (
+                    "\n" + turn.write_summary if turn.write_summary else ""
+                )
             if turn.write_summary:
                 notices.clear()
             batch = portrait.observations(turn, question)
@@ -119,8 +139,8 @@ def create_agent(
                     answer = portrait.receipt(batch, changes)
             return context.finish(answer)
         except Exception:
-            if tasks and tasks.receipt:
-                notify(tasks.receipt)
+            if turn.tools.receipt:
+                notify(turn.tools.receipt)
             raise
         finally:
             # 如果保存之后聊天失败，仍要让用户看到已经提交的回执。

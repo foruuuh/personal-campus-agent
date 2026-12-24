@@ -1,7 +1,7 @@
 """一次对话的查询上下文。筛选值和有序引用只在本机使用，绝不回放工具原文。"""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Literal
 
@@ -179,12 +179,93 @@ class NoticeFocus(QueryFocus):
 Focus = TaskFocus | NoticeFocus
 
 
+HistoryTopic = Literal["tasks", "notices", "shuttle"]
+
+
+class ShuttleFocus(Filters):
+    """上次成功定位的查询条件。距离、车辆和提醒的有效性都要实时核实。"""
+
+    campus: Literal["粤海", "丽湖"]
+    origin: str = Field(max_length=64)
+    destination: str = Field(max_length=64)
+    direction: Literal["顺时针", "逆时针", ""]
+
+
+class NoticeRead(Filters):
+    """只有已读取的公文编号可随会话归档，正文和共享许可不进快照。"""
+
+    turn: int = Field(ge=1)
+    keys: tuple[str, ...]
+
+
+class TopicMemory(Filters):
+    """只保存引用。序号按同会话允许回放的问答计数，不含被拒绝的原话。"""
+
+    turns: dict[HistoryTopic, tuple[int, ...]] = Field(default_factory=dict)
+    shuttle: ShuttleFocus | None = None
+    marked_notice: str | None = None
+    notice_list_turn: int | None = Field(default=None, ge=1)
+
+    notice_reads: tuple[NoticeRead, ...] = ()
+
+    def index(self, touched: set[HistoryTopic], number: int, notice_ids=()):
+        for key in touched:
+            self.turns[key] = (*self.turns.get(key, ())[-3:], number)
+
+        if "notices" in touched:
+            reads = [
+                r for r in self.notice_reads if r.turn in self.turns["notices"] and r.turn != number
+            ]
+            if notice_ids:
+                reads.append(NoticeRead(turn=number, keys=tuple(dict.fromkeys(notice_ids))))
+            self.notice_reads = tuple(reads)
+
+    def notice_keys(self, selected: set[int]) -> tuple[str, ...]:
+        return tuple(
+            dict.fromkeys(
+                key for r in reversed(self.notice_reads) if r.turn in selected for key in r.keys
+            )
+        )
+
+    def select(self, context, topics, terms, *, recent, standalone=False):
+        """按名称、同话题近邻和列表来源联合检索。领域预测只作提示，不决定可用工具。"""
+        last = context.digest.covered + len(context)
+        available = {k: ns for k, ns in self.turns.items() if ns}
+        by_number = {i for ns in available.values() for i in ns}
+        selected = set()
+        for term in terms:
+            for n in sorted(by_number, reverse=True):
+                if not context.digest.covered < n <= last:
+                    continue
+                pair = context.history[n - context.digest.covered - 1]
+                if any(term.casefold() in text.casefold() for text in (pair.question, pair.answer)):
+                    selected.add(n)
+                    break
+        named = {k for k, ns in available.items() if selected.intersection(ns)}
+        if standalone:
+            # 独立问题只补同名对象和紧邻的同领域记录，避免把无关话题带回来。
+            if any(last in available.get(k, ()) for k in topics):
+                selected.add(last)
+        else:
+            for k in topics:
+                if k not in named:
+                    selected.update(available.get(k, ())[-1 if recent else 0 :])
+            if recent and not selected and last:
+                selected.add(last)
+        matched = {k for k, ns in available.items() if selected.intersection(ns)}
+        if "notices" in matched and self.notice_list_turn and not standalone:
+            # 序号的意义来自原列表，最近一次只打开过其中一条时仍保留列表。
+            selected.add(self.notice_list_turn)
+        return tuple(dict.fromkeys((*topics, *sorted(matched)))), selected or None
+
+
 class SavedQuery(Filters):
     """随当前会话覆盖写入。只恢复同一权限版本、同一会话范围的引用。"""
 
     epoch: int
     scope: ChatScope
-    focus: Focus = Field(discriminator="tool")
+    focus: Focus | None = Field(default=None, discriminator="tool")
+    topics: TopicMemory = Field(default_factory=TopicMemory)
     related: Focus | None = None
 
     @classmethod
@@ -256,10 +337,14 @@ class WorkingMemory:
 
     previous: Focus | None
     related: Focus | None = None
+    topics: TopicMemory = field(default_factory=TopicMemory)
+    touched: set[HistoryTopic] = field(default_factory=set)
     pending: Focus | None = None
     secondary: Focus | None = None
     secondary_labels: tuple[str, ...] = ()
     labels: tuple[str, ...] = ()
+    recalled_notices: tuple[str, ...] = ()
+    opened_notices: list[str] = field(default_factory=list)
     deferred: bool = False  # 本轮刚展示了待办选择或暂缓了操作
 
     def current(self, kind: type[TaskFocus] | type[NoticeFocus]) -> Focus | None:
@@ -272,6 +357,10 @@ class WorkingMemory:
         return None
 
     def clear(self):
+        self.topics = TopicMemory()
+        self.touched.clear()
+        self.recalled_notices = ()
+        self.opened_notices.clear()
         self.previous = self.related = self.pending = self.secondary = None
         self.labels = self.secondary_labels = ()
 
@@ -285,7 +374,12 @@ class WorkingMemory:
         if focus is None:
             self.clear()
             return
+        self.touched.add("tasks" if isinstance(focus, TaskFocus) else "notices")
         previous = self.current(type(focus))
+        if isinstance(focus, TaskFocus) and previous and focus.operation == "list":
+            focus = focus.model_copy(update={"last_changed": previous.last_changed})
+        if isinstance(focus, TaskFocus) and focus.operation == "add" and len(focus.items) == 1:
+            focus = focus.model_copy(update={"last_changed": focus.items[0]})
         other = self.current(TaskFocus if isinstance(focus, NoticeFocus) else NoticeFocus)
         if other is not self.secondary:
             self.secondary_labels = self.labels if other is self.pending else ()
@@ -340,18 +434,31 @@ class WorkingMemory:
             hits = []
         return focus.model_copy(update={"items": tuple(focus.items[i] for _, i in hits)})
 
-    def instruction(self, tools) -> str:
+    def instruction(self, tools, *, include_related=True, topics=()) -> str:
         hints = []
-        for focus in (self.previous, self.related):
+        if "shuttle" in topics and tools.is_available("get_shuttle_location"):
+            if self.topics.shuttle:
+                hints.append(
+                    "本会话有上次乘车路线，沿用路线刷新用 get_shuttle_location(previous=true)。"
+                )
+            if tools.is_available("get_shuttle_watch"):
+                hints.append(
+                    "提醒独立于查询路线。基于现有提醒操作时，先用 get_shuttle_watch 核对，再用 update_shuttle_watch 只传改动。"
+                )
+        for focus in (self.previous, self.related if include_related or topics else None):
+            if topics and ("tasks" if isinstance(focus, TaskFocus) else "notices") not in topics:
+                continue
             if not focus or not tools.is_available(focus.tool):
                 continue
             domain = "任务" if isinstance(focus, TaskFocus) else "深圳大学公文通"
             fields = "、".join(focus.filters.model_dump(exclude_defaults=True, exclude={"period"}))
             selected = f"，已选第 {focus.selected} 项" if focus.selected else ""
             if isinstance(focus, NoticeFocus) and focus.view == "detail":
-                selected += "，已读过正文，继续解释时重新调用 get_notice_detail"
+                selected += "，已读过正文，可用 get_notice_detail 核对细节"
             priority = "最近" if not hints else "关联"
             if isinstance(focus, TaskFocus):
+                if focus.last_changed:
+                    hints.append("可用 save_task(recent=true) 继续修改最近变更的待办。")
                 event = {
                     "list": "刚刚查过任务",
                     "add": "已确认添加待办，已入库",
@@ -377,17 +484,25 @@ class WorkingMemory:
                             '若用户回到待办并要求删除这组，用 delete_tasks(targets="shown") 让用户在本机核对，无需重报标题。'
                         )
                 continue
+            if self.topics.marked_notice:
+                hints.append(
+                    "刚标记阅读状态的公文可用 get_notice_detail(marked=true) 按原条目读取。"
+                )
             hints.append(
                 f"{priority} · 刚刚查过{domain}，时间范围为{focus.filters.period}，筛选字段：{fields or '无'}，"
                 f"{focus.summary()}本页可引用 {len(focus.items)} 项{selected}（{focus.tool}）。"
-                "继续看列表用 mode=next，后面 N 条传 limit=N，剩余全部用 mode=remaining。"
+                "未展示的条目必须用 search_szu_notices 读取。继续看列表用 mode=next，后面 N 条传 limit=N，剩余全部用 mode=remaining。"
                 "只有指定单条才用 position，沿用列表连续序号。"
             )
         if not hints:
             return ""
         return (
-            "\n【上一轮操作】"
+            ("\n【相关操作】" if topics else "\n【上一轮操作】")
             + "".join(hints)
-            + "仅在需要读取内容时查询。比较用 mode=shown，改变条件用 mode=refine 只传变化项。"
-            "指定序号用 position。新话题忽略这些引用。"
+            + (
+                "比较列表用 mode=shown，改变条件用 mode=refine 只传变化项，指定序号用 position。"
+                if not topics or "tasks" in topics or "notices" in topics
+                else ""
+            )
+            + "新话题忽略这些引用。"
         )

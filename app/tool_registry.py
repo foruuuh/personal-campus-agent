@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pydantic import BaseModel, ValidationError
 
 from app.permissions import Decision, PermissionManager
-from app.tool_result import ToolResult
+from app.tool_result import Execution, Revision, ToolResult
 
 logger = logging.getLogger("campus.trace")
 
@@ -21,6 +21,8 @@ class Tool:
     # 仅允许明确声明的只读工具在一次提问中复用结果。
     reusable: bool = False
     preview_batch: Callable | None = None
+    # 用途声明只用于识别和当前目标冲突的提议，不代替工具的实际授权。
+    changes_state: bool = False
 
     def schema(self) -> dict:
         return {
@@ -39,6 +41,12 @@ class ToolRegistry:
         self.permissions = permissions or PermissionManager()
         self._hide_details = False
         self._terminal: ToolResult | None = None
+        self._call_id = ""
+        self.executions: list[Execution] = []
+        # 审阅器只返回纠正建议，不持有工具权限。
+        self.hold_preview: Callable[[], bool] = lambda: False
+        self.check_draft: Callable[[str], Revision | None] | None = None
+        self.check_proposal: Callable[[Tool, BaseModel], ToolResult | None] | None = None
 
     @property
     def local_reply(self) -> str | None:
@@ -96,7 +104,31 @@ class ToolRegistry:
     def schemas(self) -> list[dict]:
         return [tool.schema() for tool in self._tools.values() if self.is_available(tool.name)]
 
+    def dispatch(
+        self, name: str, arguments: str, *, call_id: str = "", cached: ToolResult | None = None
+    ) -> ToolResult:
+        """记录调用结果，包括参数错误、缓存命中、取消和本机写入，不复制敏感参数。"""
+        if cached is not None:
+            self.executions.append(Execution(call_id, name, cached, True))
+            return cached
+        self._call_id = call_id
+        try:
+            return self.execute(name, arguments)
+        finally:
+            self._call_id = ""
+
+    @property
+    def receipt(self) -> str | None:
+        return next(
+            (e.result.local_reply for e in reversed(self.executions) if e.result.committed), None
+        )
+
     def execute(self, name: str, arguments: str) -> ToolResult:
+        result = self._execute(name, arguments)
+        self.executions.append(Execution(self._call_id, name, result))
+        return result
+
+    def _execute(self, name: str, arguments: str) -> ToolResult:
         """执行前重新检查权限。同批较早的调用可能已经收窄工具范围。"""
         tool = self._tools.get(name)
         if tool is None:
@@ -114,6 +146,12 @@ class ToolRegistry:
             logger.info("[Arguments] 参数校验失败，已跳过执行")
             return ToolResult.from_payload({"error": "工具参数无效，请核对参数。"})
 
+        if tool.changes_state and self.check_proposal:
+            conflict = self.check_proposal(tool, args)
+            if not self.permissions.current():
+                return ToolResult.from_payload({"status": "cancelled"})
+            if conflict is not None:
+                return conflict
         raw = tool.handler(args)
         if self._terminal is not None:
             # 字段授权检查也可能在执行过程中终止本轮。只保留本地回执。

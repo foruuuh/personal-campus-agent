@@ -28,10 +28,16 @@ _DAY = re.compile(r"今[天晚日]|明[天晚日]|\d{4}-\d{1,2}-\d{1,2}")
 ONE_TURN = re.compile(r"(?:只|仅|就)?(?:这|本)(?:一)?(?:次|回|轮)(?!以后|起|开始|之后)")
 
 
+def isolate_history(question: str) -> bool:
+    """仅明确拒绝使用或保留、敏感信息隔离问答。引文等只限制长期提取。"""
+    text = "".join(question.split())
+    return bool(BLOCK_MEMORY.search(text) or _OPT_OUT.search(text) or _PRIVATE.search(text))
+
+
 def skip_extraction(question: str) -> MemoryIntent | None:
     """默认通路只拦截明确禁用、简单查询和单日设置。不要求匹配某种自我介绍句式。"""
     text = "".join(question.split()).rstrip("！!。")
-    if BLOCK_MEMORY.search(text) or _OPT_OUT.search(text) or _PRIVATE.search(text):
+    if isolate_history(text):
         return MemoryIntent("blocked")
     if not text or text in {"你好", "您好", "谢谢", "好的", "确认", "取消", "继续"}:
         return MemoryIntent("none")

@@ -32,15 +32,22 @@ class ShuttleWatch:
         with self._lock:
             return self._active
 
-    def change(self, expected: Booking | None, trip: Trip | None = None, meters=600):
+    def change(
+        self, expected: Booking | None, trip: Trip | None = None, meters=600, *, keep_expiry=False
+    ):
         """确认期间另一处可能已经修改了预约。仅修改用户看到的那一份。"""
         if trip and (not trip.origin or (meters != 0 and not 50 <= meters <= 1200)):
             raise ShuttleError("请选择上车站和有效的提醒距离。")
         with self._lock:
-            if self._closed or self._active is not expected:
+            if (
+                self._closed
+                or self._active is not expected
+                or (expected and self.clock() >= expected.expires)
+            ):
                 raise ShuttleError("提醒状态已变化，请重新查看。")
             self._previous.clear()
-            self._active = Booking(trip, meters, self.clock() + 1800) if trip else None
+            expires = expected.expires if expected and keep_expiry else self.clock() + 1800
+            self._active = Booking(trip, meters, expires) if trip else None
             return self._active
 
     def close(self):

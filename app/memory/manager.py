@@ -29,7 +29,14 @@ from app.db.tasks import TaskBoard
 from app.memory.schemas import PROFILE_FIELDS, ProfileMemory, StudyPreferences
 from app.memory.short_term import Digest, ShortTermMemory
 from app.memory.store import MemoryStore, MemoryItem
-from app.working_memory import Focus, PausedTasks, PendingAction, PendingSelection, SavedQuery
+from app.working_memory import (
+    Focus,
+    PausedTasks,
+    PendingAction,
+    PendingSelection,
+    SavedQuery,
+    TopicMemory,
+)
 
 
 @dataclass(frozen=True)
@@ -87,6 +94,7 @@ class MemoryManager:
 
     def bind_scope(self, scope: ChatScope) -> None:
         self.context_key = object()
+        self.topics = TopicMemory()
         self.focus: Focus | None = None
         self.related: Focus | None = None
         self.pending_action: PendingAction | None = None
@@ -132,6 +140,7 @@ class MemoryManager:
             self.context.chat_id = chat_id
             if saved := SavedQuery.restore(chat.last_query, self.scope, self._epoch):
                 self.focus, self.related = saved.focus, saved.related
+                self.topics = saved.topics
             row = db.get(ChatDigest, chat_id)
             if row and row.epoch == self._epoch:
                 self.context.digest = Digest(json.loads(row.notes), row.covered, row.through_id)
@@ -180,10 +189,18 @@ class MemoryManager:
         return saved
 
     def query_snapshot(self, epoch: int) -> str | None:
-        if self.focus is None or self.temporary or epoch != self._epoch:
+        if (
+            self.temporary
+            or epoch != self._epoch
+            or (self.focus is None and self.topics == TopicMemory())
+        ):
             return None
         return SavedQuery(
-            scope=self.scope, epoch=epoch, focus=self.focus, related=self.related
+            scope=self.scope,
+            epoch=epoch,
+            focus=self.focus,
+            related=self.related,
+            topics=self.topics,
         ).model_dump_json()
 
     def _persist_digest(self, chat_id, previous, digest):
@@ -207,13 +224,25 @@ class MemoryManager:
                 )
             )
 
-    def compose(self, messages, schemas=(), *, include=True, before_last=None, today=None):
+    def compose(
+        self,
+        messages,
+        schemas=(),
+        *,
+        include=True,
+        recent_only=False,
+        selected_turns=None,
+        before_last=None,
+        today=None,
+    ):
         self.sync_context()
         return self.context.compose(
             messages,
             schemas,
             persist=self._persist_digest,
             include=include,
+            recent_only=recent_only,
+            selected_turns=selected_turns,
             before_last=before_last,
             today=today,
         )
@@ -240,6 +269,7 @@ class MemoryManager:
         self.context_key = object()
         self.context.clear()
         self.focus = self.related = None
+        self.topics = TopicMemory()
         self.pending_action = None
         self.pending_is_latest = False
 
