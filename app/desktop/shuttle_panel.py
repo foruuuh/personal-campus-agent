@@ -1,16 +1,13 @@
 """荔园小巴主页面。地图按需加载，本机提醒独立于网页和聊天的生命周期。"""
 
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
-from app.campus.szu.shuttle import ShuttleService, ShuttleWatch
-from app.campus.szu.shuttle.route import CAMPUSES, DIRECTIONS, ShuttleError
-from app.campus.szu.shuttle.service import CHINA
-from app.desktop.theme import HEADER_HEIGHT
+from app.desktop.theme import HEADER_HEIGHT, shortcut
 from app.desktop.widgets import ACCENT, MUTED, button, glyph, label
+from app.services.contracts import CAMPUSES, CHINA, DIRECTIONS, ShuttleError
 
 
 def _map(parent):
@@ -35,16 +32,13 @@ class ShuttlePanel(QWidget):
     dismissed = Signal()
     sidebar = Signal()
 
-    def __init__(self):
+    def __init__(self, service):
         super().__init__()
-        self.service = ShuttleService()
-        self.watch = ShuttleWatch()
+        self.service = service
         self.web = None
         self.route = None
         self.booking = None
-        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shuttle")
-        self.route_job = self.poll_job = None
-        self.next_poll = self.failures = 0
+        self.route_job = None
         self.column = QVBoxLayout(self)
         self.column.setContentsMargins(0, 0, 0, 0)
         self.column.setSpacing(0)
@@ -55,7 +49,12 @@ class ShuttlePanel(QWidget):
         row.setSpacing(10)
         row.addWidget(
             button(
-                "list", "", "展开或收起侧栏  ⌘B", lambda: self.sidebar.emit(), color=MUTED, size=21
+                "list",
+                "",
+                "展开或收起侧栏  " + shortcut("B"),
+                lambda: self.sidebar.emit(),
+                color=MUTED,
+                size=21,
             )
         )
         row.addWidget(glyph("bus", ACCENT, 22))
@@ -185,7 +184,7 @@ class ShuttlePanel(QWidget):
     def toggle_form(self):
         if self.booking:
             try:
-                self.watch.change(self.booking)
+                self.service.cancel(self.booking)
             except ShuttleError as exc:
                 self.show_feedback(str(exc))
             self.tick()
@@ -208,7 +207,7 @@ class ShuttlePanel(QWidget):
         self.preview.setText("正在读取学校站点…")
         self.submit.setEnabled(False)
         self.submit.setText("开启提醒")
-        self.route_job = self.pool.submit(self.service.route, self.campus.currentData())
+        self.route_job = self.service.load_route(self.campus.currentData())
         self.timer.setInterval(200)
 
     def _route_ready(self):
@@ -251,7 +250,7 @@ class ShuttlePanel(QWidget):
             self.load_route()
             return
         try:
-            self.watch.change(None, self.trip(), self.meters.currentData())
+            self.service.book(self.trip(), self.meters.currentData())
         except ShuttleError as exc:
             self.preview.setText(str(exc))
         self.tick()
@@ -264,62 +263,34 @@ class ShuttlePanel(QWidget):
         end = datetime.fromtimestamp(self.booking.expires, CHINA).strftime("%H:%M")
         self.show_feedback(f"{self.booking.description}  ·  {end} 前有效  ·  {text}")
 
-    def _sync_booking(self, finished="已取消到站提醒。"):
-        current = self.watch.active
+    def _sync_booking(self, current, finished):
         if current is not self.booking:
             self.booking = current
-            self.failures = self.next_poll = 0
             self.waiting.emit(bool(current))
             self.remind.setText("  取消提醒" if current else "  到站提醒")
             self.remind.setAccessibleName(self.remind.text().strip())
             self.remind.setToolTip("停止本次等车" if current else "设置校园助手的本机提醒")
             if current:
                 self.form.hide()
-                self._status("正在获取车辆位置…")
+                self._status(finished or "正在获取车辆位置…")
             else:
                 self.show_feedback(finished)
-        return current
+        elif current and finished:
+            self._status(finished)
 
     def tick(self):
         if self.route_job and self.route_job.done():
             self._route_ready()
-        expired = self.watch.expire()
-        current = self._sync_booking(
-            "等待已满 30 分钟，到站提醒已结束。" if expired else "已取消到站提醒。"
-        )
-        if self.poll_job and self.poll_job.done():
-            done, self.poll_job = self.poll_job, None
-            if current and current is self.poll_booking:
-                self._receive(done)
-                current = self.watch.active
-        if current and not self.poll_job and self.watch.clock() >= self.next_poll:
-            self.poll_booking = current
-            self.poll_job = self.pool.submit(self.service.snapshot, current.trip.campus)
-        interval = 200 if self.poll_job or self.route_job else 1000
+        state = self.service.tick()
+        self._sync_booking(state.booking, state.status)
+        if state.alert:
+            self.alert.emit(state.alert)
+        interval = 200 if state.polling or self.route_job else 1000
         if interval != self.timer.interval():
             self.timer.setInterval(interval)
 
-    def _receive(self, future):
-        try:
-            snapshot = future.result()
-            message = self.watch.accept(self.booking, snapshot)
-            if message:
-                stamp = datetime.fromtimestamp(self.watch.clock(), CHINA).strftime("%H:%M")
-                self._sync_booking(f"{stamp}  ·  {message}，本次提醒已结束。")
-                self.alert.emit(message)
-                return
-            rows = snapshot.arrivals(self.booking.trip, self.watch.clock())
-            self._status(f"{rows[0].bus.name} {rows[0].distance}" if rows else "等待有效来车定位")
-            self.failures = 0
-        except ShuttleError as exc:
-            self.failures = min(4, self.failures + 1)
-            self._status(f"{exc} 将自动重试")
-        self.next_poll = self.watch.clock() + min(60, 6 * 2**self.failures)
-
     def shutdown(self):
         self.timer.stop()
-        self.watch.close()
-        self.pool.shutdown(wait=False, cancel_futures=True)
         if self.web:
             self.web.loadFinished.disconnect(self.map_loaded)
             self.web.stop()

@@ -102,23 +102,23 @@ QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus { border-color:$accent;
 QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled { background:$subtle; color:$secondary; }
 QComboBox, QDateEdit, QSpinBox, QTimeEdit { padding-right:28px; }
 QComboBox::drop-down, QDateEdit::drop-down { border:none; width:26px; }
-QComboBox::down-arrow, QDateEdit::down-arrow { image:url(:campus/caret.svg); height:12px; width:12px; }
+QComboBox::down-arrow, QDateEdit::down-arrow { image:url(campus:caret.svg); height:12px; width:12px; }
 QSpinBox::up-button, QTimeEdit::up-button, QSpinBox::down-button, QTimeEdit::down-button {
     subcontrol-origin:border; width:26px; border:none; border-radius:6px; background:transparent;
 }
 QSpinBox::up-button:hover, QTimeEdit::up-button:hover, QSpinBox::down-button:hover, QTimeEdit::down-button:hover { background:$soft; }
-QSpinBox::up-arrow, QTimeEdit::up-arrow { image:url(:campus/caret-up.svg); width:10px; height:10px; }
-QSpinBox::down-arrow, QTimeEdit::down-arrow { image:url(:campus/caret.svg); width:10px; height:10px; }
+QSpinBox::up-arrow, QTimeEdit::up-arrow { image:url(campus:caret-up.svg); width:10px; height:10px; }
+QSpinBox::down-arrow, QTimeEdit::down-arrow { image:url(campus:caret.svg); width:10px; height:10px; }
 QComboBox QAbstractItemView { color:$ink; selection-color:$accent; selection-background-color:$soft; background:$surface; padding:5px; outline:none; border:1px solid $line; }
 QCheckBox { spacing:8px; }
 QCheckBox::indicator, QTableWidget::indicator { width:16px; height:16px; background:$surface; border:1px solid $control; border-radius:5px; }
-QCheckBox::indicator:checked, QTableWidget::indicator:checked { background:$accent; border-color:$accent; image:url(:campus/check.svg); }
+QCheckBox::indicator:checked, QTableWidget::indicator:checked { background:$accent; border-color:$accent; image:url(campus:check.svg); }
 QCheckBox::indicator:disabled, QTableWidget::indicator:disabled { background:$selection; border-color:$selection; }
 QCheckBox#switch { spacing:0; border:2px solid transparent; border-radius:13px; }
 QCheckBox#switch:focus { border-color:$control; }
-QCheckBox#switch::indicator { background:transparent; border:none; width:36px; height:22px; image:url(:campus/switch-off.svg); }
-QCheckBox#switch::indicator:checked { image:url(:campus/switch-on.svg); }
-QCheckBox#switch::indicator:disabled { image:url(:campus/switch-disabled.svg); }
+QCheckBox#switch::indicator { background:transparent; border:none; width:36px; height:22px; image:url(campus:switch-off.svg); }
+QCheckBox#switch::indicator:checked { image:url(campus:switch-on.svg); }
+QCheckBox#switch::indicator:disabled { image:url(campus:switch-disabled.svg); }
 
 /* 校园服务 */
 QFrame#shuttleForm { background:$surface; border-bottom:1px solid $line; }

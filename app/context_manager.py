@@ -1,60 +1,77 @@
 """组装一次提问的上下文，只在回复完成后发布本轮引用。"""
 
-import logging
+from pydantic import Field
 
 from app.memory import portrait
+from app.memory.schemas import MemorySchema, ProfileText
 from app.memory.tools import MemoryTurn
-from app.working_memory import NoticeFocus, TopicMemory
+from app.tool_registry import Tool
+from app.working_memory import HistoryTopic, NoticeFocus, TopicMemory
 
-logger = logging.getLogger("campus.trace")
+
+class OperationQuery(MemorySchema):
+    topics: list[HistoryTopic] = Field(min_length=1, max_length=3)
+    terms: list[ProfileText] = Field(default_factory=list, max_length=5)
 
 
 class ContextManager:
-    def __init__(self, turn: MemoryTurn, *, auto_recall: bool, auto_extract: bool):
+    def __init__(self, turn: MemoryTurn, *, auto_recall: bool):
         self.turn = turn
         self.memory = turn.memory
         self.auto_recall = auto_recall
-        self.auto_extract = auto_extract
 
     def prepare(self, messages):
-        # 预检可能在本机处理记忆，或者改变后续可调用的工具。
-        return self.turn.prepare_messages(
-            messages, auto_recall=self.auto_recall, auto_extract=self.auto_extract
-        )
+        prepared = self.turn.prepare_messages(messages, auto_recall=self.auto_recall)
+        if self.memory.personal_mode and self.turn.use_history and self.turn.working.topics.turns:
+            self.turn.tools.register(
+                Tool(
+                    "recall_operations",
+                    "切换话题后按领域、名称找回当前会话展示过的公文、待办或小巴操作。历史摘录仅用于定位，最新状态请调用对应工具。",
+                    OperationQuery,
+                    self.recall_operations,
+                    reusable=True,
+                )
+            )
+        return prepared
+
+    def recall_operations(self, args: OperationQuery):
+        turn = self.turn
+        if not (turn.use_history and self.memory.allow_context and turn.permissions.current()):
+            return {"status": "skipped"}
+        index = turn.working.topics
+        context = self.memory.context
+        _, selected = index.select(context, args.topics, args.terms, recent=False)
+        rows = []
+        used = set()
+        for n in sorted(selected or (), reverse=True):
+            ix = n - context.digest.covered - 1
+            if not 0 <= ix < len(context.history):
+                continue
+            pair = context.history[ix]
+            rows.append(
+                {
+                    "date": pair.day.isoformat(),
+                    "user": pair.question[:240],
+                    "assistant": pair.answer[:600],
+                }
+            )
+            used.add(n)
+            if len(rows) >= 4:
+                break
+        if "notices" in args.topics:
+            turn.working.recalled_notices = index.notice_keys(used)
+        return {"status": "ok" if rows else "empty", "history": rows[::-1]}
 
     def compose(self, messages, tasks=None):
         turn = self.turn
         current = portrait.personalize(turn, messages) if self.auto_recall else messages
-        if not turn.use_history or not turn.permissions.current():
+        include_history = turn.use_history and turn.permissions.current()
+        if not include_history:
             turn.working.clear()
-        # 本轮选择只影响发给模型的消息，不改历史、工具权限或用户已经确认的数据。
-        include_history = turn.use_history and turn.history_scope != "standalone"
-        recent_only = turn.history_scope == "recent"
-        topics = turn.history_topics
-        index = turn.working.topics
-        selected = None
-        if turn.use_history and index.turns and (recent_only or topics or turn.history_terms):
-            topics, selected = index.select(
-                self.memory.context,
-                topics,
-                turn.history_terms,
-                recent=recent_only,
-                standalone=not include_history,
-            )
-            if selected:
-                if not include_history:
-                    turn.history_scope = "recent"
-                    recent_only = True
-                include_history = True
-        turn.history_topics = topics
-        if include_history and selected and "notices" in topics and self.memory.personal_mode:
-            turn.working.recalled_notices = index.notice_keys(selected)
-        scope = "仅本轮" if not include_history else "最近相关问答" if recent_only else "会话上下文"
-        logger.info("[Context] 历史范围 · %s · %s", scope, topics)
         today = turn.today
         instruction = (
             f"\n【本轮本机日期】今天是{today}，星期{'一二三四五六日'[today.weekday()]}。"
-            "历史对话和摘要中的相对日期只针对当时，回答当前情况要按本轮日期重新判断。"
+            "历史中的相对时间按消息当日理解。"
         )
         focus = turn.working.previous
         browsing = (
@@ -62,52 +79,32 @@ class ContextManager:
             and turn.tools.is_available(focus.tool)
             and not self.memory.pending_is_latest
         )
-        if topics:
-            browsing = "notices" in topics and "tasks" not in topics
         event = focus.summary() if browsing and focus else None
         if tasks and turn.tools.is_available("list_tasks"):
-            instruction += tasks.instruction(
-                include_pending=include_history
-                and not browsing
-                and (not topics or "tasks" in topics)
-            )
+            instruction += tasks.instruction(include_pending=include_history and not browsing)
             if not browsing:
                 event = tasks.observation()
         # 补上本机工具留下的对话空缺。不能把更早的操作错放到最新一次问答后。
         before_last = None
-        if self.memory.personal_mode and turn.use_history:
-            # 上一轮的真实问题和回答已按顺序放入上下文，别用另一个助手回复覆盖追问。
-            instruction += {
-                "inspect": "这轮关注查询结果。历史操作只用于理解对象，不要把过去的操作继续执行。",
-                "compare": "这轮关注比较。先核对各对象的实际值，再作结论，区分日期、时刻和不同事件。",
-                "change": "用户希望实际办理。目标清楚就调用工具，预览由本机展示，文字描述不会触发任何操作。",
-            }.get(turn.request_kind, "")
-            if include_history:
-                instruction += "回放的是同会话检索到的候选问答，可能不连续。结合用户所指对象选择，勿串用不同事项的参数。"
+        if self.memory.personal_mode and include_history:
+            instruction += "同会话摘录可能不连续，按本轮话题选用。"
+            if turn.tools.is_available("recall_operations"):
+                instruction += "需要找回早先操作对象时可用 recall_operations。"
+
             instruction += (
-                "需要时直接读取待办、公文和画像，重要变更由工具一次预览确认，不要再口头征求同意。"
-                "当前剩余项、最新清单、车辆定位或生效提醒要查对应工具，历史仅用于定位和比较。"
-                "用户点名的对象保留完整标题。"
-                "同一问题可以涉及多个来源，分别核对后综合回答。待办清单不包含所有校园通知。"
-                "公文列表决定序号，之前打开的一篇不代表整张列表。公文事实要有对应原文依据，信息不足时读取详情，"
-                "尤其留意资格限制与时间。正文未提供的信息不要推断。链接和写入回执由程序生成，勿自行输出。"
+                "可综合多个来源。当前状态以本轮工具结果为准，引用对象沿用原名和原列表序号。"
+                "公文事实须有对应证据，列表不足时查正文。公文链接由本机附上。"
             )
         elif include_history and event:
             observation = {"role": "assistant", "content": event}
             if focus and focus.interrupted and not self.memory.pending_is_latest:
                 before_last = observation
-                instruction += (
-                    "用户纠正话题时，承接最近匹配的本机清单，不要让上一条跑题回复覆盖用户目标。"
-                )
+                instruction += "用户更正后，按更正内容定位相关对象。"
             else:
-                instruction += (
-                    "简短答复优先承接紧邻的本机操作摘要。目标不清时澄清，勿跳回更早话题。"
-                )
+                instruction += "可结合最近操作理解简短回复。"
                 current = [current[0], observation, *current[1:]]
         if include_history:
-            instruction += turn.working.instruction(
-                turn.tools, include_related=not recent_only, topics=topics
-            )
+            instruction += turn.working.instruction(turn.tools)
         current = [
             {**current[0], "content": current[0]["content"] + instruction},
             *current[1:],
@@ -116,8 +113,6 @@ class ContextManager:
             current,
             turn.tools.schemas(),
             include=include_history,
-            recent_only=recent_only,
-            selected_turns=selected,
             before_last=before_last,
             today=today,
         )
@@ -162,7 +157,6 @@ class ContextManager:
         elif (
             current
             and turn.use_history
-            and turn.history_scope != "standalone"
             and self.memory.allow_context
             and previous
             and previous.can_resume

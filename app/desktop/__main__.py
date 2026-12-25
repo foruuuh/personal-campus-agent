@@ -4,11 +4,9 @@ import sys
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QMessageBox
-from sqlalchemy.exc import SQLAlchemyError
 
-from app.db.database import open_database
-from app.desktop.runtime import model_name
 from app.desktop.window import Window
+from app.services import StorageError, model_name, open_service
 
 
 def main():
@@ -21,12 +19,16 @@ def main():
     app.setApplicationName("校园助手")
     app.styleHints().setColorScheme(Qt.ColorScheme.Light)
     app.setStyle("Fusion")
-    font = QFont("PingFang SC") if sys.platform == "darwin" else app.font()
+    font = app.font()
+    if sys.platform == "darwin":
+        font = QFont("PingFang SC")
+    elif sys.platform == "win32":
+        font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"])
     font.setPixelSize(14)
     app.setFont(font)
     try:
-        with open_database() as sessions:
-            window = Window(sessions, None if args.local else model_name(), local=args.local)
+        with open_service() as service:
+            window = Window(service, None if args.local else model_name(), local=args.local)
             app.setWindowIcon(window.windowIcon())
             # 为菜单栏、Dock 和窗口标题留出空间。
             available = window.screen().availableGeometry()
@@ -39,11 +41,9 @@ def main():
             if window.worker:
                 window.worker.stop()
                 window.worker.wait()
-            if window.notices.worker:
-                window.notices.worker.stop()
-                window.notices.worker.wait()
+            window.organizer.close()
             return code
-    except (SQLAlchemyError, OSError):
+    except (StorageError, OSError):
         QMessageBox.critical(None, "启动失败", "无法打开本机数据，请检查数据库路径及文件权限。")
         return 1
 

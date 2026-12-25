@@ -13,12 +13,10 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidgetItem,
 )
-from sqlalchemy.exc import SQLAlchemyError
 
-from app.db.history import History
-from app.db.portrait import BASIS, CATEGORIES, SCENES, STYLES, display
 from app.desktop.dialogs import Panel, RecordTable
 from app.desktop.widgets import ACCENT, label
+from app.services.contracts import BASIS, CATEGORIES, SCENES, STYLES, StorageError, display
 
 
 def button(row, title, callback):
@@ -99,7 +97,7 @@ class PortraitEditor(Panel):
         except ValueError as exc:
             QMessageBox.warning(self, "请核对", str(exc))
             return
-        except SQLAlchemyError:
+        except StorageError:
             QMessageBox.warning(self, "保存失败", "请重新打开画像后再试。")
             return
         super().accept()
@@ -113,7 +111,7 @@ class PortraitPanel(Panel):
         self.setMinimumWidth(670)
         self.scopes = {
             0: "所有会话",
-            **{t.id: t.name for t in History(store.sessions, owner_id=store.owner).topics()},
+            **{t.id: t.name for t in store.topics()},
         }
         self.info("身份资料与学习时长由「个人记忆」单独管理。这里按场景整理协作偏好和个人自述。")
         row = QHBoxLayout()
@@ -198,7 +196,7 @@ class PortraitPanel(Panel):
             return
         try:
             sources = self.store.sources(self.entry)
-        except (ValueError, SQLAlchemyError):
+        except (ValueError, StorageError):
             self.details.setText("记录已变化，请重新打开。")
             return
         self.details.setText(
@@ -222,7 +220,7 @@ class PortraitPanel(Panel):
     def show_source(self):
         try:
             text = self.store.original(self.entry, self.sources.currentData())
-        except (ValueError, SQLAlchemyError):
+        except (ValueError, StorageError):
             text = None
         if not text:
             QMessageBox.warning(self, "来源不可用", "请重新打开画像后核对。")
@@ -256,7 +254,7 @@ class PortraitPanel(Panel):
             try:
                 self.store.forget(self.entry)
                 self.reload()
-            except (ValueError, SQLAlchemyError):
+            except (ValueError, StorageError):
                 QMessageBox.warning(self, "未完成", "请重新打开画像后核对。")
 
     def settings(self):

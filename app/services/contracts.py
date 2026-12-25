@@ -1,0 +1,107 @@
+"""桌面和终端共用的值对象、枚举和显示规则，不暴露 ORM 实例或会话工厂。"""
+
+from dataclasses import dataclass
+from datetime import datetime
+
+from app.campus.szu import BoardError, InboxItem, NoticeDetail, SyncResult
+from app.campus.szu.inbox import INTERVALS
+from app.campus.szu.schemas import CATEGORIES as NOTICE_CATEGORIES
+from app.campus.szu.shuttle.route import CAMPUSES, DIRECTIONS, ShuttleError
+from app.campus.szu.shuttle.service import CHINA, HOME
+from app.db.claims import SharePolicy, StaleClaim
+from app.db.history import INDEPENDENT, MAIN, ChatScope
+from app.db.models import EDUCATION_LABELS
+from app.db.portrait import BASIS, CATEGORIES, SCENES, STYLES, display
+from app.db.tasks import PRIORITY, STATUS, TaskConflict, TaskDraft, deadline, describe, title_key
+from app.events import Event, Kind, Result
+from app.memory.receipts import LABELS
+from app.memory.store import CORE_LIMIT, Options
+from app.task_tools import TaskReview
+from app.working_memory import PausedTasks, TaskEdit
+
+__all__ = [
+    "INDEPENDENT",
+    "MAIN",
+    "ChatScope",
+    "TaskDraft",
+    "TaskReview",
+    "PausedTasks",
+    "TaskEdit",
+    "PRIORITY",
+    "STATUS",
+    "TaskConflict",
+    "deadline",
+    "describe",
+    "title_key",
+    "BASIS",
+    "CATEGORIES",
+    "SCENES",
+    "STYLES",
+    "display",
+    "SharePolicy",
+    "StaleClaim",
+    "EDUCATION_LABELS",
+    "CORE_LIMIT",
+    "LABELS",
+    "Options",
+    "PortraitItem",
+    "Evidence",
+    "CAMPUSES",
+    "DIRECTIONS",
+    "ShuttleError",
+    "CHINA",
+    "HOME",
+    "BoardError",
+    "InboxItem",
+    "NoticeDetail",
+    "SyncResult",
+    "INTERVALS",
+    "InboxOptions",
+    "ReviewItem",
+    "NOTICE_CATEGORIES",
+    "Event",
+    "Kind",
+    "Result",
+    "StorageError",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class InboxOptions:
+    interval: int = 0
+    personalized: bool = True
+    desktop_alerts: bool = False
+    last_sync: datetime | None = None
+    remembered: bool = False
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ReviewItem:
+    id: str
+    preview: str
+
+
+class StorageError(RuntimeError):
+    """本机存储失败，原始数据库异常不暴露给客户端。"""
+
+
+@dataclass(frozen=True, slots=True)
+class PortraitItem:
+    id: str
+    version: int
+    category: str
+    scene: str
+    scope: int
+    slot: str
+    value: str
+    basis: str
+    local_only: bool
+    core_version: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    interaction_id: str
+    created_at: datetime
+    origin: str
+    turn_id: int | None

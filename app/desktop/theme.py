@@ -5,12 +5,13 @@ from pathlib import Path
 from string import Template
 
 import qtawesome as qta
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QDir, QRect, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
     QIcon,
     QImageReader,
+    QKeySequence,
     QPainter,
     QPainterPath,
     QPalette,
@@ -49,6 +50,10 @@ MUTED = COLORS["muted"]
 DANGER = COLORS["danger"]
 HEADER_HEIGHT = 72
 CHAT_FONT_PX = 15
+
+
+def shortcut(key: str) -> str:
+    return QKeySequence("Ctrl+" + key).toString(QKeySequence.SequenceFormat.NativeText)
 
 
 @cache
@@ -105,7 +110,9 @@ def apply_theme(window: QWidget):
     window.setPalette(palette)
     sheet = Template((HERE / "style.qss").read_text(encoding="utf-8"))
     styles = sheet.substitute(COLORS, chatFont=f"{CHAT_FONT_PX}px")
-    window.setStyleSheet(styles.replace(":campus/", HERE.as_posix() + "/"))
+    # 资源路径交给 Qt 解析，避免 Windows 盘符、空格或括号破坏 QSS 的 url()。
+    QDir.setSearchPaths("campus", [str(HERE.resolve())])
+    window.setStyleSheet(styles)
 
 
 def icon(name: str, color: str = MUTED):

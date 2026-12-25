@@ -1,6 +1,5 @@
 """桌面聊天与历史记录。每个会话独立恢复短期上下文。"""
 
-import sys
 from datetime import date
 from pathlib import Path
 
@@ -26,18 +25,23 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from sqlalchemy.exc import SQLAlchemyError
 
-from app.db.history import INDEPENDENT, MAIN, ChatScope, History
 from app.desktop import dialogs
+from app.desktop.long_term import Organizer
 from app.desktop.memory_panel import MemoryPanel
 from app.desktop.notice_panel import NoticePanel
 from app.desktop.runtime import TurnWorker
 from app.desktop.shuttle_panel import ShuttlePanel
-from app.desktop.long_term import Organizer
 from app.desktop.task_card import TaskCard
 from app.desktop.task_panel import TaskPanel
-from app.desktop.theme import COLORS, HEADER_HEIGHT, apply_theme, school_badge, school_icon
+from app.desktop.theme import (
+    COLORS,
+    HEADER_HEIGHT,
+    apply_theme,
+    school_badge,
+    school_icon,
+    shortcut,
+)
 from app.desktop.widgets import (
     ACCENT,
     HERE,
@@ -52,9 +56,8 @@ from app.desktop.widgets import (
     icon,
     label,
 )
-from app.memory import MemoryManager
-from app.task_tools import quick_list
-from app.working_memory import PausedTasks
+from app.services import CampusService, Event, Kind, StorageError
+from app.services.contracts import INDEPENDENT, MAIN, ChatScope, PausedTasks
 
 
 def shadow(widget, radius, y, alpha):
@@ -68,17 +71,17 @@ def shadow(widget, radius, y, alpha):
 
 
 class Window(QWidget):
-    def __init__(self, sessions, model=None, *, local=False):
+    def __init__(self, service: CampusService, model=None, *, local=False):
         super().__init__()
-        self.sessions = sessions
-        self.history = History(sessions)
+        self.service = service
+        self.history = service.history
         self.topics = {topic.id: topic.name for topic in self.history.topics()}
         self.model = model
         self.local = local or not model
         self.recall = self.extract = True
         self.worker = None
         self.closing = False
-        self.organizer = Organizer(self, sessions)
+        self.organizer = Organizer(self, service.learning)
         self.setWindowTitle("校园助手")
         self.setWindowIcon(school_icon())
         self.setObjectName("window")
@@ -96,7 +99,14 @@ class Window(QWidget):
         toolbar = QHBoxLayout(self.inbox_header)
         toolbar.setContentsMargins(24, 0, 20, 0)
         toolbar.addWidget(
-            button("list", "", "展开或收起侧栏  ⌘B", self.toggle_sidebar, color=MUTED, size=21)
+            button(
+                "list",
+                "",
+                "展开或收起侧栏  " + shortcut("B"),
+                self.toggle_sidebar,
+                color=MUTED,
+                size=21,
+            )
         )
         toolbar.addWidget(glyph("bell", ACCENT, 22))
         toolbar.addWidget(label("公文通", 18, bold=True))
@@ -140,7 +150,7 @@ class Window(QWidget):
         self.shuttle_timeout = QTimer(self, singleShot=True, interval=60_000)
         self.shuttle_timeout.timeout.connect(self.shuttle_alert.hide)
         self.body.addWidget(self.shuttle_alert)
-        self.shuttle = ShuttlePanel()
+        self.shuttle = ShuttlePanel(service.shuttle)
         self.shuttle.hide()
         self.shuttle.sidebar.connect(self.toggle_sidebar)
         self.shuttle.dismissed.connect(self.close_shuttle)
@@ -175,7 +185,7 @@ class Window(QWidget):
         middle.addStretch()
         middle.addWidget(self.content, 50)
         middle.addStretch()
-        self.notices = NoticePanel(sessions)
+        self.notices = NoticePanel(service.notices)
         self.notices.unread_changed.connect(self.update_unread)
         self.notices.alerts.connect(self.show_alert)
         self.notices.dismissed.connect(self.close_notices)
@@ -187,8 +197,8 @@ class Window(QWidget):
         self.notice_dock.addWidget(self.notices)
         middle.addLayout(self.notice_dock)
         try:
-            self.update_unread(self.notices.inbox.unread_count())
-        except SQLAlchemyError:
+            self.update_unread(self.service.notices.unread_count())
+        except StorageError:
             self.notice_badge.hide()
         self.chat_area = QWidget()
         middle.setContentsMargins(0, 0, 0, 0)
@@ -250,18 +260,18 @@ class Window(QWidget):
         self.new_btn = button(
             "plus-bold",
             "新建独立对话",
-            "新建不关联任务的独立对话  ⌘N",
+            "新建不关联任务的独立对话  " + shortcut("N"),
             self.new_chat,
             role="newChat",
             color="white",
             size=17,
         )
-        shortcut = QHBoxLayout(self.new_btn)
-        shortcut.setContentsMargins(0, 0, 12, 0)
-        shortcut.addStretch()
-        keycap = label("⌘ N" if sys.platform == "darwin" else "Ctrl N", 12, role="shortcut")
+        key_layout = QHBoxLayout(self.new_btn)
+        key_layout.setContentsMargins(0, 0, 12, 0)
+        key_layout.addStretch()
+        keycap = label(shortcut("N"), 12, role="shortcut")
         keycap.setFixedHeight(22)
-        shortcut.addWidget(keycap)
+        key_layout.addWidget(keycap)
         column.addWidget(self.new_btn)
         column.addSpacing(8)
 
@@ -316,7 +326,7 @@ class Window(QWidget):
             button(
                 "magnifying-glass",
                 "",
-                "搜索对话标题  ⌘F",
+                "搜索对话标题  " + shortcut("F"),
                 self.search_history,
                 color=MUTED,
                 size=16,
@@ -446,7 +456,7 @@ class Window(QWidget):
             return
         self.notices.hide()
         # 收起侧栏后，主聊天仍要复用本次登录。仅取消尚未完成的交互式登录。
-        if not self.notices.ready and not (self.notices.busy and self.notices.background):
+        if self.service.notices.interactive_login:
             self.notices.stop()
         self.notices.return_to_list()
         self.fit_chrome()
@@ -460,13 +470,13 @@ class Window(QWidget):
     def update_navigation(self):
         active = not self.notices.isHidden()
         shuttle = not self.shuttle.isHidden()
-        main = self.page.memory.scope.main and not active and not shuttle
+        main = self.page.session.scope.main and not active and not shuttle
         for btn, symbol, selected in (
             (self.home_btn, "chat-circle", main),
             (
                 self.topic_btn,
                 "folder",
-                bool(self.page.memory.scope.topic_id) and not active and not shuttle,
+                bool(self.page.session.scope.topic_id) and not active and not shuttle,
             ),
             (self.notice_btn, "bell", active),
             (self.shuttle_btn, "bus", shuttle),
@@ -527,7 +537,14 @@ class Window(QWidget):
         row.setContentsMargins(24, 0, 20, 0)
         row.setSpacing(7)
         row.addWidget(
-            button("list", "", "展开或收起侧栏  ⌘B", self.toggle_sidebar, color=MUTED, size=21)
+            button(
+                "list",
+                "",
+                "展开或收起侧栏  " + shortcut("B"),
+                self.toggle_sidebar,
+                color=MUTED,
+                size=21,
+            )
         )
         self.location = label("", 18, bold=True)
         row.addWidget(self.location)
@@ -839,23 +856,20 @@ class Window(QWidget):
             topic = self.history.create_topic(name)
         except ValueError as exc:
             QMessageBox.warning(self, "无法新建专题", str(exc))
-        except SQLAlchemyError:
+        except StorageError:
             QMessageBox.warning(self, "无法新建专题", "请稍后重试。")
         else:
             self.topics[topic.id] = topic.name
             self.new_chat(scope=ChatScope(topic_id=topic.id))
 
     def assign_topic(self, key):
-        if self.worker or self.page.temporary or not self.page.memory.scope.independent:
+        if self.worker or self.page.temporary or not self.page.session.scope.independent:
             return
         try:
-            if self.page.chat_id:
-                self.history.assign_topic(self.page.chat_id, key)
-        except (ValueError, SQLAlchemyError):
+            scope = self.page.session.assign_topic(key)
+        except (ValueError, StorageError):
             QMessageBox.warning(self, "无法归入专题", "会话或专题已变化，请重新打开。")
             return
-        scope = ChatScope(topic_id=key)
-        self.page.memory.bind_scope(scope)
         item = self.chats.currentItem()
         item.setData(Qt.ItemDataRole.UserRole + 1, scope)
         item.setText(self.chat_title(item.text(), scope))
@@ -863,17 +877,17 @@ class Window(QWidget):
         self.refresh()
 
     def show_tasks(self):
-        if self.worker or not self.page.memory.board:
+        if self.worker or not self.page.session.board:
             return
         try:
             dialog = TaskPanel(self)
             dialog.exec()
             dialog.deleteLater()
-        except SQLAlchemyError:
+        except StorageError:
             QMessageBox.warning(self, "读取失败", "暂时无法打开本机任务。")
 
-    def _chat_memory(self, scope, *, temporary=False):
-        return MemoryManager(self.sessions, temporary=temporary, scope=scope, personal_mode=True)
+    def _chat_session(self, scope, *, temporary=False):
+        return self.service.session(scope, temporary=temporary)
 
     def new_chat(self, *, temporary=False, scope=INDEPENDENT):
         if self.worker:
@@ -889,14 +903,14 @@ class Window(QWidget):
             self.pages.count()
             and isinstance(self.page, ChatPage)
             and self.page.temporary == temporary
-            and self.page.memory.scope == scope
+            and self.page.session.scope == scope
             and self.page.currentIndex() == 0
             and not self.editor.toPlainText()
         ):
             self.editor.setFocus()
             return
         page = ChatPage(
-            self._chat_memory(scope, temporary=temporary),
+            self._chat_session(scope, temporary=temporary),
             temporary=temporary,
         )
         self.pages.addWidget(page)
@@ -925,18 +939,18 @@ class Window(QWidget):
         chat_id = self.chats.item(index).data(Qt.ItemDataRole.UserRole)
         try:
             turns, more = self.history.read(chat_id)
-        except SQLAlchemyError:
+        except StorageError:
             QMessageBox.warning(self, "读取失败", "暂时无法读取这段对话，请稍后再试。")
             return False
         if not turns:
             QMessageBox.warning(self, "对话不存在", "这段对话已被删除，请重新打开应用。")
             return False
         scope = self.chats.item(index).data(Qt.ItemDataRole.UserRole + 1)
-        page = ChatPage(self._chat_memory(scope), chat_id=chat_id)
+        page = ChatPage(self._chat_session(scope), chat_id=chat_id)
         page.older.clicked.connect(lambda: self.load_older(page))
         try:
             page.prepend(turns, more)
-        except (SQLAlchemyError, LookupError, ValueError):
+        except (StorageError, LookupError, ValueError):
             page.deleteLater()
             QMessageBox.warning(self, "读取失败", "无法恢复这段对话的上下文，请重新打开。")
             return False
@@ -949,7 +963,7 @@ class Window(QWidget):
         try:
             turns, more = self.history.read(page.chat_id, before=page.oldest_id)
             page.prepend(turns, more)
-        except SQLAlchemyError:
+        except StorageError:
             QMessageBox.warning(self, "读取失败", "未能加载更早的消息，请稍后再试。")
 
     def switch(self, index):
@@ -971,7 +985,7 @@ class Window(QWidget):
 
     def refresh(self):
         self.status.hide()
-        scope = self.page.memory.scope
+        scope = self.page.session.scope
         self.starters.set_local(self.local)
         self.starters.setVisible(self.page.currentIndex() == 0)
         self.filter_chats()
@@ -987,9 +1001,9 @@ class Window(QWidget):
         self.location.setText(
             self.location.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 152)
         )
-        self.tasks_btn.setEnabled(self.page.memory.board is not None)
+        self.tasks_btn.setEnabled(self.page.session.board is not None)
         self.tasks_btn.setToolTip(
-            "在主聊天或专题中管理任务" if not self.page.memory.board else "查看任务与进展"
+            "在主聊天或专题中管理任务" if not self.page.session.board else "查看任务与进展"
         )
         model = "本地模式" if self.local else self.model
         self.mode.setText(
@@ -1011,9 +1025,9 @@ class Window(QWidget):
             if self.page.temporary
             else "模型按需使用本会话、待办、公文和个人记忆。跨会话查看原话前会询问。"
         )
-        memory = self.page.memory
-        if memory.turn_count or memory.context.digest.covered:
-            covered = memory.context.digest.covered
+        memory = self.page.session
+        if memory.turn_count or memory.covered:
+            covered = memory.covered
             self.count.setText(f"已压缩 {covered} 轮" if covered else "")
         else:
             self.count.clear()
@@ -1048,7 +1062,7 @@ class Window(QWidget):
         menu = QMenu(self)
         menu.addAction("新建独立对话", self.new_chat)
         menu.addAction("新建临时对话", lambda: self.new_chat(temporary=True))
-        scope = self.page.memory.scope
+        scope = self.page.session.scope
         if not self.page.temporary and scope.independent and self.topics:
             group = menu.addMenu("归入专题")
             for key, name in self.topics.items():
@@ -1069,9 +1083,8 @@ class Window(QWidget):
             prompt = "永久删除这段对话的全部本机历史和草稿？个人资料和学习偏好会保留。仅依赖这段聊天的画像会撤销。"
             if self.page.chat_id:
                 try:
-                    affected = self.history.linked_claim_count(self.page.chat_id)
-                    linked_tasks = self.history.linked_task_count(self.page.chat_id)
-                except SQLAlchemyError:
+                    affected, linked_tasks = self.history.dependencies(self.page.chat_id)
+                except StorageError:
                     QMessageBox.warning(self, "删除失败", "无法核对关联记忆，请稍后再试。")
                     return
                 if affected:
@@ -1090,24 +1103,24 @@ class Window(QWidget):
         if self.page.chat_id:
             try:
                 self.history.delete(self.page.chat_id)
-            except SQLAlchemyError:
+            except StorageError:
                 QMessageBox.warning(self, "删除失败", "未能删除本机历史，请稍后再试。")
                 return
         i = self.pages.currentIndex()
         self.chats.blockSignals(True)
         old = self.page
-        old.memory.clear_short_term()
+        old.session.clear_short_term()
         self.editor.clear()
         self.pages.removeWidget(old)
         old.deleteLater()
         self.chats.takeItem(i)
         if not delete or not self.pages.count():
             page = ChatPage(
-                self._chat_memory(old.memory.scope, temporary=old.temporary),
+                self._chat_session(old.session.scope, temporary=old.temporary),
                 temporary=old.temporary,
             )
             self.pages.insertWidget(i, page)
-            self.chats.insertItem(i, self.new_item(old.temporary, old.memory.scope))
+            self.chats.insertItem(i, self.new_item(old.temporary, old.session.scope))
         i = min(i, self.pages.count() - 1)
         if not self.load_page(i):
             self.chats.blockSignals(False)
@@ -1123,13 +1136,13 @@ class Window(QWidget):
         if self.worker:
             return
         try:
-            panel = MemoryPanel(self, self.page.memory)
+            panel = MemoryPanel(self, self.page.session)
             panel.exec()
             panel.deleteLater()
             self.refresh()
             if self.notices.isVisible():
                 self.notices.reload(keep_position=True)
-        except SQLAlchemyError:
+        except StorageError:
             QMessageBox.warning(self, "读取失败", "暂时无法打开本机个人记忆。")
 
     def preferences(self):
@@ -1140,6 +1153,8 @@ class Window(QWidget):
             self.recall = panel.recall.isChecked()
             self.extract = panel.extract.isChecked()
             self.local = panel.local.isChecked()
+            if self.local or not self.extract:
+                self.organizer.learning.cancel()
             self.refresh()
         panel.deleteLater()
 
@@ -1153,7 +1168,7 @@ class Window(QWidget):
         records = list(self.page.records)
         if self.worker:
             records.append("本轮处理中\n" + "\n".join(self.worker.trace))
-            self.worker.progress.connect(log.appendPlainText)
+            self.worker.trace_added.connect(log.appendPlainText)
         log.setPlainText("\n\n".join(records) or "发送消息后，这里会显示运行记录。")
         log.moveCursor(QTextCursor.MoveOperation.End)
         dialog.body.addWidget(log)
@@ -1212,55 +1227,57 @@ class Window(QWidget):
         if question == "/exit":
             self.close()
             return
-        displayed = question
-        if self.local and self.page.memory.board and (period := quick_list(question)):
-            question = "/tasks " + period
-        if self.local and not question.startswith("/"):
-            self.status.setText("本地模式只能使用命令。可在偏好设置切换模型，或输入 /help。")
+        try:
+            job = self.page.session.turn(
+                question,
+                local=self.local,
+                recall=self.recall,
+                extract=self.extract,
+            )
+        except ValueError as exc:
+            self.status.setText(str(exc))
             self.status.show()
             return
         if self.page.currentIndex() == 0 and not self.page.temporary:
             self.chats.currentItem().setText(
-                self.chat_title(
-                    "本地命令" if question.startswith("/") else "新对话", self.page.memory.scope
-                )
+                self.chat_title("本地命令" if job.local else "新对话", self.page.session.scope)
             )
         self.editor.clear()
         self.starters.hide()
-        self.page.model = None if question.startswith("/") else self.model
-        self.page.add_text(displayed, sender="我")
+        self.page.model = None if job.local else self.model
+        self.page.add_text(question, sender="我")
         self.status.setText("正在处理…")
-        self.worker = TurnWorker(
-            self.page.memory,
-            question,
-            recall=self.recall,
-            extract=self.extract,
-            history=None if self.page.temporary else self.history,
-            chat_id=self.page.chat_id,
-            shuttle=self.shuttle.service,
-            shuttle_watch=self.shuttle.watch,
-        )
-        self.worker.approval.connect(self.approve)
-        self.worker.task_review.connect(self.review_tasks)
-        self.worker.refresh_requested.connect(self.notices.agent_refresh)
-        self.worker.detail_requested.connect(self.notices.agent_detail)
-        self.worker.progress.connect(self.progress)
-        self.worker.delta.connect(self.receive)
+        self.worker = TurnWorker(job)
+        self.worker.event.connect(self.handle_event)
         self.worker.finished.connect(self.done)
         self.busy(True)
         self.worker.start()
 
-    def progress(self, text):
-        if text.startswith("[Memory Agent]"):
-            self.status.setText("正在核对记忆…")
-        elif text.startswith("[Review]"):
-            self.status.setText("正在核对回答依据…")
-        elif text.startswith("[Agent Loop]"):
-            self.status.setText("正在思考…")
-        elif text.startswith("[Tool Call]"):
-            self.status.setText("正在使用工具…")
+    def handle_event(self, event: Event):
+        worker = self.worker
+        if (
+            not worker
+            or self.closing
+            or worker.job.id != event.turn_id
+            or worker.isInterruptionRequested()
+        ):
+            return
+        match event.kind:
+            case Kind.DELTA | Kind.RESET:
+                self.receive(event.text)
+            case Kind.TOOL_STARTED:
+                self.status.setText("正在使用工具…")
+            case Kind.REVIEW:
+                self.status.setText("正在核对回答依据…")
+            case Kind.THINKING:
+                self.status.setText("正在思考…")
+            case Kind.CONFIRM:
+                if event.review is not None:
+                    self.review_tasks(event.review, event.request_id)
+                else:
+                    self.approve(event)
 
-    def review_tasks(self, review):
+    def review_tasks(self, review, request_id):
         worker = self.worker
         if not worker or self.closing or worker.isInterruptionRequested():
             return
@@ -1290,18 +1307,18 @@ class Window(QWidget):
                     "暂未添加" if isinstance(selection, PausedTasks) else "正在保存…"
                 )
                 self.status.show()
-                worker.decide(selection)
+                worker.job.respond(request_id, selection)
 
         card.decided.connect(decided)
 
-    def approve(self, prompt):
+    def approve(self, event):
         if not self.closing and self.worker and not self.worker.isInterruptionRequested():
             worker = self.worker
             approved = False
             try:
-                approved = dialogs.confirm(self, prompt)
+                approved = dialogs.confirm(self, event.text, event.action, local=worker.job.local)
             finally:
-                worker.decide(approved)
+                worker.job.respond(event.request_id, approved)
 
     def done(self):
         task = self.worker
@@ -1310,12 +1327,12 @@ class Window(QWidget):
             task.deleteLater()
             self.close()
             return
-        if task.failed or task.local:
+        if task.result.failed or task.result.local:
             self.page.discard_preview()
         for notice in task.notices:
             self.page.add_text(notice, sender="本机")
-        if task.failed or task.local:
-            self.page.add_text(task.answer, sender="本机", error=task.failed)
+        if task.result.failed or task.result.local:
+            self.page.add_text(task.result.answer, sender="本机", error=task.result.failed)
             self.complete_turn()
             return
         # 生成与归档已经结束。剩余的是界面显示，不能再将其当作可取消的请求。
@@ -1324,17 +1341,19 @@ class Window(QWidget):
         self.skip.show()
         self.status.setText("正在显示回复…")
         self.model_state(False)
-        self.page.finish_answer(task.answer, self.complete_turn)
+        self.page.finish_answer(task.result.answer, self.complete_turn)
 
     def complete_turn(self):
         task = self.worker
         self.worker = None
         task.deleteLater()
-        if task.saved is not None:
-            self.page.chat_id = task.saved.id
-            self.chats.currentItem().setData(Qt.ItemDataRole.UserRole, task.saved.id)
-            self.chats.currentItem().setText(self.chat_title(task.saved.title, task.saved.scope))
-        if task.save_failed:
+        if task.result.saved is not None:
+            self.page.chat_id = task.result.saved.id
+            self.chats.currentItem().setData(Qt.ItemDataRole.UserRole, task.result.saved.id)
+            self.chats.currentItem().setText(
+                self.chat_title(task.result.saved.title, task.result.saved.scope)
+            )
+        if task.result.save_failed:
             self.page.add_text(
                 "这轮问答未能写入本机历史，关闭应用前请复制需要保留的内容。",
                 sender="本机",
@@ -1348,8 +1367,8 @@ class Window(QWidget):
             self.notices.reload(keep_position=True)
         else:
             try:
-                self.update_unread(self.notices.inbox.unread_count())
-            except SQLAlchemyError:
+                self.update_unread(self.service.notices.unread_count())
+            except StorageError:
                 self.notice_badge.hide()
         self.editor.setFocus()
 
@@ -1358,7 +1377,7 @@ class Window(QWidget):
         self.shuttle.shutdown()
         if self.tray:
             self.tray.hide()
-        if self.notices.worker:
+        if self.notices.active:
             self.closing = True
             self.notices.stop()
         if self.worker:
@@ -1369,7 +1388,7 @@ class Window(QWidget):
             self.page.discard_preview()
             self.status.setText("正在结束本轮请求，完成后将关闭窗口…")
             event.ignore()
-        elif self.notices.worker:
+        elif self.notices.active:
             event.ignore()
         else:
             self.organizer.close()

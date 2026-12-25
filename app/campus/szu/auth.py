@@ -1,10 +1,14 @@
 """只在学校统一认证页操作可见的密码表单。验证图片由本人填写。"""
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from playwright.sync_api import Page
+if TYPE_CHECKING:
+    from playwright.sync_api import Page
 
 from .schemas import LoginRequired
 

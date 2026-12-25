@@ -393,9 +393,9 @@ def question_row(text):
 class ChatPage(QStackedWidget):
     """历史记录按页载入，草稿、运行记录和正在生成的内容只留在窗口中。"""
 
-    def __init__(self, memory, *, chat_id=None, temporary=False):
+    def __init__(self, session, *, chat_id=None, temporary=False):
         super().__init__()
-        self.memory = memory
+        self.session = session
         self.chat_id = chat_id
         self.temporary = temporary
         self.oldest_id = None
@@ -462,9 +462,9 @@ class ChatPage(QStackedWidget):
         if first_load:
             # 只在第一次打开对话时恢复上下文，向上翻页不能改变下一轮的提问历史。
             if self.chat_id:
-                self.memory.resume_chat(self.chat_id)
+                self.session.resume_chat(self.chat_id)
             else:
-                self.memory.restore_turns(turns)
+                self.session.restore_turns(turns)
             QTimer.singleShot(45, self, self.bottom)
         else:
             bar = self.scroll.verticalScrollBar()

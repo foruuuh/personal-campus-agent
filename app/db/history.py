@@ -14,6 +14,8 @@ from app.db.models import (
     ChatTurn,
     MemoryRevision,
     MemorySource,
+    PortraitEntry,
+    PortraitEvidence,
     TaskRevision,
     TaskRow,
     Topic,
@@ -72,6 +74,16 @@ class Turn:
     context_epoch: int = 0
     allow_context: bool = True
     created_at: datetime | None = field(default=None, compare=False)
+
+
+def chat_scope(db, owner: int, chat_id: str) -> ChatScope:
+    """在已校验会话所有者的事务中核对专题归属。"""
+    binding = db.get(ChatBinding, chat_id)
+    if binding is None:
+        return INDEPENDENT
+    if binding.owner_id != owner:
+        raise LookupError("会话不可用")
+    return ChatScope(main=binding.topic_id is None, topic_id=binding.topic_id)
 
 
 class History:
@@ -178,12 +190,7 @@ class History:
                 )
                 if chat is None:
                     raise LookupError("会话已不存在")
-                binding = db.get(ChatBinding, chat.id)
-                actual = INDEPENDENT
-                if binding is not None:
-                    if binding.owner_id != self.owner_id:
-                        raise LookupError("会话不可用")
-                    actual = ChatScope(main=binding.topic_id is None, topic_id=binding.topic_id)
+                actual = chat_scope(db, self.owner_id, chat.id)
                 if scope is not None and scope != actual:
                     raise LookupError("会话归属已变化")
                 scope = actual
@@ -212,6 +219,20 @@ class History:
                     db.flush()
                     source.turn_id = turn.id
                     source.archived_at = turn.created_at
+                # 主助手已确认写入的画像，在问答落库后绑定真实来源。
+                for item in db.scalars(
+                    select(PortraitEvidence)
+                    .join(PortraitEntry)
+                    .where(
+                        PortraitEntry.owner_id == self.owner_id,
+                        PortraitEntry.scope.in_([0, scope.topic_id or 0]),
+                        PortraitEvidence.interaction_id == interaction_id,
+                        PortraitEvidence.turn_id.is_(None),
+                        PortraitEvidence.origin == "cli",
+                    )
+                ):
+                    item.turn_id = turn.id
+                    item.origin = "chat"
                 revisions = db.scalars(
                     select(TaskRevision).where(TaskRevision.interaction_id == interaction_id)
                 )

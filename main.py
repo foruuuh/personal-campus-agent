@@ -1,28 +1,20 @@
-import argparse
-import logging
-import sys
-from datetime import date
+"""终端与桌面共享同一服务。终端使用文本确认，不保留聊天原文。"""
 
-from app.agent import CampusAgent
-from app.conversation import create_agent, request_memory
-from app.core.budget import ContextOverflow
-from app.db.database import open_database
-from app.db.history import MAIN
-from app.memory import MemoryManager
-from app.profile_commands import local_command
-from app.task_tools import quick_list
-from app.tool_calling import AgentLoopError
-from openai import APIConnectionError, APIStatusError, OpenAIError
-from sqlalchemy.exc import SQLAlchemyError
+import argparse
+import sys
+
+from app.services import Kind, StorageError, open_service
+from app.services.contracts import MAIN
+from app.services.diagnostics import trace_line
 
 
 def main():
     parser = argparse.ArgumentParser(description="个人校园助手")
+    parser.add_argument("--trace", action="store_true", help="显示模型请求、工具和确认状态")
     parser.add_argument(
-        "--trace", action="store_true", help="显示模型请求轮次、工具名及已允许展示的参数和结果"
-    )
-    parser.add_argument(
-        "--local", action="store_true", help="只使用本地资料、偏好和学习计算，无需模型密钥"
+        "--local",
+        action="store_true",
+        help="仅使用本地命令查询待办和公文、管理资料与偏好，无需模型密钥",
     )
     parser.add_argument(
         "--no-recall", action="store_true", help="关闭自动检索，保留模型主动调用记忆工具的能力"
@@ -31,27 +23,22 @@ def main():
     parser.add_argument(
         "--no-extract", action="store_true", help="关闭自动提取，保留明确要求的保存操作"
     )
+    parser.add_argument(
+        "--stream", action="store_true", help="逐段显示回复，若草稿被撤回会另行提示"
+    )
     args = parser.parse_args()
-    if args.trace:
-        logging.basicConfig(format="%(message)s", stream=sys.stdout)
-        logging.getLogger("campus.trace").setLevel(logging.INFO)
-
-    with open_database() as sessions:
-        # 本地账户由程序指定。整个会话共享记忆，每次提问重新创建工具和授权状态。
-        memory = MemoryManager(
-            sessions, user_id=1, scope=MAIN, personal_mode=not args.confirm_reads
-        )
-        agent = None
-        if not args.local:
-            agent = create_agent(
-                memory,
-                confirm=confirm,
-                notify=print,
-                auto_recall=not args.no_recall,
-                auto_extract=not args.no_extract,
-                extract=request_memory,
-            )
-        chat_loop(agent, memory, auto_extract=not args.no_extract)
+    if sys.platform == "win32":
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
+    try:
+        with open_service() as service:
+            session = service.session(MAIN, personal_mode=not args.confirm_reads)
+            chat_loop(session, args)
+    except (StorageError, OSError):
+        print("无法打开本机数据，请检查数据库路径及文件权限。", file=sys.stderr)
+        return 1
+    return 0
 
 
 def confirm(message: str) -> bool:
@@ -61,19 +48,21 @@ def confirm(message: str) -> bool:
         return False
 
 
-def chat_loop(agent: CampusAgent | None, memory: MemoryManager, *, auto_extract: bool = True):
+def chat_loop(session, args):
+    auto_extract = not args.no_extract
     print("========== Personal Campus Agent ==========")
-    if agent is None:
+    if args.local:
         print("本地模式 · 不调用模型")
     else:
         print("Enter   发送消息")
         print(
             "聊天及相关待办、公文和个人记忆会按需发送给模型。跨会话查看原话和修改待办前会确认。"
-            if memory.personal_mode
+            if not args.confirm_reads
             else "聊天和可用上下文会发送给模型。读取本机资料前会询问。"
         )
         if auto_extract:
-            print("自动提取可能单独发送本轮原话，格式有误时可再请求一次。加 --no-extract 关闭。")
+            print("回复后会单独发送本轮问答和同会话最近两轮摘录以学习记忆。加 --no-extract 关闭。")
+            print("/review  审核后台记忆建议，未处理的建议退出时清空")
         else:
             print("自动提取已关闭，仍可明确要求保存。")
         print("/clear  清空短期对话，保留本地资料")
@@ -94,56 +83,84 @@ def chat_loop(agent: CampusAgent | None, memory: MemoryManager, *, auto_extract:
             print("再见！")
             break
 
-        if question == "/clear" and agent is not None:
-            agent.clear_memory()
+        if question == "/clear" and not args.local:
+            session.background.cancel()
+            session.clear_short_term()
             print("短期记忆已清空")
             continue
 
         if not question:
             continue
 
-        if agent is None and memory.board and (period := quick_list(question)):
-            question = "/tasks " + period
-        if question.startswith("/"):
+        if question == "/review" and session.background:
             try:
-                result = local_command(memory, question, today=date.today(), confirm=confirm)
-            except ValueError as exc:
-                print(f"输入有误，{exc}")
-            except SQLAlchemyError:
-                print("本地数据库操作失败，未提交本次修改。")
-            else:
-                print(result)
-            continue
-
-        if agent is None:
-            print("本地模式仅接受命令。输入 /help 查看用法。")
+                items = session.background.suggestions()
+                if not items:
+                    print("暂无待审核建议。")
+                for item in items:
+                    print(item.preview)
+                    try:
+                        choice = input("输入“确认”保存，“忽略”丢弃，回车稍后处理：").strip()
+                    except (KeyboardInterrupt, EOFError):
+                        break
+                    if choice in ("确认", "忽略"):
+                        applied = session.background.decide(item, choice == "确认")
+                        print(
+                            ("已保存。" if choice == "确认" else "已忽略。")
+                            if applied
+                            else "记录已变化，建议失效。"
+                        )
+            except (ValueError, StorageError):
+                print("未能完成审核，请在本机核对。")
             continue
 
         try:
-            answer = agent.chat(question)
-
-        except (AgentLoopError, ContextOverflow) as e:
-            print(f"本轮已停止，{e}")
-            continue
-        except SQLAlchemyError:
-            print("本地记忆操作失败，请用 /profile 或 /prefs 核对已保存的设置。")
-            continue
-        except APIConnectionError:
-            print("多次连接模型失败或超时，请稍后再试。已确认保存成功的资料仍然有效。")
-            continue
-        except APIStatusError as e:
-            print(f"模型服务请求失败（HTTP {e.status_code}）。本地保存结果请以终端回执为准。")
-            continue
-        except (OpenAIError, ValueError) as e:
-            print(f"本轮请求失败：{type(e).__name__}")
+            job = session.turn(
+                question,
+                local=args.local,
+                recall=not args.no_recall,
+                extract=auto_extract,
+                stream=args.stream,
+                archive=False,
+                task_cards=False,
+                live_services=False,
+            )
+        except ValueError as exc:
+            print(str(exc))
             continue
 
-        print(f"\n校园助手：{answer}")
-        covered = memory.context.digest.covered
+        preview = ""
+
+        def consume(event):
+            nonlocal preview
+            if args.trace and (line := trace_line(event)):
+                print(line)
+            if event.kind == Kind.CONFIRM:
+                job.respond(event.request_id, confirm(event.text))
+            elif event.kind == Kind.NOTICE:
+                print(event.text)
+            elif event.kind == Kind.DELTA:
+                if not preview:
+                    print("\n校园助手：", end="")
+                print(event.text, end="", flush=True)
+                preview += event.text
+            elif event.kind == Kind.RESET and preview:
+                print("\n[已撤回上方草稿]")
+                preview = ""
+
+        result = job.run(consume)
+        if preview:
+            print()
+        if result.local or result.failed:
+            print(result.answer)
+            continue
+        if preview.strip() != result.answer.strip():
+            print(f"\n校园助手：{result.answer}")
+        covered = session.covered
         print(
-            f"\n当前记忆轮数：{agent.turn_count}" + (f" · 已压缩 {covered} 轮" if covered else "")
+            f"\n当前记忆轮数：{session.turn_count}" + (f" · 已压缩 {covered} 轮" if covered else "")
         )
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

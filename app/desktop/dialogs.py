@@ -115,27 +115,27 @@ class Panel(QDialog):
         self.body.addLayout(row)
 
 
-def confirm(parent, prompt):
-    """回车、Esc 和关窗都不能意外批准一项记忆请求。"""
-    sharing = prompt.startswith("将向模型发送")
-    task = prompt.startswith(
-        (
-            "将向模型发送以下画像",
-            "将向模型发送以下公文",
-            "将以下公文标为",
-            "将保存任务",
-            "将删除 ",
-            "将向模型发送已确认任务",
-            "将向模型发送一条任务原话",
-        )
-    )
-    deleting = prompt.startswith(("将删除", "将清除"))
-    action = "确认共享" if sharing else "确认清除" if deleting else "确认保存"
-    if deleting and task:
-        action = "确认删除"
-    shuttle = prompt.startswith(("开启荔园小巴提醒", "取消荔园小巴提醒"))
-    if shuttle:
-        action = "开启提醒" if prompt.startswith("开启") else "取消提醒"
+def confirm(parent, prompt, operation, *, local=False):
+    """确认用途来自事件，提示语和用户输入不参与判断。"""
+    sharing = operation in {
+        "memory.read",
+        "portrait.read",
+        "tasks.read",
+        "tasks.source",
+        "notices.list",
+        "notices.preview",
+        "notices.detail",
+    }
+    task = operation.startswith(("tasks.", "notices."))
+    deleting = operation in {"local.clear", "tasks.delete"}
+    shuttle = operation.startswith("shuttle.")
+    action = {
+        "tasks.delete": "确认删除",
+        "local.clear": "确认清除",
+        "shuttle.cancel": "取消提醒",
+        "shuttle.write": "设置提醒",
+        "notices.mark": "确认修改",
+    }.get(operation, "确认共享" if sharing else "确认保存")
     dialog = Panel(parent, "请核对本次操作", "shield-check")
     preview = QPlainTextEdit(prompt)
     preview.setObjectName("record")
@@ -147,20 +147,14 @@ def confirm(parent, prompt):
         "提醒仅在应用运行且电脑唤醒时有效。可在侧栏「荔园小巴」查看或取消。"
         if shuttle
         else "仅本轮读取这条跨会话原话。相关回答保存在本机，不会自动用于后续对话。"
-        if task and sharing
+        if operation == "tasks.source"
         else "操作结果会保存在当前会话。涉及多项时，请一次核对整份清单。"
-        if task
+        if task and not sharing
         else "本轮会把这些资料发给模型。回复中提到的内容可能随本会话上下文或摘要再次发送。"
         if sharing
         else "此次修改会影响本机保存的长期记忆或当日设置。"
     )
-    if (
-        not shuttle
-        and not task
-        and not parent.page.temporary
-        and parent.worker
-        and not parent.worker.local
-    ):
+    if not shuttle and not task and not parent.page.temporary and not local:
         dialog.info("这项授权与聊天历史分开管理。本轮完整问答仍会保存在本机。")
     dialog.buttons(action, deleting)
     approved = dialog.exec() == QDialog.DialogCode.Accepted
@@ -182,13 +176,13 @@ class Preferences(Panel):
         )
         self.local.setEnabled(bool(parent.model))
         self.recall = self.setting(
-            "自动检索个人记忆",
-            "按当前话题使用相关资料和偏好。标为「仅本机」的条目不会参与检索。",
+            "自动带入核心记忆",
+            "回复前带入已勾选的核心记忆。助手仍可按需查找其他获准记录。",
             parent.recall,
         )
         self.extract = self.setting(
-            "自动提取长期记忆",
-            "模型可能单独接收本轮消息。可在「个人记忆 → 核心与整理」管理偏好学习与低敏兴趣、技能的自动保存。",
+            "回复后在后台学习",
+            "模型会另行分析本轮问答和同会话最近两轮摘录。资料变更在「个人记忆」审核，自动学习范围在「核心与整理」管理。关闭或退出会清空未审核建议。",
             parent.extract,
         )
         for box in (self.recall, self.extract):

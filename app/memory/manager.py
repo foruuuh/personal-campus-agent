@@ -1,9 +1,9 @@
-"""每段对话独立维护有限的短期上下文。SQLite 历史归档由桌面端单独管理。"""
+"""每段对话独立维护有限的短期上下文。会话服务负责历史归档。"""
 
 import json
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, time
 
 from sqlalchemy import delete, select
@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.campus.szu.inbox import NoticeInbox
 from app.db import claims, profiles
 from app.db.claims import MemoryClaim, SharePolicy, WriteSource
-from app.db.history import INDEPENDENT, ChatScope
+from app.db.history import INDEPENDENT, ChatScope, chat_scope
 from app.db.models import (
     ChatDigest,
     ChatSession,
@@ -26,9 +26,10 @@ from app.db.models import (
 )
 from app.db.portrait import Portrait
 from app.db.tasks import TaskBoard
+from app.memory.background import BackgroundMemory, LearningJob
 from app.memory.schemas import PROFILE_FIELDS, ProfileMemory, StudyPreferences
 from app.memory.short_term import Digest, ShortTermMemory
-from app.memory.store import MemoryStore, MemoryItem
+from app.memory.store import MemoryItem, MemoryStore
 from app.working_memory import (
     Focus,
     PausedTasks,
@@ -75,6 +76,7 @@ class MemoryManager:
         temporary: bool = False,
         scope: ChatScope = INDEPENDENT,
         personal_mode: bool = False,
+        background: BackgroundMemory | None = None,
     ):
         self.context = ShortTermMemory(max_turns=max_turns, budget=budget)
         self._sessions = sessions
@@ -85,20 +87,28 @@ class MemoryManager:
         self.portrait = Portrait(sessions, user_id) if sessions and not temporary else None
         self.long_term = MemoryStore(sessions, user_id) if self.portrait else None
         self.inbox = NoticeInbox(sessions, owner_id=user_id) if sessions and not temporary else None
-        self.pending_learning = None
-        self.portrait_only = False
+        if background and (background.owner != user_id or background.sessions is not sessions):
+            raise ValueError("后台学习必须使用当前账户和数据库。")
+        self.background = (
+            (background or BackgroundMemory(sessions, user_id)) if self.portrait else None
+        )
+        self.pending_learning: LearningJob | None = None
         self.allow_context = True
         self.bind_scope(scope)
         self._epoch: int | None = None
         self._source = ContextVar[WriteSource | None]("confirmed_write", default=None)
 
-    def bind_scope(self, scope: ChatScope) -> None:
+    def _reset_references(self) -> None:
+        """更换会话范围或清空对话时，旧操作对象和待确认动作一起失效。"""
         self.context_key = object()
         self.topics = TopicMemory()
         self.focus: Focus | None = None
         self.related: Focus | None = None
         self.pending_action: PendingAction | None = None
         self.pending_is_latest = False
+
+    def bind_scope(self, scope: ChatScope) -> None:
+        self._reset_references()
         self.scope = INDEPENDENT if self.temporary else scope
         self.board = (
             None
@@ -129,13 +139,15 @@ class MemoryManager:
 
     def resume_chat(self, chat_id: str):
         """与历史列表分页无关。只读本账户、本会话、当前权限版本允许的部分。"""
-        self.clear_short_term()
         if self.temporary:
             return
         with self._transaction() as db:
             chat = db.get(ChatSession, chat_id)
             if not chat or chat.owner_id != self._user_id:
                 raise LookupError("会话不可用")
+            if chat_scope(db, self._user_id, chat_id) != self.scope:
+                raise LookupError("会话归属已变化")
+            self.clear_short_term()
             self._epoch = claims.context_epoch(db, self._user_id)
             self.context.chat_id = chat_id
             if saved := SavedQuery.restore(chat.last_query, self.scope, self._epoch):
@@ -165,7 +177,8 @@ class MemoryManager:
                 self.context.history[-1].answer = saved.final_answer
 
     def archive_turn(self, history, chat_id, question, answer, *, interaction_id, epoch, notify):
-        """归档、画像来源、后台任务和本机回执一次提交。"""
+        """只有已落库的问答可交给桌面后台学习，归档失败即丢弃。"""
+        job, self.pending_learning = self.pending_learning, None
         saved = history.append(
             chat_id,
             question,
@@ -175,17 +188,21 @@ class MemoryManager:
             scope=self.scope,
             allow_context=self.allow_context,
             last_query=self.query_snapshot(epoch),
-            learning=self.pending_learning,
-            portrait_only=self.portrait_only,
         )
         self.archived(saved)
-        if saved.learned:
-            notify(
-                "关于我 · "
-                + "、".join(dict.fromkeys(saved.learned))
-                + "。可在「个人记忆」查看依据或更正。"
-            )
-        self.pending_learning = None
+        if (
+            job
+            and self.background
+            and self.allow_context
+            and saved.turn_id
+            and job.source.interaction == interaction_id
+            and job.source.scope == saved.scope
+            and job.source.epoch == epoch
+            and question == job.question
+            and answer == job.answer
+        ):
+            source = replace(job.source, chat_id=saved.id, turn_id=saved.turn_id)
+            self.background.submit(replace(job, source=source))
         return saved
 
     def query_snapshot(self, epoch: int) -> str | None:
@@ -266,12 +283,9 @@ class MemoryManager:
         self.context.add_turn(question, answer)
 
     def clear_short_term(self) -> None:
-        self.context_key = object()
+        self.pending_learning = None
+        self._reset_references()
         self.context.clear()
-        self.focus = self.related = None
-        self.topics = TopicMemory()
-        self.pending_action = None
-        self.pending_is_latest = False
 
     @property
     def pending_choice(self) -> PendingSelection | None:

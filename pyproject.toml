@@ -15,7 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 desktop = [
-    "keyring>=25,<26 ; sys_platform == 'darwin'",
+    "keyring>=25,<26 ; sys_platform == 'darwin' or sys_platform == 'win32'",
     "personal-campus-agent[szu]",
     "pyside6-essentials>=6.8,<7",
     "pyside6-webengine>=6.12,<7",

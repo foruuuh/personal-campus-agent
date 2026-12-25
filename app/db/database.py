@@ -1,6 +1,7 @@
 """创建本地 SQLite 数据库，业务代码通过 Session 使用它。"""
 
 import os
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,7 +18,12 @@ def database_path() -> Path:
     override = os.environ.get("CAMPUS_DB_PATH")
     if override:
         return Path(override).expanduser().resolve()
-    return Path.home() / ".local" / "share" / "personal-campus-agent" / "campus.db"
+    previous = Path.home() / ".local" / "share" / "personal-campus-agent" / "campus.db"
+    # 旧安装继续使用原库，避免跨平台适配后已有记忆看似消失。
+    if sys.platform == "win32" and not previous.is_file():
+        base = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+        return Path(base) / "PersonalCampusAgent" / "campus.db"
+    return previous
 
 
 def database_engine(path: Path) -> Engine:

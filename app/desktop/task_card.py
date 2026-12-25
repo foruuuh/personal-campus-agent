@@ -17,12 +17,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from app.db.tasks import PRIORITY, TaskDraft, title_key
 from app.desktop.dialogs import Panel
 from app.desktop.theme import ACCENT, DANGER, MUTED, glyph, icon, label
 from app.desktop.widgets import button
-from app.task_tools import TaskReview
-from app.working_memory import PausedTasks, TaskEdit
+from app.services.contracts import PRIORITY, PausedTasks, TaskDraft, TaskEdit, TaskReview, title_key
 
 
 def due_label(value: str | None) -> str:

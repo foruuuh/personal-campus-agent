@@ -175,21 +175,7 @@ class Portrait:
         with self.sessions() as db:
             return [(CATEGORIES[r.category], r.value) for r in db.scalars(stmt)]
 
-    def relevant(self, plan, topic):
-        """同场景、已生效，专题的设置优先于全局。本次显式需求连同一次例外都优先。"""
-        wanted = set(plan.use) - {s.category for s in plan.signals}
-        stmt = (
-            self._enabled(topic)
-            .where(PortraitEntry.scene == plan.scene, PortraitEntry.category.in_(wanted))
-            .order_by(PortraitEntry.scope.desc(), PortraitEntry.updated_at.desc())
-        )
-        picked = {}
-        with self.sessions() as db:
-            for row in db.scalars(stmt):
-                picked.setdefault(row.slot, row)
-        return [r for r in picked.values() if not r.local_only][:5]
-
-    def _find(self, db, scope, scene, slot):
+    def find_slot(self, db, scope, scene, slot):
         return db.scalar(
             select(PortraitEntry).where(
                 PortraitEntry.owner_id == self.owner,
@@ -208,7 +194,7 @@ class Portrait:
         with self.sessions.begin() as db:
             if scope:
                 topic_for_owner(db, self.owner, scope)
-            collision = self._find(db, scope, scene, slot)
+            collision = self.find_slot(db, scope, scene, slot)
             if collision and (not previous or previous.id != collision.id):
                 raise ValueError("这个范围已有同类设置，请直接更正原条目。")
             if previous:
@@ -247,8 +233,27 @@ class Portrait:
             db.delete(self._checked(db, entry))
             invalidate_context(db, self.owner)
 
+    def read_slot(self, scope, scene, slot):
+        with self.sessions() as db:
+            return self.find_slot(db, scope, scene, slot)
+
+    def save_confirmed(self, batch: Learning, previous):
+        """预览与确认之间可能有后台写入。仅在同一版本上提交本次单项变更。"""
+        (signal,) = batch.signals
+        scope = batch.topic if signal.scope == "topic" else 0
+        with self.sessions.begin() as db:
+            current = self.find_slot(
+                db, scope, batch.scene, slot_for(signal.category, signal.value)
+            )
+            if previous is None:
+                if current is not None:
+                    return []
+            elif not current or (current.id, current.version) != (previous.id, previous.version):
+                return []
+            return self.apply(db, batch, None)
+
     def learn(self, batch: Learning, turn_id=None):
-        """桌面在归档成功后写入。CLI 只记录来源类型，不另存原话。"""
+        """直接提交已有授权的观察，原话只从归档轮次读取。"""
         with self.sessions.begin() as db:
             return self.apply(db, batch, turn_id)
 
@@ -280,7 +285,7 @@ class Portrait:
             if scope is None:
                 continue
             slot = slot_for(signal.category, signal.value)
-            row = self._find(db, scope, batch.scene, slot)
+            row = self.find_slot(db, scope, batch.scene, slot)
             automatic = signal.basis == "request"
             if automatic and (not signal.repeatable or signal.category != "preference"):
                 continue

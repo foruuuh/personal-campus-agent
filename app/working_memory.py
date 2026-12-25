@@ -436,15 +436,13 @@ class WorkingMemory:
 
     def instruction(self, tools, *, include_related=True, topics=()) -> str:
         hints = []
-        if "shuttle" in topics and tools.is_available("get_shuttle_location"):
+        if ("shuttle" in topics or (not topics and self.topics.shuttle)) and tools.is_available(
+            "get_shuttle_location"
+        ):
             if self.topics.shuttle:
-                hints.append(
-                    "本会话有上次乘车路线，沿用路线刷新用 get_shuttle_location(previous=true)。"
-                )
+                hints.append("上次路线可用 get_shuttle_location(previous=true) 刷新。")
             if tools.is_available("get_shuttle_watch"):
-                hints.append(
-                    "提醒独立于查询路线。基于现有提醒操作时，先用 get_shuttle_watch 核对，再用 update_shuttle_watch 只传改动。"
-                )
+                hints.append("最近路线与当前提醒相互独立。可用 get_shuttle_watch 核对提醒。")
         for focus in (self.previous, self.related if include_related or topics else None):
             if topics and ("tasks" if isinstance(focus, TaskFocus) else "notices") not in topics:
                 continue
@@ -458,51 +456,45 @@ class WorkingMemory:
             priority = "最近" if not hints else "关联"
             if isinstance(focus, TaskFocus):
                 if focus.last_changed:
-                    hints.append("可用 save_task(recent=true) 继续修改最近变更的待办。")
+                    hints.append("最近变更可用 save_task(recent=true) 引用。")
                 event = {
-                    "list": "刚刚查过任务",
+                    "list": "查过待办",
                     "add": "已确认添加待办，已入库",
                     "update": "已修改待办，保留原清单顺序",
                     "delete": "已删除待办，引用指向已取消项",
                 }[focus.operation]
                 if focus.interrupted:
-                    event = "前面展示的待办仍可定位，只有用户回到此话题时才参考"
+                    event = "早先的待办清单仍可定位"
                 hints.append(
                     f"{priority} · {event}，时间范围为{focus.filters.period}，"
-                    f"本机清单可引用 {len(focus.items)} 项，仅代表展示过的对象。"
-                    "用户点名时只传 target_title，勿猜编号。明确序号才用 position。"
+                    f"已展示 {len(focus.items)} 项可引用。按名称用 target_title，按原序号用 position。"
                 )
                 if focus is self.previous and focus.operation == "list" and focus.displayed:
                     if focus.purpose == "delete":
                         hints.append(
-                            '当时准备删除，尚未变更。用户确认这组目标时用 delete_tasks(targets="shown") 预览。'
+                            '此前提出删除，尚未执行。用户继续该操作时可用 delete_tasks(targets="shown") 预览。'
                         )
                     elif focus.purpose == "update":
                         hints.append("当时准备修改，尚未变更。")
                     elif focus.interrupted:
-                        hints.append(
-                            '若用户回到待办并要求删除这组，用 delete_tasks(targets="shown") 让用户在本机核对，无需重报标题。'
-                        )
+                        hints.append("原清单的顺序已保留，可供追问时定位。")
                 continue
             if self.topics.marked_notice:
-                hints.append(
-                    "刚标记阅读状态的公文可用 get_notice_detail(marked=true) 按原条目读取。"
-                )
+                hints.append("最近标记过的公文可用 get_notice_detail(marked=true) 读取。")
             hints.append(
-                f"{priority} · 刚刚查过{domain}，时间范围为{focus.filters.period}，筛选字段：{fields or '无'}，"
+                f"{priority} · 查过{domain}，时间范围为{focus.filters.period}，筛选字段为{fields or '无'}，"
                 f"{focus.summary()}本页可引用 {len(focus.items)} 项{selected}（{focus.tool}）。"
-                "未展示的条目必须用 search_szu_notices 读取。继续看列表用 mode=next，后面 N 条传 limit=N，剩余全部用 mode=remaining。"
-                "只有指定单条才用 position，沿用列表连续序号。"
+                "续页可用 mode=next，余下全部用 remaining，单条沿用原序号。"
             )
         if not hints:
             return ""
         return (
-            ("\n【相关操作】" if topics else "\n【上一轮操作】")
+            ("\n【相关操作】" if topics else "\n【历史操作】")
             + "".join(hints)
             + (
-                "比较列表用 mode=shown，改变条件用 mode=refine 只传变化项，指定序号用 position。"
+                "对照原列表用 mode=shown，调整条件用 mode=refine 传变化项。"
                 if not topics or "tasks" in topics or "notices" in topics
                 else ""
             )
-            + "新话题忽略这些引用。"
+            + "仅供相关追问参考。"
         )

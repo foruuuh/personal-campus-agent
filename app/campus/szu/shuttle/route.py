@@ -220,7 +220,6 @@ class Snapshot:
     buses: tuple[Bus, ...]
     success_at: float | None
     fetched_at: float
-    discarded: int = 0
 
     def healthy(self, now):
         return self.success_at is not None and -5 <= now - self.success_at <= 30

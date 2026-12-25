@@ -4,6 +4,7 @@ import logging
 from collections.abc import Callable
 from time import monotonic
 
+from app.events import Kind
 from app.tool_executor import AgentLoopError, ToolExecutor, validate_calls
 from app.tool_registry import ToolRegistry
 
@@ -50,6 +51,7 @@ class AgentLoop:
             at_limit = step == self.max_tool_rounds
             final_only = at_limit or finish or not self.tools.has_available_tools
             logger.info("\n[Agent Loop] 第 %d 次模型请求", step + 1)
+            self.tools.emit(Kind.THINKING, text=str(step + 1))
             reply = self.request(context, tool_choice="none" if final_only else "auto")
             checkpoint()
             calls = reply.get("tool_calls")

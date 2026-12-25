@@ -1,0 +1,232 @@
+"""单轮执行与事件收发。可由命令行同步驱动，或由任意客户端在工作线程中驱动。"""
+
+from collections.abc import Callable
+from datetime import date
+from threading import Condition
+from threading import Event as StopFlag
+from uuid import uuid4
+
+from openai import APIConnectionError, APIStatusError
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.conversation import create_agent
+from app.core.budget import ContextOverflow
+from app.events import Event, Kind, Result
+from app.profile_commands import local_command
+from app.services.contracts import PausedTasks, TaskDraft
+from app.tool_calling import AgentLoopError
+
+
+def model_name() -> str | None:
+    try:
+        from app.core.config import settings
+    except (ValueError, OSError):
+        return None
+    if not settings.llm_api_key.get_secret_value().strip() or not settings.llm_base_url:
+        return None
+    return settings.llm_model.strip() or None
+
+
+def failure_message(exc, local):
+    if isinstance(exc, InterruptedError):
+        return "已停止生成，本轮没有加入对话历史。"
+    if isinstance(exc, ContextOverflow):
+        return str(exc)
+    if isinstance(exc, AgentLoopError):
+        return "未能获得完整回复，本轮没有加入对话历史。请重试。"
+    if isinstance(exc, APIStatusError):
+        return f"模型服务返回 HTTP {exc.status_code}，请检查配置或稍后重试。"
+    if isinstance(exc, APIConnectionError):
+        return "暂时无法连接模型，请检查网络后重试。"
+    if isinstance(exc, SQLAlchemyError):
+        return "本机数据库操作失败，请核对个人记忆。"
+    if local and isinstance(exc, ValueError):
+        return "命令参数有误，请用 /help 查看示例。"
+    return "这次请求没有完成。请检查模型配置或稍后重试。"
+
+
+class ChatRun:
+    """每次执行独立编号。确认仅响应当前请求一次，取消可唤醒等待的工作线程。"""
+
+    def __init__(
+        self,
+        session,
+        question,
+        *,
+        recall=True,
+        extract=True,
+        archive=True,
+        stream=True,
+        task_cards=True,
+        live_services=True,
+    ):
+        self._session = session
+        self._app = session._app
+        self._question = question
+        self.local = question.startswith("/")
+        self.id = uuid4().hex
+        self._recall = recall
+        self._extract = extract
+        self._archive = archive and not session.temporary
+        self._stream = stream
+        self._task_cards = task_cards
+        self._live_services = live_services
+        self._cancelled = StopFlag()
+        self._lock = Condition()
+        self._waiting = None
+        self._answer = None
+        self._sequence = 0
+        self._started = False
+        self._sink = None
+        self._active_tool = {}
+
+    def cancel(self):
+        with self._lock:
+            self._cancelled.set()
+            self._lock.notify_all()
+
+    def _check(self):
+        if self._cancelled.is_set():
+            raise InterruptedError
+
+    def respond(self, request_id, answer) -> bool:
+        with self._lock:
+            if not self._waiting or self._waiting[0] != request_id or self._cancelled.is_set():
+                return False
+            if self._waiting[1]:
+                if (
+                    answer is not None
+                    and not isinstance(answer, PausedTasks)
+                    and not (
+                        isinstance(answer, tuple) and all(isinstance(d, TaskDraft) for d in answer)
+                    )
+                ):
+                    return False
+            elif type(answer) is not bool:
+                return False
+            self._answer = answer
+            self._waiting = None
+            self._lock.notify_all()
+            return True
+
+    def _send(self, kind, **data):
+        if kind == Kind.TOOL_STARTED:
+            self._active_tool = {"tool": data["tool"], "call_id": data["call_id"]}
+        elif kind == Kind.TOOL_FINISHED:
+            self._active_tool = {}
+        self._sequence += 1
+        self._sink(Event(self.id, self._sequence, kind, **data))
+
+    def _ask(self, text="", *, review=None, action="local.clear"):
+        request_id = uuid4().hex
+        with self._lock:
+            self._check()
+            self._waiting = (request_id, review is not None)
+        self._send(
+            Kind.CONFIRM,
+            request_id=request_id,
+            action=action,
+            text=text,
+            review=review,
+            **self._active_tool,
+        )
+        with self._lock:
+            self._lock.wait_for(lambda: self._waiting is None or self._cancelled.is_set())
+            cancelled = self._cancelled.is_set()
+            self._waiting = None
+            result, self._answer = self._answer, None
+        accepted = bool(result) and not isinstance(result, PausedTasks)
+        self._send(
+            Kind.RESOLVED,
+            request_id=request_id,
+            action=action,
+            **self._active_tool,
+            status="cancelled" if cancelled else "approved" if accepted else "declined",
+        )
+        self._check()
+        return result
+
+    def _delta(self, text):
+        self._check()
+        self._send(Kind.DELTA if text else Kind.RESET, text=text)
+
+    def _notify(self, text):
+        self._send(Kind.NOTICE, text=text)
+
+    def _execute(self):
+        self._check()
+        memory = self._session._memory
+        if self.local:
+            answer = local_command(memory, self._question, today=date.today(), confirm=self._ask)
+            return Result(answer, local=True)
+
+        epoch = memory.context_epoch()
+        features = self._live_services and not memory.temporary
+        agent = create_agent(
+            memory,
+            interaction_id=self.id,
+            confirm=self._ask,
+            notify=self._notify,
+            request_confirmation=lambda action, text: self._ask(text, action=action),
+            auto_recall=self._recall,
+            auto_extract=self._extract,
+            on_delta=self._delta if self._stream else None,
+            on_event=self._send,
+            archive=self._archive,
+            check_cancelled=self._check,
+            review_tasks=(lambda tasks: self._ask(review=tasks, action="tasks.add"))
+            if self._task_cards
+            else None,
+            refresh_notices=(lambda: self._app.notices.refresh(self._check)) if features else None,
+            fetch_notice_detail=(lambda key: self._app.notices.fetch_detail(key, self._check))
+            if features
+            else None,
+            shuttle=self._app.shuttle.routes,
+            shuttle_watch=self._app.shuttle.watch if features else None,
+        )
+        answer = agent.chat(self._question)
+        if not self._archive:
+            return Result(answer)
+        try:
+            saved = memory.archive_turn(
+                self._app._history,
+                self._session._chat_id,
+                self._question,
+                answer,
+                interaction_id=self.id,
+                epoch=epoch,
+                notify=self._notify,
+            )
+            self._session._chat_id = saved.id
+            return Result(saved.final_answer or answer, saved=saved)
+        except (LookupError, SQLAlchemyError, ValueError):
+            # 已产生真实回答，归档失败不能重放有副作用的工具。
+            return Result(answer, save_failed=True)
+
+    def run(self, sink: Callable[[Event], None]) -> Result:
+        with self._lock:
+            if self._started:
+                raise RuntimeError("本轮已经执行过。")
+            self._started = True
+            self._sink = sink
+        try:
+            self._send(Kind.STARTED, status="local" if self.local else "chat")
+            with self._app._active_turn(self._session, self) as error:
+                if error:
+                    result = Result(error, self.local, failed=True)
+                    kind = Kind.FAILED
+                else:
+                    try:
+                        result = self._execute()
+                        kind = Kind.COMPLETED
+                    except Exception as exc:
+                        result = Result(failure_message(exc, self.local), self.local, failed=True)
+                        kind = Kind.CANCELLED if isinstance(exc, InterruptedError) else Kind.FAILED
+                    finally:
+                        self._session._memory.pending_learning = None
+            self._send(kind, result=result)
+            return result
+        finally:
+            self._sink = None
+            with self._lock:
+                self._waiting = None

@@ -9,10 +9,12 @@ from app.campus.szu.query import register_notice_tool
 from app.campus.szu.schemas import DetailFetch
 from app.campus.szu.shuttle import ShuttleService, ShuttleWatch, register_shuttle_tools
 from app.context_manager import ContextManager
-from app.memory import Extraction, MemoryAgent, MemoryManager, portrait
+from app.memory import Extraction, MemoryAgent, MemoryManager
 from app.memory.agent import SemanticRequest
+from app.memory.background import LearningJob, LearningSource
+from app.memory.intent import skip_extraction
 from app.memory.tools import MemoryTurn
-from app.task_tools import ReviewTasks, TaskTurn, quick_list, task_list
+from app.task_tools import ReviewTasks, TaskTurn
 
 
 def request_memory(instruction: str, question: str) -> Extraction:
@@ -30,6 +32,8 @@ def create_agent(
     auto_extract: bool = True,
     extract: SemanticRequest = request_memory,
     on_delta: Callable[[str], None] | None = None,
+    on_event: Callable | None = None,
+    request_confirmation: Callable[[str, str], bool] | None = None,
     check_cancelled: Callable[[], None] | None = None,
     interaction_id: str | None = None,
     archive: bool = False,
@@ -44,7 +48,6 @@ def create_agent(
 
     def generate(messages):
         memory.pending_learning = None
-        memory.portrait_only = False
         notices = []
         question = messages[-1]["content"]
         turn = MemoryTurn(
@@ -53,18 +56,12 @@ def create_agent(
             today=date.today(),
             confirm=confirm,
             notify=notices.append,
-            memory_agent=memory_agent,
             check_cancelled=check_cancelled,
         )
 
-        context = ContextManager(turn, auto_recall=auto_recall, auto_extract=auto_extract)
-        period = quick_list(question) if memory.board else None
-        if period:
-            if memory.pending_choice:
-                memory.pending_action = None
-            # 明确查看清单仍可离线完成，与模型查询使用相同的筛选和引用。
-            turn.use_local_data()
-            return context.finish(task_list(memory.board, turn.today, period, working=turn.working))
+        turn.tools.on_event = on_event
+        turn.permissions.request_confirmation = request_confirmation
+        context = ContextManager(turn, auto_recall=auto_recall)
         tasks = TaskTurn(turn, question, review_tasks) if memory.board else None
         notice_tools = register_notice_tool(turn, refresh_notices, fetch_notice_detail)
         register_shuttle_tools(turn.tools, shuttle, shuttle_watch, working=turn.working)
@@ -87,12 +84,10 @@ def create_agent(
                     turn.tools,
                     prompt,
                     turn.today,
-                    turn.needs_evidence or bool(turn.history_topics),
-                    request_kind=turn.request_kind,
+                    required=False,
                     evidence=notice_tools.evidence if notice_tools else None,
                     default_notice_position=notice_tools.default_position if notice_tools else None,
                 )
-                turn.tools.check_proposal = review.check_proposal
                 turn.tools.check_draft = review
                 turn.tools.hold_preview = lambda: review.enabled
 
@@ -125,19 +120,34 @@ def create_agent(
                 )
             if turn.write_summary:
                 notices.clear()
-            batch = portrait.observations(turn, question)
+            answer = context.finish(answer)
             if check_cancelled:
                 check_cancelled()
-            if archive:
-                memory.pending_learning = batch
-                memory.portrait_only = turn.portrait_only
-                if turn.portrait_only:
-                    answer = "已识别画像，等待本机归档。" if batch else "本轮没有新增或更改画像。"
-            else:
-                changes = portrait.commit(memory.portrait, batch, notify)
-                if turn.portrait_only:
-                    answer = portrait.receipt(batch, changes)
-            return context.finish(answer)
+            if (
+                memory_agent
+                and memory.background
+                and turn.can_learn
+                and answer.strip()
+                and not skip_extraction(answer)
+            ):
+                recent = tuple(
+                    (t.question[:600], t.answer[:600])
+                    for t in memory.context.history[-2:]
+                    if not skip_extraction(t.question) and not skip_extraction(t.answer)
+                )
+                job = LearningJob(
+                    LearningSource(turn.interaction_id, turn.epoch, memory.scope),
+                    memory_agent,
+                    turn.today,
+                    question,
+                    answer,
+                    recent,
+                )
+                if archive:
+                    memory.pending_learning = job
+                else:
+                    memory.background.submit(job)
+            return answer
         except Exception:
             if turn.tools.receipt:
                 notify(turn.tools.receipt)

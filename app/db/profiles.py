@@ -14,21 +14,10 @@ def save_profile(
     session: Session, user_id: int, name: str, major: str | None = None, grade: int | None = None
 ) -> User:
     """兼容 /profile 命令，只替换称呼、专业、年级，保留其他字段。"""
-    if not name.strip() or (
-        grade is not None and (type(grade) is not int or not 1 <= grade <= 2**63 - 1)
-    ):
+    if not name.strip():
         raise ValueError("请填写称呼，年级应为正整数")
-    user = session.get(User, user_id)
-    before = snapshot(user, ("name", "major", "grade"))
-    if user is None:
-        user = User(id=user_id)
-        session.add(user)
-    user.name = name.strip()
-    user.major = (major or "").strip() or None
-    user.grade = grade
-    session.flush()
-    record_changes(session, user_id, None, before, snapshot(user, before))
-    return user
+    changes = {"name": name.strip(), "major": (major or "").strip() or None, "grade": grade}
+    return _write_profile(session, user_id, changes)
 
 
 def update_profile(
@@ -57,6 +46,14 @@ def update_profile(
     changes = {key: value for key, value in values.items() if value is not None}
     if not changes or any(isinstance(v, str) and not v.strip() for v in changes.values()):
         raise ValueError("请至少提供一项有效资料")
+    return _write_profile(session, user_id, changes, source)
+
+
+def _write_profile(
+    session: Session, user_id: int, changes: dict, source: WriteSource | None = None
+) -> User:
+    """两种资料入口共用相同的字段校验、事务和来源记录。"""
+    grade = changes.get("grade")
     if grade is not None and (type(grade) is not int or not 1 <= grade <= 2**63 - 1):
         raise ValueError("年级应为正整数")
     user = session.get(User, user_id)

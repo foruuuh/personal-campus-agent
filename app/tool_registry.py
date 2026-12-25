@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, ValidationError
 
+from app.events import Kind
 from app.permissions import Decision, PermissionManager
 from app.tool_result import Execution, Revision, ToolResult
 
@@ -38,6 +39,7 @@ class Tool:
 class ToolRegistry:
     def __init__(self, permissions: PermissionManager | None = None):
         self._tools: dict[str, Tool] = {}
+        self.on_event: Callable | None = None
         self.permissions = permissions or PermissionManager()
         self._hide_details = False
         self._terminal: ToolResult | None = None
@@ -104,29 +106,45 @@ class ToolRegistry:
     def schemas(self) -> list[dict]:
         return [tool.schema() for tool in self._tools.values() if self.is_available(tool.name)]
 
+    def emit(self, kind: Kind, **data):
+        if self.on_event:
+            self.on_event(kind, **data)
+
     def dispatch(
         self, name: str, arguments: str, *, call_id: str = "", cached: ToolResult | None = None
     ) -> ToolResult:
-        """记录调用结果，包括参数错误、缓存命中、取消和本机写入，不复制敏感参数。"""
         if cached is not None:
-            self.executions.append(Execution(call_id, name, cached, True))
-            return cached
-        self._call_id = call_id
+            return self._record(name, arguments, call_id, cached)
+        previous, self._call_id = self._call_id, call_id
         try:
             return self.execute(name, arguments)
         finally:
-            self._call_id = ""
+            self._call_id = previous
+
+    def execute(self, name: str, arguments: str) -> ToolResult:
+        return self._record(name, arguments, self._call_id)
+
+    def _record(self, name, arguments, call_id, cached=None):
+        """直接执行和模型调度共用事件与回执，不向客户端复制敏感参数。"""
+        info = dict(tool=name, call_id=call_id, cached=cached is not None)
+        self.emit(Kind.TOOL_STARTED, **info)
+        status = "error"
+        try:
+            result = cached if cached is not None else self._execute(name, arguments)
+            self.executions.append(Execution(call_id, name, result, cached is not None))
+            status = result.status
+            return result
+        except InterruptedError:
+            status = "cancelled"
+            raise
+        finally:
+            self.emit(Kind.TOOL_FINISHED, status=status, **info)
 
     @property
     def receipt(self) -> str | None:
         return next(
             (e.result.local_reply for e in reversed(self.executions) if e.result.committed), None
         )
-
-    def execute(self, name: str, arguments: str) -> ToolResult:
-        result = self._execute(name, arguments)
-        self.executions.append(Execution(self._call_id, name, result))
-        return result
 
     def _execute(self, name: str, arguments: str) -> ToolResult:
         """执行前重新检查权限。同批较早的调用可能已经收窄工具范围。"""

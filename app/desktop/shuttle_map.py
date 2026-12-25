@@ -1,10 +1,10 @@
 """延迟创建学校的官方页面。只允许在本页浏览荔园小巴，不接入任何本机指令。"""
 
-from PySide6.QtCore import QUrl, Qt
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
-from app.campus.szu.shuttle.service import HOME
+from app.services.contracts import HOME
 
 
 class SchoolPage(QWebEnginePage):

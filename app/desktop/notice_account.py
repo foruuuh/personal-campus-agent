@@ -1,81 +1,12 @@
-"""公文通的账号与登录 UI。仅工作线程读写 macOS 钥匙串。"""
-
-import json
-import sys
-from uuid import uuid4
+"""公文通登录表单与验证码输入。"""
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QDialog, QLabel, QLineEdit, QPushButton
-from sqlalchemy.exc import SQLAlchemyError
 
-from app.campus.szu import BoardError, NoticeInbox
-from app.campus.szu.auth import Credentials
 from app.desktop.dialogs import Panel
 from app.desktop.theme import MUTED, icon, label
-
-SERVICE = "Personal Campus Agent · 深圳大学公文通"
-
-
-def _keychain():
-    # 指定系统后端，禁用可配置的文件后端与明文降级。
-    if sys.platform == "darwin":
-        from keyring.backends.macOS import Keyring
-
-        return Keyring()
-    raise BoardError("此设备不支持 macOS 钥匙串，请使用单次登录。")
-
-
-class LoginStore:
-    def __init__(self, inbox: NoticeInbox):
-        self.inbox = inbox
-
-    def load(self) -> Credentials:
-        key = self.inbox.options().login_ref
-        if key:
-            try:
-                raw = _keychain().get_password(SERVICE, key)
-                if raw:
-                    pair = json.loads(raw)
-                    if (
-                        isinstance(pair, list)
-                        and len(pair) == 2
-                        and all(isinstance(s, str) and s for s in pair)
-                    ):
-                        return Credentials(*pair, remember=True)
-            except Exception:  # noqa: BLE001 - 不转发后端异常及任何凭据
-                raise BoardError("无法读取钥匙串，请在公文通中重新登录。") from None
-        raise BoardError("没有保存的登录信息，请在公文通中登录。")
-
-    def save(self, login: Credentials):
-        if not login.remember:
-            self.forget()
-            return
-        previous = self.inbox.options().login_ref
-        key = previous or uuid4().hex
-        try:
-            store = _keychain()
-            store.set_password(SERVICE, key, json.dumps([login.account, login.password]))
-            if not previous:
-                try:
-                    self.inbox.set_login_ref(key)
-                except SQLAlchemyError:
-                    store.delete_password(SERVICE, key)
-                    raise
-        except Exception:  # noqa: BLE001
-            raise BoardError("已登录，但未能更新钥匙串。请检查系统钥匙串权限。") from None
-
-    def forget(self):
-        key = self.inbox.options().login_ref
-        if not key:
-            return
-        try:
-            store = _keychain()
-            if store.get_password(SERVICE, key) is not None:
-                store.delete_password(SERVICE, key)
-            self.inbox.set_login_ref(None)
-        except Exception:  # noqa: BLE001
-            raise BoardError("未能清除登录信息，请检查钥匙串权限后重试。") from None
+from app.services.accounts import Credentials, credential_store_name
 
 
 class LoginDialog(Panel):
@@ -93,9 +24,10 @@ class LoginDialog(Panel):
             | Qt.InputMethodHint.ImhSensitiveData
             | Qt.InputMethodHint.ImhNoPredictiveText
         )
-        supported = sys.platform == "darwin"
+        store = credential_store_name()
+        supported = bool(store)
         hint = (
-            "验证成功后保存在这台 Mac 的钥匙串中，下次同步自动登录。"
+            f"验证成功后保存在{store}中，下次同步自动登录。"
             if supported
             else "此设备仅支持单次登录。"
         )

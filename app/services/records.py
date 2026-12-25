@@ -1,0 +1,262 @@
+"""按业务用途提供历史、待办和记忆操作。权限与版本核对继续由领域层执行。"""
+
+from dataclasses import fields
+from functools import wraps
+
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.db.history import ChatScope, History
+from app.memory import MemoryManager
+from app.services.contracts import Evidence, PortraitItem, StorageError
+from app.task_tools import quick_list
+
+
+def storage(fn):
+    @wraps(fn)
+    def invoke(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except SQLAlchemyError:
+            raise StorageError("无法读写本机资料。") from None
+
+    return invoke
+
+
+class HistoryService:
+    def __init__(self, history: History):
+        self._history = history
+
+    @storage
+    def topics(self):
+        return self._history.topics()
+
+    @storage
+    def create_topic(self, name):
+        return self._history.create_topic(name)
+
+    @storage
+    def list_chats(self):
+        return self._history.list_chats()
+
+    @storage
+    def read(self, chat_id, *, before=None):
+        return self._history.read(chat_id, before=before)
+
+    @storage
+    def dependencies(self, chat_id):
+        return self._history.linked_claim_count(chat_id), self._history.linked_task_count(chat_id)
+
+    @storage
+    def delete(self, chat_id):
+        self._history.delete(chat_id)
+
+
+class TaskService:
+    def __init__(self, board):
+        self._board = board
+        self.scope = board.scope
+
+    @storage
+    def list_tasks(self, topic_id=-1, status="active"):
+        return [
+            t
+            for t in self._board.tasks(include_closed=True)
+            if (topic_id == -1 or t.data.topic_id == topic_id)
+            and (status == "all" or (status == "active" and t.active) or t.data.status == status)
+        ]
+
+    @storage
+    def revisions(self, task_id):
+        return self._board.revisions(task_id)
+
+    @storage
+    def save(self, data, *, previous=None):
+        return self._board.save(data, previous=previous)
+
+    @storage
+    def cancel_tasks(self, tasks):
+        return self._board.cancel_tasks(tasks)
+
+    @storage
+    def read_source(self, task, confirm, *, current_chat):
+        return self._board.read_source(task, confirm, for_model=False, current_chat=current_chat)
+
+
+class PortraitService:
+    def __init__(self, store, history):
+        self._store = store
+        self._history = history
+
+    def topics(self):
+        return self._history.topics()
+
+    @storage
+    def entries(self):
+        return [
+            PortraitItem(**{f.name: getattr(row, f.name) for f in fields(PortraitItem)})
+            for row in self._store.entries()
+        ]
+
+    @storage
+    def sources(self, entry):
+        return [
+            (Evidence(e.interaction_id, e.created_at, e.origin, e.turn_id), chat)
+            for e, chat in self._store.sources(entry)
+        ]
+
+    @storage
+    def original(self, entry, source_id):
+        return self._store.original(entry, source_id)
+
+    @storage
+    def edit(self, *, scene, category, value, scope, local_only, previous):
+        return self._store.edit(
+            scene=scene,
+            category=category,
+            value=value,
+            scope=scope,
+            local_only=local_only,
+            previous=previous,
+        )
+
+    @storage
+    def disabled(self):
+        return self._store.disabled()
+
+    @storage
+    def set_learning(self, key, enabled):
+        self._store.set_learning(key, enabled)
+
+    @storage
+    def forget(self, entry):
+        self._store.forget(entry)
+
+
+class LongTermService:
+    def __init__(self, store):
+        self._store = store
+
+    @storage
+    def list(self):
+        return self._store.list()
+
+    @storage
+    def options(self):
+        return self._store.options()
+
+    @storage
+    def configure(self, selected, settings, *, expected_epoch):
+        self._store.configure(selected, settings, expected_epoch=expected_epoch)
+
+
+class SessionService:
+    """每个聊天页一个实例。短期上下文和未决操作永远不在不同页面之间共享。"""
+
+    def __init__(self, app, scope: ChatScope, *, temporary=False, personal_mode=True):
+        self._app = app
+        self._chat_id = None
+        self._memory = MemoryManager(
+            app._sessions,
+            user_id=app.owner,
+            temporary=temporary,
+            scope=scope,
+            personal_mode=personal_mode,
+            background=app._background,
+        )
+        self.temporary = temporary
+        self.board = TaskService(self._memory.board) if self._memory.board else None
+        self.portrait = (
+            PortraitService(self._memory.portrait, app.history) if not temporary else None
+        )
+        self.long_term = app.long_term if not temporary else None
+        self.background = app.learning if not temporary else None
+
+    @property
+    def scope(self):
+        return self._memory.scope
+
+    @property
+    def turn_count(self):
+        return self._memory.turn_count
+
+    @property
+    def covered(self):
+        return self._memory.context.digest.covered
+
+    @storage
+    def assign_topic(self, topic_id):
+        if not self.scope.independent or self.temporary:
+            raise ValueError("当前会话不可归入专题。")
+        if self._chat_id:
+            self._app._history.assign_topic(self._chat_id, topic_id)
+        self._memory.bind_scope(ChatScope(topic_id=topic_id))
+        self.board = TaskService(self._memory.board)
+        return self.scope
+
+    @storage
+    def resume_chat(self, chat_id):
+        if self.temporary:
+            raise ValueError("临时对话不可加载历史。")
+        self._memory.resume_chat(chat_id)
+        self._chat_id = chat_id
+
+    @storage
+    def restore_turns(self, turns):
+        self._memory.restore_turns(turns)
+
+    def clear_short_term(self):
+        self._memory.clear_short_term()
+
+    @storage
+    def context_epoch(self):
+        return self._memory.context_epoch()
+
+    @storage
+    def list_claims(self):
+        return self._memory.list_claims()
+
+    @storage
+    def correct(self, claim, value):
+        self._memory.correct(claim, value)
+
+    @storage
+    def forget(self, claim):
+        self._memory.forget(claim)
+
+    @storage
+    def source_question(self, claim, source):
+        return self._memory.source_question(claim, source)
+
+    @storage
+    def set_policy(self, claim, policy):
+        self._memory.set_policy(claim, policy)
+
+    def turn(
+        self,
+        question: str,
+        *,
+        local: bool = False,
+        recall: bool = True,
+        extract: bool = True,
+        archive: bool = True,
+        stream: bool = True,
+        task_cards: bool = True,
+        live_services: bool = True,
+    ):
+        from app.services.chat import ChatRun
+
+        question = question.strip()
+        if local and self.board and (period := quick_list(question)):
+            question = "/tasks " + period
+        if not question or (local and not question.startswith("/")):
+            raise ValueError("本地模式只能使用命令。可在偏好设置切换模型，或输入 /help。")
+        return ChatRun(
+            self,
+            question,
+            recall=recall,
+            extract=extract,
+            archive=archive,
+            stream=stream,
+            task_cards=task_cards,
+            live_services=live_services,
+        )

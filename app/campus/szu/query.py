@@ -544,9 +544,7 @@ class NoticeTools:
         focus = working.current(NoticeFocus)
         if not focus or not self.turn.use_history or self.sources:
             return None
-        if "notices" not in working.touched and (
-            self.turn.history_scope == "standalone" or "notices" not in self.turn.history_topics
-        ):
+        if "notices" not in working.touched and not working.recalled_notices:
             return None
         if focus.total == 1:
             return 1

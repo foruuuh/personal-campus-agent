@@ -2,6 +2,7 @@
 
 from datetime import UTC, time
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -12,15 +13,12 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidgetItem,
 )
-from sqlalchemy.exc import SQLAlchemyError
 
-from app.db.claims import SharePolicy, StaleClaim
-from app.db.models import EDUCATION_LABELS
 from app.desktop.dialogs import Panel, RecordTable
 from app.desktop.long_term import LongTermPanel
 from app.desktop.portrait_panel import PortraitPanel
 from app.desktop.widgets import ACCENT, icon, label
-from app.memory.tools import LABELS
+from app.services.contracts import EDUCATION_LABELS, LABELS, SharePolicy, StaleClaim, StorageError
 
 ORIGINS = {
     "chat": "聊天中本人确认",
@@ -85,7 +83,7 @@ class Correction(Panel):
         except ValueError:
             QMessageBox.warning(self, "请检查输入", HINTS.get(self.claim.field, "请填写有效内容。"))
             return
-        except SQLAlchemyError:
+        except StorageError:
             QMessageBox.warning(self, "更正失败", "未能保存更正，请稍后再试。")
             return
         super().accept()
@@ -97,6 +95,8 @@ class MemoryPanel(Panel):
         self.memory = memory
         self.resize(660, 570)
         self.setMinimumWidth(580)
+        if memory.background:
+            self.review = self.action(self.top, "待审核", self.review_suggestions)
         if memory.portrait:
             self.settings = self.action(self.top, "核心与整理", self.show_long_term)
             self.about = self.action(self.top, " 关于我", self.show_portrait)
@@ -139,13 +139,70 @@ class MemoryPanel(Panel):
         self.sources.currentIndexChanged.connect(self.select_source)
         self.reload()
 
+    def review_suggestions(self):
+        queue = self.memory.background
+        dialog = Panel(self, "记忆建议", "brain")
+        dialog.resize(580, 420)
+        dialog.info("勾选后保存或忽略。未处理的建议仅保留到应用退出，不会发送给聊天模型。")
+        table = RecordTable(
+            ["选择", "建议保存的内容"], stretch=1, symbol="brain", empty="暂无待审核建议"
+        )
+        dialog.body.addWidget(table, 1)
+        controls = QHBoxLayout()
+        self.action(controls, "稍后处理", dialog.reject)
+        controls.addStretch()
+        items = ()
+
+        def reload():
+            nonlocal items
+            items = queue.suggestions()
+            table.setRowCount(len(items))
+            for i, item in enumerate(items):
+                pick = QTableWidgetItem()
+                pick.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+                pick.setCheckState(Qt.CheckState.Unchecked)
+                table.setItem(i, 0, pick)
+                cell = QTableWidgetItem(item.preview)
+                table.setItem(i, 1, cell)
+            table.resizeRowsToContents()
+
+        def decide(save):
+            try:
+                stale = False
+                for i, item in enumerate(items):
+                    if table.item(i, 0).checkState() == Qt.CheckState.Checked:
+                        if not queue.decide(item, save):
+                            stale = True
+                reload()
+                if stale:
+                    QMessageBox.information(
+                        dialog, "已跳过失效建议", "对应记录或权限已经改变，请核对最新内容。"
+                    )
+                if not items:
+                    dialog.accept()
+            except (ValueError, StorageError):
+                QMessageBox.warning(dialog, "未能完成审核", "请重新打开个人记忆并核对。")
+                dialog.reject()
+
+        self.action(controls, "忽略所选", lambda: decide(False))
+        self.action(controls, "保存所选", lambda: decide(True)).setObjectName("primary")
+        dialog.body.addLayout(controls)
+        try:
+            reload()
+            dialog.exec()
+        except StorageError:
+            QMessageBox.warning(self, "暂时无法读取建议", "请稍后再试。")
+        finally:
+            dialog.deleteLater()
+            self.refresh()
+
     def show_long_term(self):
         try:
             dialog = LongTermPanel(self, self.memory)
             dialog.exec()
             dialog.deleteLater()
             self.refresh()
-        except SQLAlchemyError:
+        except StorageError:
             QMessageBox.warning(self, "打开失败", "暂时无法读取记忆设置。")
 
     def show_portrait(self):
@@ -153,7 +210,7 @@ class MemoryPanel(Panel):
             dialog = PortraitPanel(self, self.memory.portrait)
             dialog.exec()
             dialog.deleteLater()
-        except SQLAlchemyError:
+        except StorageError:
             QMessageBox.warning(self, "无法打开", "暂时无法读取画像。")
         self.refresh()
 
@@ -165,6 +222,9 @@ class MemoryPanel(Panel):
         return button
 
     def reload(self, selected=None):
+        if self.memory.background:
+            count = self.memory.background.pending_count
+            self.review.setText(f"待审核 {count}" if count else "待审核")
         self.claims = sorted(
             self.memory.list_claims(),
             key=lambda c: (
@@ -232,7 +292,7 @@ class MemoryPanel(Panel):
         entry = self.claim.evidence[self.sources.currentIndex()]
         try:
             question = self.memory.source_question(self.claim, entry.id)
-        except (SQLAlchemyError, StaleClaim):
+        except (StorageError, StaleClaim):
             question = None
         if question is None:
             QMessageBox.warning(self, "来源不可用", "记忆或原对话已变化，请重新打开个人记忆。")
@@ -252,7 +312,7 @@ class MemoryPanel(Panel):
             if change:
                 change()
             self.reload(self.claim.id if self.claim else None)
-        except (SQLAlchemyError, StaleClaim):
+        except (StorageError, StaleClaim):
             QMessageBox.warning(self, "操作未完成", "无法核对当前内容，请重新打开个人记忆。")
             self.reject()
 

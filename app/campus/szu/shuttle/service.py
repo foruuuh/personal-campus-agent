@@ -191,7 +191,7 @@ class ShuttleService:
                 buses = tuple(bus for row in rows if (bus := _vehicle(row, route, now)))
                 if len({bus.id for bus in buses}) != len(buses):
                     raise ShuttleError("车辆定位重复，等待下一次更新。")
-                return Snapshot(route, buses, success, now, len(rows) - len(buses))
+                return Snapshot(route, buses, success, now)
             except (
                 ShuttleError,
                 ValueError,

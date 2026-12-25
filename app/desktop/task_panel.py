@@ -14,11 +14,18 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidgetItem,
 )
-from sqlalchemy.exc import SQLAlchemyError
 
-from app.db.tasks import PRIORITY, STATUS, TaskConflict, TaskDraft, deadline, describe
 from app.desktop.dialogs import Panel, RecordTable
 from app.desktop.theme import ACCENT, DANGER, label
+from app.services.contracts import (
+    PRIORITY,
+    STATUS,
+    StorageError,
+    TaskConflict,
+    TaskDraft,
+    deadline,
+    describe,
+)
 
 
 class TaskEditor(Panel):
@@ -116,7 +123,7 @@ class TaskEditor(Panel):
             self.error.setText(str(exc))
         except (ValueError, OverflowError):
             self.error.setText("请填写任务名称，核对日期和时间，如 2027-01-15 18:00。")
-        except SQLAlchemyError:
+        except StorageError:
             self.error.setText("未能保存本机任务，请稍后再试。")
         else:
             super().accept()
@@ -127,7 +134,7 @@ class TaskEditor(Panel):
 class TaskPanel(Panel):
     def __init__(self, parent):
         super().__init__(parent, "正在做", "check-square")
-        self.board = parent.page.memory.board
+        self.board = parent.page.session.board
         self.chat_id = parent.page.chat_id
         self.topics = {t.id: t.name for t in parent.history.topics()}
         self.resize(748, 625)
@@ -196,20 +203,14 @@ class TaskPanel(Panel):
 
     def reload(self, *_, selected=None):
         try:
-            items = self.board.tasks(include_closed=True)
-        except SQLAlchemyError:
+            self.items = self.board.list_tasks(
+                self.scope_filter.currentData(),
+                ("active", "done", "cancelled", "all")[self.filter.currentIndex()],
+            )
+        except StorageError:
             QMessageBox.warning(self, "读取失败", "暂时不能读取任务，请重新打开。")
             self.reject()
             return
-        scope = self.scope_filter.currentData()
-        self.items = [
-            t
-            for t in items
-            if (scope == -1 or t.data.topic_id == scope)
-            and (t.active, t.data.status == "done", t.data.status == "cancelled", True)[
-                self.filter.currentIndex()
-            ]
-        ]
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.items))
         current = 0
@@ -255,7 +256,7 @@ class TaskPanel(Panel):
             return
         try:
             self.history = self.board.revisions(self.task.id)
-        except SQLAlchemyError:
+        except StorageError:
             self.heading.setText("未能读取任务版本，请重新打开。")
             return
         self.heading.setText(f"任务 #{self.task.id}  ·  变更记录")
@@ -327,7 +328,7 @@ class TaskPanel(Panel):
             self.board.cancel_tasks((task,))
         except TaskConflict as exc:
             QMessageBox.warning(self, "待办已变化", str(exc))
-        except SQLAlchemyError:
+        except StorageError:
             QMessageBox.warning(self, "删除失败", "未能修改本机任务，请稍后再试。")
         self.reload()
 
@@ -344,10 +345,9 @@ class TaskPanel(Panel):
             question = self.board.read_source(
                 self.history[self.versions.currentIndex()],
                 approve,
-                for_model=False,
                 current_chat=self.chat_id,
             )
-        except (SQLAlchemyError, LookupError):
+        except (StorageError, LookupError):
             QMessageBox.warning(self, "原话不可用", "原话已删除或暂时无法读取。")
             return
         if question is not None:

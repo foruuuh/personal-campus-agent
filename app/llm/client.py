@@ -5,21 +5,20 @@ from collections.abc import Callable
 import instructor
 from instructor.core import Hooks
 from openai import APIConnectionError, APIStatusError, OpenAI, OpenAIError
-from pydantic import BaseModel, ValidationError
+from openai.types.chat import ChatCompletion
+from pydantic import ValidationError
 
 from app.answer_review import (
     INSTRUCTION as REVIEW_INSTRUCTION,
-    PROPOSAL_INSTRUCTION,
-    ProposedChange,
+)
+from app.answer_review import (
     Verdict,
 )
-from openai.types.chat import ChatCompletion
-
 from app.core.budget import ContextBudget, ContextOverflow, fit_request, request_cost
 from app.core.config import settings
 from app.llm.retry import request_with_retry
 from app.memory.schemas import LiveExtraction
-from app.tool_calling import AgentLoopError, registry, run_with_tools
+from app.tool_calling import AgentLoopError, run_with_tools
 from app.tool_registry import ToolRegistry
 
 logger = logging.getLogger("campus.trace")
@@ -77,19 +76,9 @@ def request_extraction(instruction: str, question: str) -> LiveExtraction:
 
 
 def review_answer(payload: str, current: Callable[[], bool]) -> Verdict | None:
-    return _review(payload, current, REVIEW_INSTRUCTION, Verdict)
-
-
-def review_proposal(payload: str, current: Callable[[], bool]) -> ProposedChange | None:
-    return _review(payload, current, PROPOSAL_INSTRUCTION, ProposedChange)
-
-
-def _review[T: BaseModel](
-    payload: str, current: Callable[[], bool], instruction: str, schema: type[T]
-) -> T | None:
     """同一提供商的独立只读请求。既不注册工具，也不发送本机回执和未授权字段。"""
     messages = [
-        {"role": "system", "content": instruction},
+        {"role": "system", "content": REVIEW_INSTRUCTION},
         {"role": "user", "content": payload},
     ]
     limit = min(768, budget.reply_tokens)
@@ -125,18 +114,13 @@ def _review[T: BaseModel](
     try:
         response = request_with_retry(send)
         if response.choices and response.choices[0].finish_reason == "stop":
-            return schema.model_validate_json(response.choices[0].message.content or "")
+            return Verdict.model_validate_json(response.choices[0].message.content or "")
     except (OpenAIError, ValidationError):
         logger.warning("[Review] 未取得有效的核验结果")
     return None
 
 
-def request_memory_json(instruction: str, question: str) -> str:
-    """为仍需 JSON 字符串的旧调用者保留接口。"""
-    return request_extraction(instruction, question).model_dump_json()
-
-
-def _stream(options: dict, on_delta: Callable[[str], None]) -> dict:
+def _stream(options: dict, on_delta: Callable[[str], None]) -> ChatCompletion:
     """SDK 合并分片。只预览正文，完整的函数请求仍由 Agent Loop 校验并执行。"""
     visible = False
     calling = False
@@ -151,31 +135,12 @@ def _stream(options: dict, on_delta: Callable[[str], None]) -> dict:
                 elif event.type == "content.delta" and event.delta and not calling:
                     visible = True
                     on_delta(event.delta)
-            response = stream.get_final_completion()
+            return stream.get_final_completion()
     except (APIConnectionError, APIStatusError) as exc:
         if visible:
             # 已经给用户看过部分结果，此时自动重试会重复输出。
             raise AgentLoopError("回复传输中断") from exc
         raise
-
-    if not response.choices:
-        raise AgentLoopError("模型没有返回候选回复")
-    choice = response.choices[0]
-    message = choice.message
-    expected = "tool_calls" if message.tool_calls else "stop"
-    if choice.finish_reason != expected or message.function_call or message.refusal:
-        raise AgentLoopError("模型未完整结束本轮回复")
-    # SDK 解析后的对象还包含 parsed_arguments、index 等，不能原样回传。
-    return message.model_dump(
-        include={
-            "role": True,
-            "content": True,
-            "tool_calls": {
-                "__all__": {"id": True, "type": True, "function": {"name", "arguments"}}
-            },
-        },
-        exclude_none=True,
-    )
 
 
 def _request(messages, tool_choice, tools: ToolRegistry, on_delta=None):
@@ -196,19 +161,24 @@ def _request(messages, tool_choice, tools: ToolRegistry, on_delta=None):
             return _stream(options, on_delta)
         return client.chat.completions.create(stream=False, **options)
 
+    # 流式与普通请求共用收尾校验，只把标准消息字段送回 Agent Loop。
     response = request_with_retry(send)
-    if on_delta is not None:
-        return response
-
     if not response.choices:
-        raise ValueError("模型没有返回候选回复")
-
+        raise AgentLoopError("模型没有返回候选回复")
     choice = response.choices[0]
-    expected = "tool_calls" if choice.message.tool_calls else "stop"
-    if choice.finish_reason != expected or choice.message.function_call or choice.message.refusal:
+    message = choice.message
+    expected = "tool_calls" if message.tool_calls else "stop"
+    if choice.finish_reason != expected or message.function_call or message.refusal:
         raise AgentLoopError("模型未完整结束本轮回复")
-    return choice.message.model_dump(
-        include={"role", "content", "tool_calls"},
+    # SDK 解析后的对象还包含 parsed_arguments、index 等，不能原样回传。
+    return message.model_dump(
+        include={
+            "role": True,
+            "content": True,
+            "tool_calls": {
+                "__all__": {"id": True, "type": True, "function": {"name", "arguments"}}
+            },
+        },
         exclude_none=True,
     )
 
@@ -216,9 +186,11 @@ def _request(messages, tool_choice, tools: ToolRegistry, on_delta=None):
 def generate_reply(
     messages: list[dict[str, str]],
     *,
-    tools: ToolRegistry = registry,
+    tools: ToolRegistry | None = None,
     on_delta: Callable[[str], None] | None = None,
 ) -> str:
+    if tools is None:
+        tools = ToolRegistry()
     buffered = False
 
     def request(context, tool_choice):

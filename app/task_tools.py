@@ -32,11 +32,11 @@ from app.working_memory import (
     PendingDelete,
     PendingSave,
     PendingSelection,
-    TaskRef,
     QueryReference,
     ReferenceUnavailable,
     TaskFilters,
     TaskFocus,
+    TaskRef,
     WorkingMemory,
     numbered_order,
 )
@@ -393,26 +393,19 @@ class TaskTurn:
 
     def instruction(self, *, include_pending=True):
         scope = "主聊天，可查询所有专题" if self.board.scope.main else "专题聊天，仅能查询当前专题"
-        text = (
-            f"当前是{scope}。待办目标明确时按名称或序号直接调用变更工具，本机预览一次，不另问确认。"
-            "查看最新状态或核对筛选条件时用 list_tasks，以本轮 due_label 和 overdue_days 为准。"
-            "原样使用用户指定的时长和数量，不得按清单中的已有值替换。按天数筛选直接交给工具核对。"
-        )
+        text = f"当前是{scope}。待办按用户原条件筛选，截止和逾期以本轮 list_tasks 的 due_label、overdue_days 为准。"
         if self.review_tasks and self.tools.is_available("propose_tasks"):
-            text += "首次添加用 propose_tasks。改期、调整已添加项用 save_task。"
+            text += "待办新增用 propose_tasks，修改用 save_task。"
         pending = self.turn.memory.pending_action
         if not include_pending or not self.turn.use_history:
             return text
         if pending and not self.turn.memory.pending_is_latest:
             if self.turn.working.previous is None and self.tools.is_available("reopen_task_draft"):
-                text += "仅用户明确要恢复早先取消的预览时，可用 reopen_task_draft。"
+                text += "若用户主动恢复旧预览，可用 reopen_task_draft。"
             return text
         if isinstance(pending, PendingSelection) and self.tools.is_available("resolve_task_target"):
             verb = "删除" if pending.patch is None else "修改"
-            text += (
-                f"用户先前要求{verb}待办，因多项匹配正等待指定目标。若本次补充目标，"
-                "直接调用 resolve_task_target，传 target_title 或 position，保留原操作。"
-            )
+            text += f"上次{verb}待办有多项匹配。用户补充目标后可用 resolve_task_target 续办。"
         elif isinstance(
             pending, (PausedTasks, PendingSave, PendingDelete)
         ) and self.tools.is_available("reopen_task_draft"):
@@ -422,10 +415,7 @@ class TaskTurn:
                 action = f"删除 {len(pending.targets)} 项"
             else:
                 action = "修改 1 项" if pending.previous else "新增 1 项"
-            text += (
-                f"本机会话暂存了用户刚取消的操作（{action}），未提交。用户想继续或反悔时"
-                "直接调用 reopen_task_draft() 恢复原预览，不重新提取，不问名称。"
-            )
+            text += f"刚取消的待办预览（{action}）未提交。用户主动要求继续时，可用 reopen_task_draft 恢复原稿和编辑。"
         return text
 
     def observation(self) -> str | None:
@@ -822,7 +812,7 @@ class TaskTurn:
                     return self.reopen(Input())
                 # 只接受上一轮已展示、可核对的快照。不能重跑条件或使用本轮尚未展示的结果。
                 focus = self.turn.working.previous
-                if self.turn.memory.personal_mode and "tasks" in self.turn.history_topics:
+                if self.turn.memory.personal_mode and not isinstance(focus, TaskFocus):
                     # 只允许已展示的旧清单，不能把尚未给用户看过的本轮查询当成授权。
                     if isinstance(self.turn.working.related, TaskFocus):
                         focus = self.turn.working.related
@@ -849,7 +839,9 @@ class TaskTurn:
         for t in items:
             detail = describe(t.data, t.topic, due_label=_due_label(t, self.turn.today))
             lines.append(f"#{t.id} · {detail}")
-        if not self.turn.permissions.approve("tasks.write", "\n\n".join(lines)):
+        if not self.turn.permissions.approve(
+            "tasks.write", "\n\n".join(lines), operation="tasks.delete"
+        ):
             return self._defer(PendingDelete(tuple(map(_ref, items))), "已取消删除，待办没有变化。")
         try:
             saved = self.board.cancel_tasks(

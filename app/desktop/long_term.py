@@ -1,51 +1,35 @@
 """本机管理核心授权和整理队列。定时器不直接在 UI 线程访问历史。"""
 
-import logging
-from concurrent.futures import ThreadPoolExecutor
-from time import monotonic
-
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QSpinBox, QTableWidgetItem
-from sqlalchemy.exc import SQLAlchemyError
 
-from app.db.portrait import CATEGORIES, SCENES
 from app.desktop.dialogs import Panel, RecordTable
 from app.desktop.widgets import label
-from app.memory.consolidation import consolidate
-from app.memory.store import MemoryStore, Options, CORE_LIMIT
-from app.memory.tools import LABELS
+from app.services.contracts import CATEGORIES, CORE_LIMIT, LABELS, SCENES, Options, StorageError
 
 
 class Organizer:
-    def __init__(self, parent, sessions):
-        self.store = MemoryStore(sessions, 1)
-        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="memory")
-        self.task = None
-        self.last = 0
+    def __init__(self, parent, learning):
+        self.learning = learning
         self.timer = QTimer(parent)
         self.timer.timeout.connect(self.tick)
         self.timer.start(5000)
         self.window = parent
 
     def tick(self):
-        if self.window.worker or not self.window.extract or self.window.closing:
+        count = self.learning.pending_count
+        self.window.memory_badge.setText(f"待审 {count}" if count else "画像")
+        if (
+            self.window.worker
+            or not self.window.extract
+            or self.window.closing
+            or self.window.local
+        ):
             return
-        if self.task and not self.task.done():
-            return
-        self.task = self.pool.submit(self.run)
-
-    def run(self):
-        try:
-            config = self.store.options()
-            if config.background and monotonic() - self.last >= config.interval:
-                consolidate(self.store.sessions, self.store.owner)
-                self.last = monotonic()
-        except (SQLAlchemyError, ValueError):
-            logging.getLogger("campus.trace").warning("[Memory] 后台整理暂缓，下次自动重试。")
+        self.learning.tick()
 
     def close(self):
         self.timer.stop()
-        self.pool.shutdown(wait=True, cancel_futures=True)
 
 
 class LongTermPanel(Panel):
@@ -141,7 +125,7 @@ class LongTermPanel(Panel):
         except ValueError as exc:
             QMessageBox.warning(self, "无法保存", str(exc))
             return
-        except SQLAlchemyError:
+        except StorageError:
             QMessageBox.warning(self, "无法保存", "本机数据库暂不可用，请稍后重试。")
             return
         super().accept()

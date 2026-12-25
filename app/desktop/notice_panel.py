@@ -1,4 +1,4 @@
-"""公文通侧栏。界面只读本地列表，认证、联网和钥匙串操作在后台串行执行。"""
+"""公文通侧栏。界面只读本地列表，认证、联网和系统凭据存储操作在后台串行执行。"""
 
 from datetime import date, datetime
 from html import escape
@@ -22,17 +22,23 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from sqlalchemy.exc import SQLAlchemyError
 
-from app.campus.szu import BoardError, InboxItem, NoticeDetail, NoticeInbox, SyncResult
-from app.campus.szu.inbox import INTERVALS, InboxOptions
-from app.campus.szu.recommend import new_alerts, recommendations
-from app.campus.szu.schemas import CATEGORIES, DetailFetch
 from app.desktop.dialogs import Panel
 from app.desktop.notice_account import LoginDialog, VerificationDialog
-from app.desktop.notice_worker import NoticeRequest, NoticeWorker
-from app.desktop.theme import ACCENT, COLORS as THEME, DANGER, INK, MUTED, glyph, icon, label
+from app.desktop.theme import ACCENT, DANGER, INK, MUTED, glyph, icon, label
+from app.desktop.theme import COLORS as THEME
 from app.desktop.widgets import button
+from app.services.contracts import (
+    INTERVALS,
+    BoardError,
+    InboxItem,
+    InboxOptions,
+    NoticeDetail,
+    StorageError,
+    SyncResult,
+)
+from app.services.contracts import NOTICE_CATEGORIES as CATEGORIES
+from app.services.notices import NoticeKind, NoticeRequest, NoticeService
 
 PAGE_SIZE = 15
 COLORS = {
@@ -140,25 +146,30 @@ class NoticePanel(QFrame):
     dismissed = Signal()
     stopped = Signal()
 
-    def __init__(self, sessions):
+    notice_event = Signal(object)
+
+    @property
+    def active(self):
+        return self.inbox.active or self.stopping
+
+    def __init__(self, inbox: NoticeService):
         super().__init__()
         self.setObjectName("noticePanel")
-        self.inbox = NoticeInbox(sessions)
-        self.worker = None
+        self.inbox = inbox
+        self.notice_event.connect(self.on_notice_event)
+        self.inbox.listener = self.notice_event.emit
+        self.background = False
+        self.requested_item = None
         self.busy = False
         self.stopping = False
-        self.ready = False
-        self.paused = False
         self.warning = ""
         self.verification = None
         self.matches = {}
-        self.waiter = None
-        self.detail_waiter = None
         self.timer = QTimer(self, singleShot=True)
         self.timer.timeout.connect(self.scheduled_sync)
         try:
             self.prefs = self.inbox.options()
-        except SQLAlchemyError:
+        except StorageError:
             self.prefs = InboxOptions()
         self.offset = 0
         self.current = None
@@ -176,7 +187,7 @@ class NoticePanel(QFrame):
         self.account_btn = button(
             "user-circle", "", "账号与登录", self.account, color=MUTED, size=18
         )
-        if self.prefs.login_ref:
+        if self.prefs.remembered:
             self.account_btn.setToolTip("已记住登录信息 · 更新账号与密码")
         header.addWidget(self.account_btn)
         self.options = button("sliders-horizontal", "", "同步选项", self.menu, color=MUTED, size=17)
@@ -198,7 +209,7 @@ class NoticePanel(QFrame):
         self.update_schedule()
         self.restore_timer = QTimer(self, singleShot=True)
         self.restore_timer.timeout.connect(self.restore_schedule)
-        if self.prefs.interval and self.prefs.login_ref:
+        if self.inbox.should_restore(self.prefs):
             self.restore_timer.start(500)
 
     def list_view(self):
@@ -409,15 +420,17 @@ class NoticePanel(QFrame):
     def reload(self, *, keep_position=False):
         self.debounce.stop()
         try:
-            self.matches = recommendations(self.inbox) if self.tabs.checkedId() == 3 else {}
             filters = self.filters()
-            total = self.inbox.count(**filters)
-            unread = self.inbox.count(**(filters | {"unread_only": True}))
-            self.unread_changed.emit(self.inbox.unread_count())
-            self.offset = min(self.offset, max(0, (total - 1) // PAGE_SIZE * PAGE_SIZE))
-            items = self.inbox.list_notices(**filters, offset=self.offset, limit=PAGE_SIZE)
-            empty = not items and self.inbox.count() == 0
-        except SQLAlchemyError:
+            page = self.inbox.page(
+                recommended=self.tabs.checkedId() == 3,
+                offset=self.offset,
+                limit=PAGE_SIZE,
+                **filters,
+            )
+            self.matches, self.offset = page.matches, page.offset
+            total, unread, items, empty = page.total, page.unread, page.items, page.empty
+            self.unread_changed.emit(page.all_unread)
+        except StorageError:
             self.notify("暂时无法读取本地收件箱，请稍后重试。", error=True)
             return
         self.summary.setText(self.last_sync or "本地收件箱")
@@ -509,7 +522,7 @@ class NoticePanel(QFrame):
             if answer == QMessageBox.StandardButton.Yes:
                 self.inbox.mark_all_read(**filters)
                 self.reload(keep_position=True)
-        except SQLAlchemyError:
+        except StorageError:
             self.notify("批量标记失败，请稍后重试。", error=True)
 
     def mark(self, key, read):
@@ -520,7 +533,7 @@ class NoticePanel(QFrame):
                 self.unread_changed.emit(self.inbox.unread_count())
             else:
                 self.reload(keep_position=True)
-        except (BoardError, SQLAlchemyError):
+        except (BoardError, StorageError):
             self.notify("无法更改阅读状态，请重新打开收件箱。", error=True)
 
     def set_read(self, read):
@@ -544,7 +557,7 @@ class NoticePanel(QFrame):
             return
         try:
             self.show_detail(item, self.inbox.read_notice(item.notice_id))
-        except (BoardError, SQLAlchemyError, ValueError):
+        except (BoardError, StorageError, ValueError):
             self.notify("无法读取缓存，请重新同步或联网刷新正文。", error=True)
 
     def show_detail(self, item: InboxItem, detail: NoticeDetail):
@@ -573,14 +586,14 @@ class NoticePanel(QFrame):
         self.article.verticalScrollBar().setValue(0)
         try:
             self.unread_changed.emit(self.inbox.unread_count())
-        except SQLAlchemyError:
+        except StorageError:
             self.notify("未读数暂时无法更新。", error=True)
 
     def sync(self):
         self.request()
 
     def ask_login(self):
-        return LoginDialog(self, remembered=bool(self.prefs.login_ref)).ask()
+        return LoginDialog(self, remembered=bool(self.prefs.remembered)).ask()
 
     def account(self):
         if self.busy:
@@ -592,14 +605,14 @@ class NoticePanel(QFrame):
             self.request(credentials=credentials)
         else:
             self.update_schedule()
-            if self.prefs.interval and self.prefs.login_ref and not self.ready:
+            if self.inbox.should_restore(self.prefs):
                 self.restore_timer.start(500)
 
     def account_changed(self, saved, warning):
         self.warning = warning
         try:
             self.prefs = self.inbox.options()
-        except SQLAlchemyError:
+        except StorageError:
             self.warning = "暂时无法读取登录设置，请重新打开收件箱。"
         self.account_btn.setToolTip("已记住登录信息 · 更新账号与密码" if saved else "账号与登录")
 
@@ -608,7 +621,7 @@ class NoticePanel(QFrame):
             QMessageBox.question(
                 self,
                 "退出深大公文通",
-                "结束后台会话并从钥匙串删除登录信息？本地公文和已读状态将保留。",
+                "结束后台会话并从系统凭据存储删除登录信息？本地公文和已读状态将保留。",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             )
@@ -617,22 +630,23 @@ class NoticePanel(QFrame):
             self.request(forget=True)
 
     def signed_out(self):
-        self.ready = False
-        self.paused = True
         self.account_changed(False, "")
         self.update_schedule()
         self.set_busy(False)
         self.notify("已退出并清除登录信息，本地公文已保留。")
 
-    def verify(self, image, reply):
+    def verify(self, image, request_id):
         if self.stopping or self.background or not self.isVisible():
-            reply.put(None)
+            self.inbox.respond(request_id, None)
             return
         dialog = VerificationDialog(self, image)
         self.verification = dialog
 
         def done(result):
-            reply.put(dialog.code.text().strip() if result == QDialog.DialogCode.Accepted else None)
+            self.inbox.respond(
+                request_id,
+                dialog.code.text().strip() if result == QDialog.DialogCode.Accepted else None,
+            )
             self.verification = None
             dialog.deleteLater()
 
@@ -640,7 +654,7 @@ class NoticePanel(QFrame):
         dialog.open()
 
     def restore_schedule(self):
-        if self.prefs.interval and self.prefs.login_ref and not self.ready and not self.paused:
+        if self.inbox.should_restore(self.prefs):
             self.request(reuse_only=True)
 
     def settings(self):
@@ -682,18 +696,13 @@ class NoticePanel(QFrame):
                 self.prefs = self.inbox.options()
                 self.update_schedule()
                 self.reload(keep_position=True)
-                if (
-                    self.prefs.interval
-                    and not self.ready
-                    and self.prefs.login_ref
-                    and not self.paused
-                ):
+                if self.inbox.should_restore(self.prefs):
                     self.restore_schedule()
-                elif self.prefs.interval and not self.ready:
+                elif self.prefs.interval and not self.inbox.ready:
                     self.notify("请登录并同步一次，即可开始定时同步。")
                 else:
                     self.notify()
-            except SQLAlchemyError:
+            except StorageError:
                 self.notify("保存同步设置失败，请重试。", error=True)
         panel.deleteLater()
 
@@ -702,63 +711,50 @@ class NoticePanel(QFrame):
         interval = self.prefs.interval
         text = "同步与提醒"
         if interval:
-            if self.ready:
+            if self.inbox.ready:
                 self.timer.start(interval * 60_000)
                 text = f"每 {interval} 分钟同步"
             else:
                 text = "定时同步已暂停"
         self.settings_btn.setText("  " + text)
         hint = "收起公文通"
-        if self.ready:
+        if self.inbox.ready:
             hint += "，继续定时同步" if interval else "，保留本次登录供聊天使用"
         self.close_button.setToolTip(hint)
 
     def scheduled_sync(self):
-        if not self.prefs.interval or not self.ready or not self.worker:
+        if not self.prefs.interval or not self.inbox.ready or not self.active:
             return
         if self.busy:
             self.timer.start(15_000)
             return
         self.request(reuse_only=True)
 
-    def agent_refresh(self, waiter):
-        """只使用已有会话或本人主动保存的登录信息。"""
-        if self.stopping or (not self.ready and (not self.prefs.login_ref or self.paused)):
-            waiter.put("当前没有有效登录，请在公文通中手动同步。以下为本地结果。")
-        elif self.waiter is not None or (self.busy and self.requested_item):
-            waiter.put("公文通正在处理其他请求，以下为本地结果。")
-        else:
-            self.waiter = waiter
-            if not self.busy:
-                self.request(reuse_only=True)
-
-    def agent_detail(self, key, waiter):
-        """后台只缓存本人收件箱中的公文，不打开阅读视图或互动式登录。"""
-        if self.busy or self.stopping:
-            waiter.put(DetailFetch.BUSY)
+    def on_notice_event(self, event):
+        if self.stopping and event.kind != NoticeKind.STOPPED:
             return
-        if not self.ready and (not self.prefs.login_ref or self.paused):
-            waiter.put(DetailFetch.LOGIN_REQUIRED)
-            return
-        try:
-            items = self.inbox.list_notices(notice_ids=(key,), limit=1)
-        except SQLAlchemyError:
-            items = []
-        if not items:
-            waiter.put(DetailFetch.UNAVAILABLE)
-            return
-        self.detail_waiter = waiter
-        self.request(items[0], reuse_only=True, peek=True)
-
-    def resolve_detail(self, status=DetailFetch.UNAVAILABLE):
-        if self.detail_waiter is not None:
-            self.detail_waiter.put(status)
-            self.detail_waiter = None
-
-    def resolve_refresh(self, message):
-        if self.waiter is not None:
-            self.waiter.put(message)
-            self.waiter = None
+        match event.kind:
+            case NoticeKind.START:
+                self.background = event.background
+                self.set_busy(True)
+                if event.background:
+                    self.requested_item = None
+            case NoticeKind.PROGRESS:
+                self.notify(event.text)
+            case NoticeKind.VERIFY:
+                self.verify(event.data, event.request_id)
+            case NoticeKind.ACCOUNT:
+                self.account_changed(event.data, event.text)
+            case NoticeKind.COMPLETE:
+                self.completed(event.data, peek=event.peek)
+            case NoticeKind.FAILED:
+                self.failed(event.text)
+            case NoticeKind.RETRY:
+                self.retry_later(event.text)
+            case NoticeKind.SIGNED_OUT:
+                self.signed_out()
+            case NoticeKind.STOPPED:
+                self.finished()
 
     def refresh_detail(self):
         self.request(self.current, refresh=True)
@@ -766,7 +762,7 @@ class NoticePanel(QFrame):
     def menu(self):
         menu = QMenu(self)
         menu.addAction("账号与登录…", self.account)
-        if self.prefs.login_ref:
+        if self.prefs.remembered:
             menu.addAction("退出并忘记账号密码…", self.forget)
         menu.addSeparator()
         menu.addAction("同步与提醒…", self.settings)
@@ -774,7 +770,7 @@ class NoticePanel(QFrame):
             menu.addAction("重新检查首页和所有栏目", lambda: self.request(refresh=True))
         else:
             menu.addAction("刷新正文", self.refresh_detail)
-        if self.ready:
+        if self.inbox.ready:
             menu.addAction("结束后台会话", self.stop)
         menu.exec(self.options.mapToGlobal(self.options.rect().bottomRight()))
         menu.deleteLater()
@@ -792,34 +788,15 @@ class NoticePanel(QFrame):
         if self.busy or self.stopping:
             return
         self.restore_timer.stop()
-        if not (self.ready or credentials or forget or reuse_only) and (
-            not self.prefs.login_ref or self.paused
-        ):
+        if not (credentials or forget or reuse_only) and self.inbox.needs_login(self.prefs):
             credentials = self.ask_login()
             if not credentials:
                 return
-        if forget or credentials:
-            self.ready = False
-            self.paused = True
         self.warning = ""
         self.background = reuse_only
         if not item:
             self.timer.stop()
-        if not self.worker:
-            self.worker = NoticeWorker(self.inbox)
-            self.worker.progress.connect(self.progress)
-            self.worker.failed.connect(self.failed)
-            self.worker.retryable.connect(self.retry_later)
-            self.worker.completed.connect(self.completed)
-            self.worker.verify.connect(self.verify)
-            self.worker.account_changed.connect(self.account_changed)
-            self.worker.signed_out.connect(self.signed_out)
-            self.worker.finished.connect(self.finished)
-            self.worker.start()
-        self.requested_item = item
-        self.set_busy(True)
-        self.notify("正在清除登录信息…" if forget else "正在连接深大公文通…")
-        self.worker.requests.put(
+        job = self.inbox.submit(
             NoticeRequest(
                 item.notice_id if item else None,
                 refresh,
@@ -829,6 +806,13 @@ class NoticePanel(QFrame):
                 peek=peek,
             )
         )
+        if job is None:
+            self.notify("公文通正在处理其他请求。")
+            self.update_schedule()
+            return
+        self.requested_item = item
+        self.set_busy(True)
+        self.notify("正在清除登录信息…" if forget else "正在连接深大公文通…")
 
     def set_busy(self, busy):
         self.busy = busy
@@ -836,48 +820,31 @@ class NoticePanel(QFrame):
         self.account_btn.setDisabled(busy)
         self.views.setDisabled(busy)
 
-    def progress(self, message):
-        if not self.stopping:
-            self.notify(message)
-
     def retry_later(self, message):
-        self.resolve_detail()
         if self.stopping:
             return
         self.set_busy(False)
-        self.ready = True
-        self.paused = False
         self.update_schedule()
-        self.resolve_refresh("暂时未能同步，以下为本地结果。")
         if self.timer.isActive() and not self.requested_item:
             message += "将在下个同步周期重试。"
         self.notify(message, error=True)
 
-    def failed(self, message, status):
-        self.resolve_detail(status)
+    def failed(self, message):
         if self.verification:
             self.verification.reject()
-        self.ready = False
-        self.paused = True
         self.update_schedule()
-        self.resolve_refresh("同步失败，以下为已有的本地结果。")
         if not self.stopping:
             self.set_busy(False)
             self.notify(message, error=True)
 
-    def completed(self, result):
+    def completed(self, result, *, peek=False):
         if self.stopping:
             return
-        self.ready = True
-        self.paused = False
         if isinstance(result, SyncResult) or not self.timer.isActive():
             self.update_schedule()
         self.set_busy(False)
         self.notify()
         if isinstance(result, SyncResult):
-            self.resolve_refresh(
-                "部分栏目同步失败，结果可能不完整。" if result.failures else "已同步公文通。"
-            )
             self.last_sync = f"{datetime.now():%H:%M} 同步 · 新增 {result.added} 条"
             if result.failures:
                 self.notify("、".join(result.failures) + "同步不完整，下次将重试。", error=True)
@@ -886,39 +853,30 @@ class NoticePanel(QFrame):
             else:
                 self.reset_page()
             try:
-                hits = new_alerts(self.inbox, result)
+                hits = self.inbox.alert_count(result)
                 if hits:
-                    self.alerts.emit(len(hits), self.prefs.desktop_alerts)
-            except SQLAlchemyError:
+                    self.alerts.emit(hits, self.prefs.desktop_alerts)
+            except StorageError:
                 self.notify("公文已同步，暂时无法筛选推荐。", error=True)
-        elif self.detail_waiter is not None:
-            self.resolve_detail(DetailFetch.READY)
-        else:
+        elif not peek and self.requested_item is not None:
             self.show_detail(self.requested_item, result)
         if self.warning:
             self.notify(self.warning, error=True)
 
     def stop(self):
-        self.resolve_detail()
         self.restore_timer.stop()
         if self.verification:
             self.verification.reject()
-        if self.ready:
-            self.paused = True
-        self.ready = False
-        self.update_schedule()
-        self.resolve_refresh("已停止同步，以下为本地结果。")
-        if self.worker and not self.stopping:
+        self.timer.stop()
+        if self.inbox.active and not self.stopping:
             self.stopping = True
             self.set_busy(True)
             self.notify("正在结束后台会话…")
-            self.worker.stop()
+            self.inbox.stop()
 
     def finished(self):
-        self.resolve_detail()
-        self.worker.deleteLater()
-        self.worker = None
         self.stopping = False
+        self.update_schedule()
         self.set_busy(False)
         self.notify()
         self.reload(keep_position=True)

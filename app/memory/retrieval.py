@@ -3,7 +3,6 @@
 import sqlite3
 from contextlib import closing
 
-from app.db.portrait import STYLES
 from app.memory.vendor.deermem_relevance import build_idf, lexical_relevance, tokenize
 
 # 维度的检索文本，不是判断用户意图的路由。
@@ -16,7 +15,8 @@ DESCRIPTIONS = {
 
 
 def bm25(query, corpus):
-    terms = list(dict.fromkeys(tokenize(query)))[:64]
+    tokens = tokenize(query) if isinstance(query, str) else query
+    terms = list(dict.fromkeys(tokens))[:64]
     if not terms or not corpus:
         return {}
     with closing(sqlite3.connect(":memory:")) as db:
@@ -38,38 +38,37 @@ def bm25(query, corpus):
 
 
 def retrieve(items, question, plan, *, exclude=()):
-    """语义维度拓宽跨场景候选。协作习惯只在同场景适配，当前要求和例外优先。"""
+    """无检索请求时只返回核心，主动检索可指定场景和相关维度。"""
     scene = plan.scene if plan else None
-    signals = plan.signals if plan else ()
-    skip = {s.category for s in signals if s.category != "preference"}
-    overrides = {
-        STYLES[s.value][0] for s in signals if s.category == "preference" and s.value in STYLES
-    }
-    # 回答长度与讲解顺序相互独立。亲自动手、只给提示等指示优先于代写与顺序。
-    if overrides & {"author", "teaching"}:
-        overrides.add("order")
-    if any(s.value in ("hands_on", "hint_first") for s in signals):
-        overrides.update({"author", "teaching"})
     wanted = set(plan.use) if plan else set()
-    query = question[:1024] + (" " + " ".join(plan.keywords) if plan else "")
+    query = question[:1024]
     pool = []
     core = []
     for item in items:
-        if item.slot in exclude or item.category in skip or item.access == "local":
+        if item.slot in exclude or item.access == "local":
             continue
-        if item.category == "preference" and (item.scene != scene or item.slot in overrides):
+        if item.category == "preference" and scene and item.scene != scene:
+            continue
+        if item.access == "core" and plan is not None and item.kind == "claim":
+            # 身份与计时资料使用按字段查询工具，避免占用画像检索的返回预算。
             continue
         if item.access == "core":
             core.append(item)
         elif plan and item.kind == "portrait":
             pool.append(item)
     core.sort(key=lambda x: x.updated, reverse=True)
+    if not pool:
+        return core
+    # 每轮只分词一次，词频、全文检索和相关性评分共用同一份词表。
+    query_tokens = tokenize(query)
     corpus = [tokenize(i.value) for i in pool]
     idf = build_idf(corpus)
-    matches = bm25(query, corpus)
+    matches = bm25(query_tokens, corpus)
     ranked = []
     for index, item in enumerate(pool):
-        lexical = lexical_relevance(query, item.value, idf=idf)
+        lexical = lexical_relevance(
+            query, item.value, idf=idf, query_tokens=query_tokens, content_tokens=corpus[index]
+        )
         relevant = item.category in wanted
         if (
             not relevant

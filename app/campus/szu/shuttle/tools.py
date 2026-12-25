@@ -6,7 +6,6 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.tool_registry import Tool, ToolRegistry
-
 from app.tool_result import ToolResult
 from app.working_memory import ShuttleFocus, WorkingMemory
 
@@ -258,7 +257,7 @@ def register_shuttle_tools(
         if not current:
             return receipt("inactive", "当前没有生效的小巴到站提醒。")
         if not tools.permissions.approve(
-            "shuttle.write", f"取消荔园小巴提醒\n{current.description}"
+            "shuttle.write", f"取消荔园小巴提醒\n{current.description}", operation="shuttle.cancel"
         ):
             return receipt("cancelled", "已放弃本次操作，未取消原提醒。")
         watch.change(current)

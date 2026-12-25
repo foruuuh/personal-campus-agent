@@ -29,6 +29,7 @@ class PermissionManager:
         personal_mode: bool = False,
     ):
         self._confirm = confirm
+        self.request_confirmation: Callable[[str, str], bool] | None = None
         self._personal_mode = personal_mode
         self._current = current
         self._check_cancelled = check_cancelled
@@ -57,17 +58,25 @@ class PermissionManager:
             return None
         return decision
 
-    def approve(self, action: str, prompt: str, *, reuse: bool = False) -> bool:
+    def approve(
+        self, action: str, prompt: str, *, reuse: bool = False, operation: str | None = None
+    ) -> bool:
         """相同用途和完全相同的只读预览才可复用。写入每次独立确认。"""
         if self._personal_mode and action in AUTOMATIC_ACTIONS:
             return self.current() and action not in self._declined
-        if self._confirm is None:
+        if self._confirm is None and self.request_confirmation is None:
             return False
         reuse = reuse and not action.endswith(".write")
         key = (action, prompt)
         if reuse and key in self._grants:
             return action not in self._declined and self.current()
-        if not self.review(action, lambda: self._confirm(prompt) or None):
+
+        def ask():
+            if self.request_confirmation:
+                return self.request_confirmation(operation or action, prompt)
+            return self._confirm(prompt)
+
+        if not self.review(action, lambda: ask() or None):
             return False
         if reuse:
             self._grants.add(key)

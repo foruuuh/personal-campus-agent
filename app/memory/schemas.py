@@ -1,6 +1,7 @@
 """记忆的输入和内容结构。这里只描述数据，不调用模型、不授权、不读写 SQLite。"""
 
 from dataclasses import field
+from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -16,11 +17,9 @@ from pydantic import (
 from pydantic.dataclasses import dataclass
 
 from app.db.models import EducationLevel
-from app.working_memory import HistoryTopic
+from app.memory.dates import parse_day
 
 IntentKind = Literal["facts", "mixed", "material", "blocked", "none"]
-RequestKind = Literal["inspect", "compare", "change", "contextual"]
-HistoryScope = Literal["standalone", "recent", "conversation"]
 MemoryKind = Literal["profile", "preferences"]
 ProfileField = Literal[
     "name", "university", "college", "major", "education_level", "grade", "research_direction"
@@ -80,6 +79,25 @@ PROFILE_FIELDS = frozenset(ProfileMemory.model_fields)
 PREFERENCES = frozenset(StudyPreferences.model_fields)
 
 
+DayScope = Annotated[str, Field(pattern=r"^(今天|明天|[0-9]{4}-[0-9]{2}-[0-9]{2})$")]
+
+
+class PreferenceScope(MemorySchema):
+    scope: Literal["长期"] | DayScope = Field(description="长期、今天、明天或 YYYY-MM-DD")
+
+    def resolve(self, today: date) -> date | None:
+        return None if self.scope == "长期" else parse_day(self.scope, today)
+
+
+class RecallRequest(PreferenceScope):
+    """只读字段建议。由调用方另行检查授权，模型不能指定用户、会话或权限。"""
+
+    profile: list[ProfileField] = Field(default_factory=list, max_length=len(PROFILE_FIELDS))
+    preferences: list[PreferenceField] = Field(default_factory=list, max_length=len(PREFERENCES))
+    scope: Literal["长期"] | DayScope = "长期"
+    profile_only: bool = False
+
+
 class Candidate(MemorySchema):
     """模型对一段原话的解释。should_save 是建议，不能代替用户的确认。"""
 
@@ -88,7 +106,8 @@ class Candidate(MemorySchema):
     duration: Literal["long_term", "temporary", "unknown"]
     should_save: bool
     evidence: str = Field(min_length=1, max_length=512)
-    # 兼容已有模型输出。一条证据可以同时提到专业和时长，保留原值供逐字段核验。
+    # 同一段含有多个时长时，用更短的逐字段引文区分数值。
+    value_evidence: dict[MemoryField, ProfileText] = Field(default_factory=dict)
     values: dict[MemoryField, int | str] = Field(
         min_length=1, max_length=len(PROFILE_FIELDS | PREFERENCES)
     )
@@ -132,11 +151,15 @@ class Observation(MemorySchema):
     low_risk: bool = False
 
 
+class MemorySearch(MemorySchema):
+    query: str = Field(min_length=1, max_length=240)
+    scene: Scene | None = None
+    use: list[Dimension] = Field(default_factory=list, max_length=5)
+
+
 class PortraitPlan(MemorySchema):
     scene: Scene
-    keywords: list[ProfileText] = Field(default_factory=list, max_length=5)
     one_off: bool = False
-    use: list[Dimension] = Field(default_factory=list, max_length=5)
     signals: list[Observation] = Field(default_factory=list, max_length=4)
 
 
@@ -144,21 +167,6 @@ class Extraction(MemorySchema):
     """一次模型提取的完整响应。旧响应可省略 intent。"""
 
     intent: IntentKind = "facts"
-    request_kind: RequestKind = Field(
-        default="contextual",
-        description="本轮用户希望得到的结果，独立于话题和记忆保存意图，不代表操作授权",
-    )
-    needs_evidence: bool = Field(
-        default=True,
-        description="依赖真实数据、外部来源或操作的回答需要核实，纯闲聊或知识讨论为 false",
-    )
-    history_scope: HistoryScope = "conversation"
-    history_topics: list[HistoryTopic] = Field(default_factory=list, max_length=3)
-    history_terms: list[str] = Field(
-        default_factory=list,
-        max_length=5,
-        description="用户原话中用于回指的事物名称或主题词，无具体名称时为空",
-    )
     candidates: list[Candidate] = Field(max_length=10)
     portrait: PortraitPlan | None = None
     decisions: dict[MemoryField, FieldDecision] | None = None
