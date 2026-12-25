@@ -1,30 +1,44 @@
 """桌面端的输入框、欢迎页和对话气泡。所有组件都在 Qt 主线程使用。"""
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from math import ceil
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QTextBlockFormat, QTextCursor, QTextDocument
+from PySide6.QtGui import (
+    QColor,
+    QFontDatabase,
+    QPainter,
+    QTextBlockFormat,
+    QTextCharFormat,
+    QTextCursor,
+    QTextDocument,
+    QTextFormat,
+)
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QStackedWidget,
-    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
-from app.desktop.schedule import ScheduleCard, parse_schedule
+from app.desktop.menus import Menu, PlainEdit, TextBrowser, append_draft, selectable
+from app.desktop.overview import Welcome
+from app.desktop.activity import LiveActivity, fade
+from app.desktop.cards import TASK_OPERATIONS, result_cards, TaskToggle
+from app.desktop.reply_blocks import NoticeCard
+from app.services.contracts import TaskPreview, SportsPreview
+from app.desktop.reply_blocks import AnswerTable, ToolDisclosure, reply_blocks
+from app.desktop.schedule import ScheduleCard, parse_schedule, scheduled_sport
 from app.desktop.theme import (
     ACCENT,
     CHAT_FONT_PX,
+    COLORS,
     DANGER,
     HERE,
     INK,
@@ -49,7 +63,7 @@ def button(name, text, tip, action, *, role="flat", color=INK, size=19):
     return btn
 
 
-class Editor(QPlainTextEdit):
+class Editor(PlainEdit):
     submit = Signal()
     composing = False
 
@@ -156,44 +170,16 @@ class Starters(QWidget):
             item.configure(*option)
 
 
-class Welcome(QWidget):
-    def __init__(self):
-        super().__init__()
-        column = QVBoxLayout(self)
-        column.setContentsMargins(0, 0, 0, 17)
-        column.setSpacing(0)
-        center = Qt.AlignmentFlag.AlignHCenter
-        column.addStretch(3)
-        art = QSvgWidget(str(HERE / "welcome.svg"))
-        art.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        art.setMinimumHeight(76)
-        art.setMaximumHeight(120)
-        art.renderer().setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
-        column.addWidget(art, 3)
-        column.addSpacing(12)
-        self.greeting = label("", 29, bold=True)
-        column.addWidget(self.greeting, 0, center)
-        column.addSpacing(6)
-        self.date = label("", 14, MUTED)
-        column.addWidget(self.date, 0, center)
-
-    def showEvent(self, event):
-        now = datetime.now()
-        period = "上午好" if now.hour < 12 else "下午好" if now.hour < 18 else "晚上好"
-        self.greeting.setText(f"{period}，同学")
-        self.date.setText(
-            f"{now.month} 月 {now.day} 日   ·   星期{'一二三四五六日'[now.weekday()]}"
-        )
-        super().showEvent(event)
-
-
-class RichAnswer(QTextBrowser):
+class RichAnswer(TextBrowser):
     """只用 Qt 的文本排版，模型返回的链接与资源不能发起外部访问。"""
 
     def __init__(self, text):
         super().__init__()
         self.setObjectName("chatAnswer")
         self.streaming = False
+        self.pulse = QTimer(self, interval=65)
+        self.phase = 0
+        self.pulse.timeout.connect(self.breathe)
         self.setOpenLinks(False)
         self.setOpenExternalLinks(False)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -203,7 +189,12 @@ class RichAnswer(QTextBrowser):
         self.document().documentLayout().documentSizeChanged.connect(self._resize)
         self.render(text)
 
+    def breathe(self):
+        self.phase = (self.phase + 1) % 20
+        self.viewport().update()
+
     def render(self, text):
+        self.pulse.stop()
         self.streaming = False
         self.document().setMarkdown(
             text,
@@ -216,16 +207,62 @@ class RichAnswer(QTextBrowser):
         cursor = QTextCursor(doc)
         cursor.beginEditBlock()
         block = doc.begin()
+        first = text.split("\n\n", 1)[0]
+        lead = (
+            4 < len(first) <= 72
+            and "\n" not in first
+            and first.startswith("**")
+            and first.endswith("**")
+            and first.count("**") == 2
+        )
         while block.isValid():
             cursor.setPosition(block.position())
             fmt = block.blockFormat()
-            fmt.setLineHeight(128, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
-            if not block.charFormat().fontFixedPitch():
-                fmt.setTopMargin(16 if fmt.headingLevel() else 4 if block.textList() else 9)
+            code = fmt.hasProperty(QTextFormat.Property.BlockCodeFence)
+            fmt.setLineHeight(
+                100 if code else 128, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
+            )
+            if code:
+                fmt.setTopMargin(
+                    0
+                    if block.previous()
+                    .blockFormat()
+                    .hasProperty(QTextFormat.Property.BlockCodeFence)
+                    else 9
+                )
+                fmt.setBackground(QColor(COLORS["subtle"]))
+                fmt.setTextIndent(10)
+            elif not block.charFormat().fontFixedPitch():
+                fmt.setTopMargin(15 if fmt.headingLevel() else 4 if block.textList() else 8)
             fmt.setBottomMargin(0)
             cursor.setBlockFormat(fmt)
+            # 控制大标题的字号，保留行内链接和强调格式。代码块使用平台自带的等宽字体。
+            if code or fmt.headingLevel() or (lead and block.position() == 0):
+                style = QTextCharFormat()
+                if code:
+                    fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+                    fixed.setPixelSize(CHAT_FONT_PX)
+                    style.setFont(fixed)
+                elif fmt.headingLevel():
+                    style.setProperty(QTextFormat.Property.FontSizeAdjustment, 1)
+                else:
+                    style.setProperty(QTextFormat.Property.FontPixelSize, CHAT_FONT_PX + 2)
+                cursor.movePosition(
+                    QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
+                )
+                cursor.mergeCharFormat(style)
             block = block.next()
         cursor.endEditBlock()
+
+    def recolor_code(self):
+        doc = self.document()
+        block = doc.begin()
+        while block.isValid():
+            fmt = block.blockFormat()
+            if fmt.hasProperty(QTextFormat.Property.BlockCodeFence):
+                fmt.setBackground(QColor(COLORS["subtle"]))
+                QTextCursor(block).setBlockFormat(fmt)
+            block = block.next()
 
     def loadResource(self, kind, url):
         return None
@@ -238,7 +275,12 @@ class RichAnswer(QTextBrowser):
             cursor.movePosition(QTextCursor.MoveOperation.End)
             rect = self.cursorRect(cursor)
             with QPainter(self.viewport()) as painter:
-                painter.fillRect(rect.x() + 1, rect.y() + 2, 2, rect.height() - 4, QColor(ACCENT))
+                painter.setOpacity(
+                    1.0 - abs(10 - self.phase) * 0.055 if self.pulse.isActive() else 1.0
+                )
+                painter.fillRect(
+                    rect.x() + 1, rect.y() + 2, 2, rect.height() - 4, QColor(COLORS["accent"])
+                )
 
     def _resize(self, size):
         self.setFixedHeight(int(size.height()) + 5)
@@ -251,61 +293,89 @@ def avatar(name, size=35):
 
 
 def date_chip(when):
-    today = when.astimezone()
-    period = "上午" if today.hour < 12 else "下午" if today.hour < 18 else "晚间"
+    stamp = when.astimezone()
     tag = QFrame(objectName="dateChip")
     row = QHBoxLayout(tag)
-    row.setContentsMargins(13, 5, 13, 5)
-    row.setSpacing(6)
-    row.addWidget(glyph("calendar-blank", MUTED, 16))
-    row.addWidget(
-        label(
-            f"{today.month}月{today.day}日 星期{'一二三四五六日'[today.weekday()]}  ·  {period}会话",
-            13,
-            MUTED,
-        )
-    )
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(14)
+    for _ in range(2):
+        rule = QFrame(objectName="line")
+        rule.setFixedWidth(80)
+        row.addWidget(rule)
+    caption = label("", 12, MUTED)
+    row.insertWidget(1, caption)
+
+    def refresh_day():
+        now = datetime.now()
+        day = f"{stamp.month}月{stamp.day}日"
+        if stamp.date() == now.date():
+            day = "今天"
+            midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time())
+            QTimer.singleShot(int((midnight - now).total_seconds() * 1000) + 1000, tag, refresh_day)
+        elif stamp.year != now.year:
+            day = f"{stamp.year}年{day}"
+        caption.setText(f"{day}   {stamp:%H:%M}")
+
+    refresh_day()
     return tag
 
 
 class ReplyRow(QWidget):
-    """展示层的时间轴和操作按钮都只引用这一轮的原文。"""
+    """正文、引用、操作和复制的内容都属于同一轮回答。"""
 
-    def __init__(self, text, sender, error=False, *, model=None, question=""):
+    def __init__(
+        self,
+        text,
+        sender,
+        error=False,
+        *,
+        model=None,
+        question="",
+        when=None,
+        steps=(),
+        lookup=None,
+    ):
         super().__init__()
         self.text = text
         self.sender = sender
         self.question = question
+        self.steps = steps
+        self.lookup = lookup
         local = sender == "本机" or error
         self.box = QVBoxLayout(self)
-        align = 0 if local else 40
-        self.box.setContentsMargins(1, 0, align, 0)
-        self.box.setSpacing(5)
+        align = 28 if local else 46
+        self.box.setContentsMargins(2, 0, 0 if local else 48, 0)
+        self.box.setSpacing(4)
         head = QHBoxLayout()
-        head.setSpacing(9)
+        head.setSpacing(12 if not local else 9)
         if local:
             head.addWidget(
                 glyph("warning-circle" if error else "terminal", DANGER if error else MUTED, 19)
             )
         else:
-            head.addWidget(school_badge(31))
-        head.addWidget(
-            label(sender, 14 if local else CHAT_FONT_PX, MUTED if local else INK, bold=True)
-        )
-        if not local and model:
-            info = label("", 12, MUTED)
-            info.setText(info.fontMetrics().elidedText(model, Qt.TextElideMode.ElideRight, 124))
-            info.setToolTip(model)
+            head.addWidget(school_badge(34))
+        head.addWidget(label(sender, CHAT_FONT_PX, MUTED if local else INK, bold=True))
+        if not local:
+            stamp = when or datetime.now()
+            info = label(stamp.strftime("%H:%M"), 12, MUTED)
+            info.setToolTip(stamp.strftime("%Y-%m-%d %H:%M") + (f"  ·  {model}" if model else ""))
             head.addWidget(info)
         head.addStretch()
-        self.actions = []
+        self.box.addLayout(head)
+        self.content = QVBoxLayout()
+        self.content.setSpacing(11)
+        self.content.setContentsMargins(align, 0, 0, 0)
+        self.box.addLayout(self.content)
+        self.historical = False
+        self.toolbar = QWidget()
+        controls = QHBoxLayout(self.toolbar)
+        controls.setContentsMargins(align - 4, 5, 0, 0)
+        controls.setSpacing(9)
 
         def action(name, tip, slot):
-            item = button(name, "", tip, slot, color=MUTED, size=17)
-            item.setFixedSize(28, 28)
-            head.addWidget(item)
-            self.actions.append(item)
-            item.setEnabled(bool(text))
+            item = button(name, "", tip, slot, color=MUTED, size=18)
+            item.setFixedSize(27, 27)
+            (head if local else controls).addWidget(item)
             return item
 
         self.copy_button = action("copy", "复制原文", self.copy)
@@ -315,15 +385,17 @@ class ReplyRow(QWidget):
             if question:
                 action("arrow-clockwise", "将原问题填入草稿，可修改后再发送", self.reuse)
             action("share-network", "分享这条回复", lambda: self.window().share_text(self.text))
-        self.box.addLayout(head)
-        self.content = QVBoxLayout()
-        self.content.setSpacing(10)
-        self.content.setContentsMargins(28 if local else align, 0, 0, 0)
-        self.box.addLayout(self.content)
+        controls.addStretch()
+        self.box.addWidget(self.toolbar)
+        self.toolbar.setEnabled(False)
+        self.toolbar.hide()
+        self.disclosure = None
+        if not local or error:
+            self.sync_steps()
         if local:
-            self.body = label(text, 14, DANGER if error else INK)
+            self.body = label(text, CHAT_FONT_PX, DANGER if error else INK)
             self.body.setWordWrap(True)
-            self.body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            selectable(self.body)
             self.content.addWidget(self.body)
         else:
             self.body = RichAnswer("")
@@ -331,14 +403,57 @@ class ReplyRow(QWidget):
             if text:
                 self.finish(text)
 
+    def archive_controls(self):
+        self.historical = True
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        policy = self.toolbar.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.toolbar.setSizePolicy(policy)
+        self.toolbar.setVisible(self.underMouse())
+
+    def enterEvent(self, event):
+        if self.historical:
+            self.toolbar.show()
+        super().enterEvent(event)
+
+    def focusInEvent(self, event):
+        if self.historical:
+            self.toolbar.show()
+        super().focusInEvent(event)
+
+    def leaveEvent(self, event):
+        if self.historical and not self.toolbar.isAncestorOf(QApplication.focusWidget()):
+            self.toolbar.hide()
+        super().leaveEvent(event)
+
     def reuse(self):
-        editor = self.window().editor
-        if editor.toPlainText().strip():
-            editor.moveCursor(QTextCursor.MoveOperation.End)
-            editor.insertPlainText("\n" + self.question)
-            editor.setFocus()
+        append_draft(self.window(), self.question)
+
+    def add_reply_actions(self, menu, *, include_copy=True):
+        if not self.text or not hasattr(self, "mark") or not self.toolbar.isEnabled():
+            return
+        menu.addSeparator()
+        if include_copy:
+            menu.item("复制完整回复", "copy-simple", self.copy)
+        if self.question:
+            menu.item("重新编辑问题", "pencil-simple", self.reuse)
+        marked = self.mark.isChecked()
+        menu.item(
+            "取消标记" if marked else "标记回复",
+            "bookmark-fill" if marked else "bookmark",
+            self.mark.click,
+        )
+        menu.item("分享预览…", "share-network", lambda: self.window().share_text(self.text))
+
+    def contextMenuEvent(self, event):
+        menu = Menu(self)
+        self.add_reply_actions(menu)
+        if not menu.isEmpty():
+            menu.open_at(event.globalPos())
+            event.accept()
         else:
-            self.window().compose(self.question)
+            menu.deleteLater()
+            super().contextMenuEvent(event)
 
     def mark_reply(self, checked):
         self.mark.setIcon(
@@ -352,6 +467,8 @@ class ReplyRow(QWidget):
         QTimer.singleShot(1400, self, lambda: self.copy_button.setIcon(icon("copy", MUTED)))
 
     def append(self, delta: str):
+        if not self.body.streaming and getattr(self.window(), "motion", False):
+            self.body.pulse.start()
         self.body.streaming = True
         doc = self.body.document()
         cursor = QTextCursor(doc)
@@ -365,20 +482,78 @@ class ReplyRow(QWidget):
                 doc.markContentsDirty(block.position(), block.length())
             block = block.next()
 
+    def sync_steps(self):
+        # 流式文字接替进度面板时就显示摘要，不必等到正文全部输出。
+        if not self.steps or (self.disclosure and self.step_count == len(self.steps)):
+            return
+        if self.disclosure:
+            self.content.removeWidget(self.disclosure)
+            self.disclosure.hide()
+            self.disclosure.deleteLater()
+        self.step_count = len(self.steps)
+        self.disclosure = ToolDisclosure(self.steps)
+        self.content.insertWidget(0, self.disclosure)
+
     def finish(self, text: str):
         self.text = text
+        self.sync_steps()
         plan = parse_schedule(text)
         if plan:
-            self.body.render(plan.before)
-            self.body.setVisible(bool(plan.before))
             card = ScheduleCard(plan)
-            self.content.addWidget(card)
-            if card.tail:
-                self.content.addWidget(RichAnswer(card.tail))
+            parts = [plan.before, card, card.tail]
         else:
-            self.body.render(text)
-        for item in self.actions:
-            item.setEnabled(True)
+            last = next((e for e in reversed(self.steps) if e.tool in TASK_OPERATIONS), None)
+            tasks = last.preview.items if last and isinstance(last.preview, TaskPreview) else ()
+            parts = reply_blocks(text, self.lookup, tasks)
+        first = parts.pop(0) if isinstance(parts[0], str) else ""
+        self.body.render(first)
+        self.body.setVisible(bool(first))
+        sport = None
+        # 日程表下的独立运动时段可直达场馆目录。只提供入口，不执行预约。
+        if (
+            len(parts) >= 2
+            and isinstance(parts[-2], AnswerTable)
+            and isinstance(parts[-1], str)
+            and not any(isinstance(e.preview, SportsPreview) for e in self.steps)
+        ):
+            sport = scheduled_sport(parts[-1])
+            if sport:
+                note = parts.pop()
+        for part in parts:
+            if isinstance(part, str):
+                if part:
+                    self.content.addWidget(RichAnswer(part))
+            else:
+                self.content.addWidget(part)
+        if sport:
+            self.sport_note(note, sport)
+        for result in result_cards(
+            self.steps,
+            table=bool(self.findChild(TaskToggle)),
+            source=bool(self.findChild(NoticeCard)),
+        ):
+            self.content.addWidget(result)
+            fade(result)
+        self.toolbar.setEnabled(True)
+        self.toolbar.show()
+
+    def sport_note(self, text, sport):
+        note = QHBoxLayout()
+        note.setContentsMargins(0, 6, 0, 0)
+        note.setSpacing(11)
+        note.addWidget(
+            glyph("barbell" if sport == "健身" else "basketball", ACCENT, 23),
+            0,
+            Qt.AlignmentFlag.AlignTop,
+        )
+        note.addWidget(RichAnswer(text), 1)
+        self.content.addLayout(note)
+        name = "健身房" if sport == "健身" else sport
+        link = QPushButton(f"查看{name}余量  ↗", objectName="sportShortcut")
+        link.setToolTip("打开体育场馆，选择校区、日期和时段")
+        link.setCursor(Qt.CursorShape.PointingHandCursor)
+        link.clicked.connect(lambda: self.window().open_sports(sport=sport))
+        self.content.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft)
 
 
 def question_row(text):
@@ -394,7 +569,7 @@ def question_row(text):
     if width <= 418 and "\n" not in text:
         bubble.setFixedHeight(bubble.fontMetrics().height() + 22)
     bubble.setMinimumWidth(0)
-    bubble.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    selectable(bubble)
     layout.addStretch(0)
     layout.addWidget(bubble, 1)
     layout.addWidget(avatar("student"), 0, Qt.AlignmentFlag.AlignTop)
@@ -432,12 +607,16 @@ class ChatPage(QStackedWidget):
         bar.rangeChanged.connect(self.resize_feed)
         content = QWidget()
         self.feed = QVBoxLayout(content)
-        self.feed.setContentsMargins(1, 24, 4, 5)
+        self.feed.setContentsMargins(9, 19, 12, 4)
         self.model = None
         self.last_question = ""
         self.day = None
         self.first_date = self.last_date = None
-        self.feed.setSpacing(23)
+        self.feed.setSpacing(18)
+        self.activity = None
+        self.latest = None
+        self.steps = []
+        self.lookup = getattr(session, "notice_previews", None)
         self.older = QPushButton("查看更早的消息")
         self.older.setObjectName("subtle")
         self.older.hide()
@@ -464,7 +643,14 @@ class ChatPage(QStackedWidget):
                 self.feed.removeWidget(self.day)
                 self.day.hide()
                 self.day.deleteLater()
-            self.feed.insertWidget(1, ReplyRow(turn.answer, "校园助手", question=turn.question))
+            reply = ReplyRow(
+                turn.answer, "校园助手", question=turn.question, when=stamp, lookup=self.lookup
+            )
+            self.feed.insertWidget(1, reply)
+            if self.latest is None:
+                self.latest = reply
+            else:
+                reply.archive_controls()
             self.feed.insertWidget(1, question_row(turn.question))
             self.add_day(stamp)
         self.older.setVisible(more)
@@ -522,15 +708,46 @@ class ChatPage(QStackedWidget):
             )
             self.last_date = now.date()
         if sender == "我":
+            if self.latest:
+                self.latest.archive_controls()
+                self.latest = None
             self.last_question = text
+            self.steps = []
             row = question_row(text)
         else:
-            row = ReplyRow(text, sender, error, model=self.model, question=self.last_question)
+            row = ReplyRow(
+                text,
+                sender,
+                error,
+                model=self.model,
+                question=self.last_question,
+                steps=self.steps,
+                lookup=self.lookup,
+            )
         # 本机通知排在正文前面，保留已经显示出来的回复，不要删掉重播。
         index = self.feed.indexOf(self.live) if self.live else self.feed.count() - 1
         self.feed.insertWidget(index, row)
         if sender == "我":
             self.bottom()
+        elif sender == "校园助手" and not error:
+            self.latest = row
+        fade(row)
+
+    def progress(self, event=None):
+        if self.live is not None:
+            return
+        if self.activity is None:
+            self.activity = LiveActivity()
+            self.feed.insertWidget(self.feed.count() - 1, self.activity)
+            fade(self.activity)
+        self.activity.display(self.steps, event)
+
+    def clear_progress(self):
+        if self.activity is not None:
+            self.feed.removeWidget(self.activity)
+            self.activity.hide()
+            self.activity.deleteLater()
+            self.activity = None
 
     def receive(self, delta: str):
         if not delta:
@@ -541,7 +758,15 @@ class ChatPage(QStackedWidget):
             delta = delta.lstrip()
             if not delta:
                 return
-            self.live = ReplyRow("", "校园助手", model=self.model, question=self.last_question)
+            self.clear_progress()
+            self.live = ReplyRow(
+                "",
+                "校园助手",
+                model=self.model,
+                question=self.last_question,
+                steps=self.steps,
+                lookup=self.lookup,
+            )
             self.feed.insertWidget(self.feed.count() - 1, self.live)
         self.buffer += delta
         if not self.flush_timer.isActive():
@@ -587,6 +812,7 @@ class ChatPage(QStackedWidget):
         elif not text.startswith(self.buffer[: self.shown]):
             # 本机修正了已显示的内容，立即替换，避免重复播放或保留错误回执。
             self.live.finish(text)
+            self.latest = self.live
             self._reset_stream()
             on_shown()
             return
@@ -606,5 +832,6 @@ class ChatPage(QStackedWidget):
             return
         complete = self.on_shown
         self.live.finish(self.buffer)
+        self.latest = self.live
         self._reset_stream()
         complete()

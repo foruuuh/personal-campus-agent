@@ -11,21 +11,19 @@ from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QHBoxLayout,
-    QLineEdit,
-    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
-    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
+from app.desktop.menus import LineEdit, Menu, TextBrowser
 from app.desktop.dialogs import Panel
 from app.desktop.campus_account import LoginDialog, VerificationDialog
-from app.desktop.theme import ACCENT, DANGER, INK, MUTED, glyph, icon, label
+from app.desktop.theme import ACCENT, DANGER, INK, MUTED, glyph, icon, label, tint
 from app.desktop.theme import COLORS as THEME
 from app.desktop.widgets import button
 from app.services.contracts import (
@@ -54,7 +52,7 @@ COLORS = {
 def chip(text, fg=MUTED, bg=THEME["subtle"]):
     badge = label(text, 12, fg, bold=True)
     badge.setFixedHeight(23)
-    badge.setStyleSheet(f"color:{fg};background:{bg};border-radius:7px;padding:3px 6px;")
+    tint(badge, fg, bg, "border-radius:7px;padding:3px 6px;")
     return badge
 
 
@@ -230,11 +228,11 @@ class NoticePanel(QFrame):
         )
         top.addWidget(self.sync_btn)
         layout.addLayout(top)
-        self.search = QLineEdit()
+        self.search = LineEdit()
         self.search.setObjectName("noticeSearch")
         self.search.setPlaceholderText("搜索标题、时间或地点")
         self.search.setAccessibleName("搜索本地公文")
-        self.search.addAction(icon("magnifying-glass"), QLineEdit.ActionPosition.LeadingPosition)
+        self.search.addAction(icon("magnifying-glass"), LineEdit.ActionPosition.LeadingPosition)
         self.search.setClearButtonEnabled(True)
         layout.addWidget(self.search)
         segment = QFrame(objectName="noticeTabs")
@@ -361,7 +359,7 @@ class NoticePanel(QFrame):
         nav.addWidget(self.toggle)
         layout.addLayout(nav)
         layout.addWidget(QFrame(objectName="line"))
-        self.article = QTextBrowser()
+        self.article = TextBrowser()
         self.article.setOpenLinks(False)
         self.article.setOpenExternalLinks(False)
         self.article.setAccessibleName("公文正文")
@@ -412,7 +410,7 @@ class NoticePanel(QFrame):
         self.reload()
 
     def notify(self, message="", *, error=False):
-        self.message.setStyleSheet(f"color:{DANGER if error else ACCENT};")
+        tint(self.message, DANGER if error else ACCENT)
         self.message.setText(message)
         self.message.setVisible(bool(message))
 
@@ -734,12 +732,14 @@ class NoticePanel(QFrame):
         self.request(self.current, refresh=True)
 
     def menu(self):
-        menu = QMenu(self)
-        menu.addAction("同步与提醒…", self.settings)
+        menu = Menu(self)
+        menu.item("同步与提醒…", "sliders-horizontal", self.settings)
         if not self.current:
-            menu.addAction("重新检查首页和所有栏目", lambda: self.request(refresh=True))
+            menu.item(
+                "重新检查首页和所有栏目", "arrows-clockwise", lambda: self.request(refresh=True)
+            )
         else:
-            menu.addAction("刷新正文", self.refresh_detail)
+            menu.item("刷新正文", "arrow-clockwise", self.refresh_detail)
         menu.exec(self.options.mapToGlobal(self.options.rect().bottomRight()))
         menu.deleteLater()
 

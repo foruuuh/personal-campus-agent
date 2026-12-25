@@ -9,14 +9,13 @@ from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QHBoxLayout,
-    QLineEdit,
-    QMenu,
     QPushButton,
     QSizePolicy,
     QTimeEdit,
     QVBoxLayout,
 )
 
+from app.desktop.menus import LineEdit, Menu, use_step_menu
 from app.desktop.dialogs import Panel
 from app.desktop.theme import ACCENT, DANGER, MUTED, glyph, icon, label
 from app.desktop.widgets import button
@@ -48,6 +47,8 @@ class DueEditor(Panel):
         self.time.setDisplayFormat("HH:mm")
         self.time.setTime(QTime.fromString(clock, "HH:mm") if clock else QTime(9, 0))
         self.time.setAccessibleName("截止时间")
+        use_step_menu(self.day)
+        use_step_menu(self.time)
         self.all_day = QCheckBox("全天")
         self.all_day.toggled.connect(self.time.setDisabled)
         self.all_day.setChecked(not clock)
@@ -103,7 +104,7 @@ class TodoRow(QFrame):
         self.check.setCursor(Qt.CursorShape.PointingHandCursor)
         self.check.setAccessibleName("选择待办 " + values.title)
         layout.addWidget(self.check)
-        self.title = QLineEdit(values.title)
+        self.title = LineEdit(values.title)
         self.title.setObjectName("todoTitle")
         self.title.setMaxLength(100)
         self.title.setReadOnly(True)
@@ -131,9 +132,12 @@ class TodoRow(QFrame):
         self.level.setObjectName("todoLevel")
         self.level.setCursor(Qt.CursorShape.PointingHandCursor)
         self.level.setToolTip("更改优先级")
-        menu = QMenu(self.level)
+        menu = Menu(self.level)
         for key, name in PRIORITY.items():
-            menu.addAction(name, lambda checked=False, value=key: self.set_priority(value))
+            choice = menu.item(
+                name, "flag", lambda checked=False, value=key: self.set_priority(value)
+            )
+            choice.setData(key)
         self.level.setMenu(menu)
         self.set_priority(values.priority)
         layout.addWidget(self.level)
@@ -172,6 +176,11 @@ class TodoRow(QFrame):
         self.priority = value
         self.level.setText(PRIORITY[value])
         self.level.setProperty("priority", value)
+        for action in self.level.menu().actions():
+            selected = action.data() == value
+            action.setIcon(
+                icon("check-bold" if selected else "flag", ACCENT if selected else MUTED)
+            )
         self.level.style().unpolish(self.level)
         self.level.style().polish(self.level)
 

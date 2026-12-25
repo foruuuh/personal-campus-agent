@@ -1,7 +1,7 @@
 import argparse
 import sys
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QLibraryInfo, Qt, QTranslator
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -17,7 +17,12 @@ def main():
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv[:1])
     app.setApplicationName("校园助手")
-    app.styleHints().setColorScheme(Qt.ColorScheme.Light)
+    # 滚动条等 Qt 内置菜单也随桌面端使用中文。
+    translation = QTranslator(app)
+    if translation.load(
+        "qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    ):
+        app.installTranslator(translation)
     app.setStyle("Fusion")
     font = app.font()
     if sys.platform == "darwin":

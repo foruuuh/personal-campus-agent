@@ -15,7 +15,7 @@ from app.campus.szu.schemas import BOARD_HOME
 from app.campus.szu.sports.tools import SportsEvidence
 from app.events import Kind
 from app.tool_registry import ToolRegistry
-from app.tool_result import Execution, PlanRequest, Revision, Source
+from app.tool_result import Execution, PlanRequest, Revision, Source, evidence_views
 
 logger = logging.getLogger("campus.trace")
 
@@ -237,10 +237,12 @@ class AnswerReview:
             "draft": text,
         }
         logger.info("[Review] 核对回答依据 · %d 条工具记录", len(records))
+        views = evidence_views(records)
         response = review_answer(
             json.dumps(payload, ensure_ascii=False),
             self.tools.permissions.current,
             **({"instruction": DIRECT_INSTRUCTION} if direct else {}),
+            **({"views": views} if views else {}),
         )
         if response is None:
             if any(isinstance(e.result.details, SportsEvidence) for e in self.tools.executions):

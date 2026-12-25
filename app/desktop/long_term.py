@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QSpinBox, QTableWidgetItem
 
 from app.desktop.dialogs import Panel, RecordTable
+from app.desktop.menus import use_step_menu
 from app.desktop.widgets import label
 from app.services.contracts import CATEGORIES, CORE_LIMIT, LABELS, SCENES, Options, StorageError
 
@@ -87,6 +88,8 @@ class LongTermPanel(Panel):
         self.interval.setValue(settings.interval)
         self.interval.setSuffix(" 秒")
         self.batch = QSpinBox()
+        use_step_menu(self.interval)
+        use_step_menu(self.batch)
         self.batch.setRange(1, 100)
         self.batch.setValue(settings.batch_size)
         self.batch.setSuffix(" 条")

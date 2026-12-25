@@ -373,7 +373,7 @@ class NoticeTools:
                 payload["titles"] = titles
         if args.refresh:
             payload["sync"] = self.sync_message
-        return ToolResult.from_payload(payload, details=focus)
+        return ToolResult.from_payload(payload, details=focus, item_count=result.count)
 
     def _lookup(self, key: str):
         rows = self.inbox.list_notices(notice_ids=(key,), limit=1)

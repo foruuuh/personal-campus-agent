@@ -101,6 +101,7 @@ class ShuttlePanel(QWidget):
         self.timer.start()
 
     def _build_form(self):
+        self.requested_trip = None
         self.form = QFrame(objectName="shuttleForm")
         layout = QVBoxLayout(self.form)
         layout.setContentsMargins(22, 13, 22, 13)
@@ -176,7 +177,19 @@ class ShuttlePanel(QWidget):
                 "学校实时地图暂时未能打开，请检查网络后点右上角刷新。\n仍可使用上方的到站提醒。"
             )
 
+    def prefill(self, trip):
+        if self.booking:
+            self.show_feedback("已有到站提醒，可在这里查看当前路线。")
+            return
+        self.form.show()
+        self.requested_trip = trip
+        self.campus.blockSignals(True)
+        self.campus.setCurrentIndex(self.campus.findData(trip.campus))
+        self.campus.blockSignals(False)
+        self.load_route()
+
     def leave(self):
+        self.requested_trip = None
         self.hide()
         if self.web:
             self.web.pause()
@@ -222,6 +235,14 @@ class ShuttlePanel(QWidget):
         for name in self.route.stops:
             self.origin.addItem(name, name)
             self.destination.addItem(name, name)
+        pending, self.requested_trip = self.requested_trip, None
+        if pending and self.campus.currentData() == pending.campus:
+            for box, value in (
+                (self.origin, pending.origin),
+                (self.destination, pending.destination),
+                (self.direction, pending.direction),
+            ):
+                box.setCurrentIndex(max(0, box.findData(value)))
         self.update_trip()
 
     def trip(self):

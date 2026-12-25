@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.tool_registry import Tool, ToolRegistry
+from app.events import ShuttlePreview
 from app.tool_result import ToolResult
 from app.working_memory import ShuttleFocus, WorkingMemory
 
@@ -123,7 +124,7 @@ def register_shuttle_tools(
                 direction=trip.direction,
             )
             working.touched.add("shuttle")
-        return {
+        payload = {
             "campus": args.campus,
             "checked_at": datetime.fromtimestamp(snapshot.fetched_at, CHINA).isoformat(
                 timespec="seconds"
@@ -150,6 +151,16 @@ def register_shuttle_tools(
                 "指代有歧义可以同时说明两个参照点。站距沿线路计算，无可靠到站分钟数。仅列定位有效的匹配车辆，空列表不能证明停运。"
             ),
         }
+
+        preview = ShuttlePreview(
+            args.key,
+            trip.origin or "",
+            trip.destination or "",
+            trip.direction or "",
+            datetime.fromtimestamp(snapshot.fetched_at, CHINA).strftime("%H:%M:%S"),
+            tuple((r.bus.name, r.next_stop, r.distance) for r in rows[:3]),
+        )
+        return ToolResult.from_payload(payload, preview=preview, item_count=len(rows))
 
     register(
         "get_shuttle_routes", "查询深圳大学荔园小巴环线与官方站名。", Campus, routes, reusable=True

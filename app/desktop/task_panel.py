@@ -8,13 +8,12 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
-    QLineEdit,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QTableWidgetItem,
 )
 
+from app.desktop.menus import LineEdit, PlainEdit
 from app.desktop.dialogs import Panel, RecordTable
 from app.desktop.theme import ACCENT, DANGER, label
 from app.services.contracts import (
@@ -46,7 +45,7 @@ class TaskEditor(Panel):
             raise ValueError("请重新打开专题")
         self.topic.setCurrentIndex(index)
         self.topic.setEnabled(previous is None and self.board.scope.main)
-        self.title_edit = QLineEdit()
+        self.title_edit = LineEdit()
         self.title_edit.setPlaceholderText("例如  提交消融实验报告")
         self.title_edit.setMaxLength(100)
         self.status = QComboBox()
@@ -56,15 +55,15 @@ class TaskEditor(Panel):
         for key, text in PRIORITY.items():
             self.priority.addItem(text, key)
         self.priority.setCurrentIndex(self.priority.findData("medium"))
-        self.due = QLineEdit()
+        self.due = LineEdit()
         self.due.setPlaceholderText("选填  周五、下周一 18:00 或 YYYY-MM-DD")
         self.due_preview = label("", 13, ACCENT)
         self.due_preview.hide()
         self.due.textChanged.connect(self.preview_date)
-        self.progress = QLineEdit()
+        self.progress = LineEdit()
         self.progress.setPlaceholderText("例如  增强组已跑完，还差结果分析")
         self.progress.setMaxLength(300)
-        self.dependency = QLineEdit()
+        self.dependency = LineEdit()
         self.dependency.setPlaceholderText("选填  例如等待老师反馈")
         self.dependency.setMaxLength(160)
         if previous:
@@ -177,7 +176,7 @@ class TaskPanel(Panel):
         source.addWidget(self.versions, 1)
         self.original = self.action(source, "查看原话", self.view_original)
         self.body.addLayout(source)
-        self.detail = QPlainTextEdit()
+        self.detail = PlainEdit()
         self.detail.setObjectName("record")
         self.detail.setReadOnly(True)
         self.detail.setFixedHeight(117)
@@ -352,7 +351,7 @@ class TaskPanel(Panel):
             return
         if question is not None:
             dialog = Panel(self, "我的原话", "chat-text")
-            view = QPlainTextEdit(question)
+            view = PlainEdit(question)
             view.setReadOnly(True)
             view.setObjectName("record")
             dialog.body.addWidget(view)

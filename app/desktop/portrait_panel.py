@@ -7,13 +7,12 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
     QHBoxLayout,
-    QLineEdit,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QTableWidgetItem,
 )
 
+from app.desktop.menus import LineEdit, PlainEdit
 from app.desktop.dialogs import Panel, RecordTable
 from app.desktop.widgets import ACCENT, label
 from app.services.contracts import BASIS, CATEGORIES, SCENES, STYLES, StorageError, display
@@ -50,7 +49,7 @@ class PortraitEditor(Panel):
             {k: v[1] for k, v in STYLES.items()},
             entry.value if entry and entry.category == "preference" else None,
         )
-        self.value = QLineEdit()
+        self.value = LineEdit()
         self.value.setPlaceholderText("用一句话描述，最多 120 字")
         self.value.setMaxLength(120)
         if entry and entry.category != "preference":
@@ -227,7 +226,7 @@ class PortraitPanel(Panel):
             return
         dialog = Panel(self, "我的原话", "chat-text")
         dialog.info("仅在本机查看这条用户消息。")
-        view = QPlainTextEdit(text)
+        view = PlainEdit(text)
         view.setReadOnly(True)
         view.setObjectName("record")
         dialog.body.addWidget(view)

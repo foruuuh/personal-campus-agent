@@ -4,19 +4,19 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
-    QMenu,
     QHeaderView,
-    QPlainTextEdit,
     QPushButton,
     QTableWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from app.desktop.theme import ACCENT, MUTED, glyph, label
+from app.desktop.menus import Menu, PlainEdit
+from app.desktop.theme import ACCENT, MUTED, THEMES, glyph, label
 from app.services import StorageError
 
 
@@ -139,7 +139,7 @@ def confirm(parent, prompt, operation, *, local=False):
         "notices.mark": "确认修改",
     }.get(operation, "确认共享" if sharing else "确认保存")
     dialog = Panel(parent, "请核对本次操作", "shield-check")
-    preview = QPlainTextEdit(prompt)
+    preview = PlainEdit(prompt)
     preview.setObjectName("record")
     preview.setReadOnly(True)
     preview.setMinimumWidth(380)
@@ -177,7 +177,13 @@ def fill_account_menu(menu, auth, choose):
         return
 
     def item(title, action):
-        entry = menu.addAction(title)
+        symbols = {
+            "login": "sign-in",
+            "switch": "arrows-clockwise",
+            "logout": "sign-out",
+            "forget": "user-minus",
+        }
+        entry = menu.item(title, symbols[action], danger=action == "forget")
         entry.setData(action)
         entry.triggered.connect(lambda: choose(action))
 
@@ -198,15 +204,26 @@ class Preferences(Panel):
         self.account_action = None
         self.account = QPushButton("校园账号")
         self.account.setAutoDefault(False)
-        self.account_menu = QMenu(self.account)
+        self.account_menu = Menu(self.account)
         self.account_menu.aboutToShow.connect(self.refresh_account)
         self.account.setMenu(self.account_menu)
         self.top.addWidget(self.account)
         self.info(
-            f"当前模型为 {parent.model}。以下设置在本次运行中生效。"
+            f"当前模型为 {parent.model}。外观与动效会保存在本机。"
             if parent.model
             else "当前未配置模型。填写项目中的 .env 后重启应用。"
         )
+        appearance = QHBoxLayout()
+        appearance.addWidget(label("外观", 14, bold=True))
+        appearance.addStretch()
+        self.theme = QComboBox()
+        self.theme.setAccessibleName("外观")
+        for key, title in THEMES.items():
+            self.theme.addItem(title, key)
+        self.theme.setCurrentIndex(self.theme.findData(parent.appearance))
+        appearance.addWidget(self.theme)
+        self.body.addLayout(appearance)
+        self.motion = self.setting("界面动效", "消息淡入与侧栏过渡", parent.motion)
         self.local = self.setting(
             "仅使用本地命令", "在这台电脑上查看资料、任务和学习偏好。", parent.local
         )
@@ -218,7 +235,7 @@ class Preferences(Panel):
         )
         self.extract = self.setting(
             "回复后在后台学习",
-            "模型会另行分析本轮问答和同会话最近两轮摘录。资料变更在「个人记忆」审核，自动学习范围在「核心与整理」管理。关闭或退出会清空未审核建议。",
+            "模型会分析本轮问答和最近两轮摘录。可在「个人记忆」审核建议。关闭学习或退出会清空未审核建议。",
             parent.extract,
         )
         for box in (self.recall, self.extract):

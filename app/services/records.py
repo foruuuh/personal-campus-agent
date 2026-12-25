@@ -1,13 +1,14 @@
 """按业务用途提供历史、待办和记忆操作。权限与版本核对继续由领域层执行。"""
 
 from dataclasses import fields
+from datetime import date
 from functools import wraps
 
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.history import ChatScope, History
 from app.memory import MemoryManager
-from app.services.contracts import Evidence, PortraitItem, StorageError
+from app.services.contracts import Evidence, PortraitItem, StorageError, TaskConflict, Overview
 from app.task_tools import quick_list
 
 
@@ -72,6 +73,15 @@ class TaskService:
     @storage
     def save(self, data, *, previous=None):
         return self._board.save(data, previous=previous)
+
+    @storage
+    def complete(self, key, version):
+        current = next((t for t in self._board.tasks() if t.id == key), None)
+        if current is None or current.version != version:
+            raise TaskConflict("待办已变化，请先在「正在做」核对最新进展。")
+        return self._board.save(
+            current.data.model_copy(update={"status": "done"}), previous=current
+        )
 
     @storage
     def cancel_tasks(self, tasks):
@@ -170,6 +180,40 @@ class SessionService:
         )
         self.long_term = app.long_term if not temporary else None
         self.background = app.learning if not temporary else None
+
+    @storage
+    def overview(self):
+        """仅主聊天读取本机概览。没有模型、校园网络或登录操作。"""
+        if self.temporary or not self.scope.main:
+            return None
+        profile = self._memory.get_profile()
+        today = date.today()
+        tasks = self.board.list_tasks()
+        due_today = {t.id for t in tasks if t.data.due and t.data.due[:10] == today.isoformat()}
+
+        def when(t):
+            due = t.data.due
+            if not due:
+                return "待安排"
+            if t.overdue(today):
+                return "已逾期"
+            return (due[11:] or "全天") if t.id in due_today else due[5:10].replace("-", "/")
+
+        upcoming = sorted(tasks, key=lambda t: (t.id not in due_today, t.data.due or "9999", t.id))
+        unread, titles, recommended = self._app.notices.headlines()
+        return Overview(
+            profile.name if profile else "同学",
+            tuple((when(t), t.data.title) for t in upcoming[:2]),
+            len(due_today),
+            unread,
+            titles,
+            recommended,
+        )
+
+    def notice_previews(self, links):
+        if self.temporary:
+            return ()
+        return self._app.notices.previews(links)
 
     @property
     def scope(self):

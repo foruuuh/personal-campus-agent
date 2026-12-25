@@ -1,9 +1,10 @@
 """体育场馆查询工具。仅提供本次校方查询的字段，不暴露认证凭据和原始响应。"""
 
+import json
 from dataclasses import dataclass
 from datetime import date
 from pydantic import Field, BaseModel, ConfigDict
-from app.events import Kind
+from app.events import Kind, SlotPreview, SportsPreview
 from app.tool_result import ToolResult
 
 from app.tool_registry import Tool
@@ -83,6 +84,105 @@ def visible(result: Schedule):
     return data
 
 
+def compact_views(data: dict) -> tuple[dict, ...]:
+    """只从已公开字段生成替代表示。不从“可选”推断“有空场”。"""
+    if not data.get("times"):
+        # 目录查询本身没有场地余量，保留可继续查询的校区、项目和预约方式。
+        catalog = {k: v for k, v in data.items() if k != "options"}
+        projects = {}
+        for option in data["options"]:
+            modes = projects.setdefault(option["campus"], {})
+            sports = modes.setdefault(option["mode"], {})
+            sports.setdefault(option["sport"], []).extend(option["venues"])
+        return (
+            {**catalog, "venues_by_campus_mode_sport": projects},
+            {
+                **catalog,
+                "projects_by_campus_and_mode": {
+                    campus: {mode: list(sports) for mode, sports in modes.items()}
+                    for campus, modes in projects.items()
+                },
+                "meaning": "这里只展示项目目录。按校区和项目查询场馆名称及场次。",
+            },
+        )
+
+    common = {key: data[key] for key in ("checked_at", "filters", "note") if key in data}
+    times = {"selectable": [], "disabled": [], "unknown": []}
+    states = {True: "selectable", False: "disabled", None: "unknown"}
+    for slot in data["times"]:
+        times[states[slot["selectable"]]].append(slot["time"])
+
+    # 同一批场地往往跨多个时段可用。只合并明细完全相同的行，保留非连续时段。
+    groups = {}
+    by_venue = {}
+    totals = {}
+    empty = []
+    for slot in data["availability"]:
+        details = {k: v for k, v in slot.items() if k != "time"}
+        key = json.dumps(details, ensure_ascii=False, sort_keys=True)
+        groups.setdefault(key, {"times": [], **details})["times"].append(slot["time"])
+        if not slot["returned"]:
+            empty.append(slot["time"])
+            continue
+        counts = [slot["available_count"], 0, 0]
+        for venue, row in slot["venues"].items():
+            by_venue.setdefault(venue, {})[slot["time"]] = [
+                row["available_count"],
+                row["unavailable"],
+                row["unknown"],
+            ]
+            counts[1] += row["unavailable"]
+            counts[2] += row["unknown"]
+        totals[slot["time"]] = counts
+    grouped = {**data, "times": times, "availability": list(groups.values())}
+    if not groups:
+        return (grouped,)
+
+    # 已查时段由统计表或空响应给出，避免把整天的时间表再重复一次。
+    remaining = {
+        "selectable_unchecked": [
+            t for t in times["selectable"] if t not in totals and t not in empty
+        ],
+        "disabled": times["disabled"],
+        "unknown": times["unknown"],
+    }
+    overview = {**common, "times": remaining, "empty_response": empty}
+    meaning = (
+        "每个时段的数字依次为[可预约数,不可用数,状态未知数]。"
+        "未查余量、状态未知或返回空列表均不可推断可订或已满。"
+        "编号和价格已省略，按具体时段设置 time_range 可查明细。"
+    )
+    return (
+        grouped,
+        {**overview, "counts_by_venue": by_venue, "meaning": "分场馆统计。" + meaning},
+        {**overview, "counts_by_time": totals, "meaning": "所有场馆合计。" + meaning},
+    )
+
+
+def preview_slots(result: Schedule):
+    q = result.query
+    if not (q.campus and q.sport and q.day and result.slots):
+        return None
+
+    def state(slot):
+        if slot.enabled is False:
+            return "不可选"
+        if slot.courts and any(c.available is True for c in slot.courts):
+            return "可预约"
+        if slot.courts and all(c.available is False for c in slot.courts):
+            return "已满"
+        return "查余量" if slot.enabled is True else "未知"
+
+    return SportsPreview(
+        q.campus,
+        q.sport,
+        q.mode,
+        q.day,
+        result.checked_at.strftime("%H:%M"),
+        tuple(SlotPreview(s.time, state(s)) for s in result.slots),
+    )
+
+
 def register_sports_tool(tools, lookup, working):
     def run(args):
         prior = working.topics.sports if args.previous else None
@@ -91,6 +191,14 @@ def register_sports_tool(tools, lookup, working):
         fields = prior.model_dump() if prior else {}
         fields.update(args.model_dump(exclude_unset=True, exclude={"previous"}))
         query = SportsQuery.model_validate(fields)
+        if query.campus and query.sport and query.day:
+            tools.emit(
+                Kind.TOOL_PROGRESS,
+                tool="query_sports_venues",
+                preview=SportsPreview(
+                    query.campus, query.sport, query.mode, query.day, "", (), query.time_range or ""
+                ),
+            )
         try:
             result = lookup(query)
         except SportsError as exc:
@@ -98,7 +206,10 @@ def register_sports_tool(tools, lookup, working):
         working.touched.add("sports")
         if any(a.matches(query) for a in result.catalog):
             working.topics.sports = result.query
-        return visible(result)
+        data = visible(result)
+        return ToolResult.from_payload(
+            data, preview=preview_slots(result), compact=compact_views(data)
+        )
 
     tools.register(
         Tool(

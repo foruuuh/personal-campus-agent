@@ -116,6 +116,8 @@ class SportsPanel(QWidget):
         super().__init__()
         self.service = service
         self.job = self.verification = self.result = None
+        self.requested_slot = None
+        self.preferred_sport = ""
         self.warning = ""
         self.order_job = None
         self.booking_done.connect(self.order_result, Qt.ConnectionType.QueuedConnection)
@@ -244,13 +246,18 @@ class SportsPanel(QWidget):
         self.results.setVisible(enabled)
         self.intro.setVisible(not enabled)
 
-    def open_page(self):
+    def open_page(self, *, sport="", query=None):
         self.show()
         if self.job or self.order_job:
             return
+        self.preferred_sport = sport
+        self.requested_slot = query
         try:
             if not self.service.needs_login():
-                self.reload()
+                if query or sport:
+                    self.request(query or SportsQuery(), refresh=True)
+                else:
+                    self.reload()
             else:
                 self.show_table(False)
                 self.info.clear()
@@ -258,6 +265,8 @@ class SportsPanel(QWidget):
             self.info.setText(str(exc))
 
     def leave(self):
+        self.requested_slot = None
+        self.preferred_sport = ""
         self.hide()
         if self.job:
             self.service.stop(clear_session=False)
@@ -267,7 +276,7 @@ class SportsPanel(QWidget):
     def refresh_after_login(self):
         self.result = None
         self.show_table(False)
-        self.request(SportsQuery(), refresh=True)
+        self.request(self.requested_slot or SportsQuery(), refresh=True)
 
     def login_now(self):
         try:
@@ -277,14 +286,19 @@ class SportsPanel(QWidget):
             return
         credentials = LoginDialog(self, remembered=saved).ask()
         if credentials:
-            self.request(SportsQuery(), credentials=credentials, refresh=True)
+            self.request(
+                self.requested_slot or SportsQuery(), credentials=credentials, refresh=True
+            )
 
     def reload(self):
         try:
             if self.service.needs_login():
                 self.login_now()
             else:
-                self.request(self.result.query if self.result else SportsQuery(), refresh=True)
+                self.request(
+                    self.requested_slot or (self.result.query if self.result else SportsQuery()),
+                    refresh=True,
+                )
         except StorageError as exc:
             self.info.setText(str(exc))
 
@@ -358,10 +372,24 @@ class SportsPanel(QWidget):
             self.info.setText("未能获取体育场馆数据，请稍后刷新。")
             return
         query = result.query
+        self.requested_slot = None
         self.result = result
         self.show_table(True)
         fill(self.campus, ((a.campus, a.campus + "校区") for a in result.catalog), query.campus)
-        self.options(query.sport, query.mode)
+        preferred, self.preferred_sport = self.preferred_sport, ""
+        if preferred and not query.sport:
+            matches = [a for a in result.catalog if preferred in a.sport]
+            if matches:
+                activity = next(
+                    (a for a in matches if a.campus == self.campus.currentData()), matches[0]
+                )
+                self.campus.setCurrentIndex(self.campus.findData(activity.campus))
+                self.options(activity.sport, activity.mode)
+            else:
+                self.warning = f"校方目录暂未列出{preferred}，可切换其他项目。"
+                self.options(None, None)
+        else:
+            self.options(query.sport, query.mode)
         fill(
             self.day,
             (

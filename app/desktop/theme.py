@@ -1,11 +1,11 @@
-"""荔园小巴同款浅色主题。QSS、Qt 调色板、文字和图标共用同一组语义色。"""
+"""桌面端共享外观。QSS、Qt 调色板、文字和图标共用同一组语义色。"""
 
 from functools import cache
 from pathlib import Path
 from string import Template
 
 import qtawesome as qta
-from PySide6.QtCore import QDir, QRect, QSize, Qt
+from PySide6.QtCore import QDir, QRect, QSettings, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -17,10 +17,10 @@ from PySide6.QtGui import (
     QPalette,
     QPixmap,
 )
-from PySide6.QtWidgets import QLabel, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QWidget
 
 HERE = Path(__file__).parent
-COLORS = {
+LIGHT = {
     "ink": "#242125",
     "canvas": "#faf9f9",
     "rail": "#fcfbfb",
@@ -45,7 +45,82 @@ COLORS = {
     "guide": "#f3ecd9",
     "shadow": "#3f2530",
     "reverse": "#3b6475",
+    "success": "#337450",
+    "fill": "#993854",
+    "inverse": "#ffffff",
 }
+DARK = {
+    "ink": "#f0e9ec",
+    "canvas": "#19181a",
+    "rail": "#201e21",
+    "scroll": "#50474d",
+    "focus": "#ba7b90",
+    "surface": "#272529",
+    "subtle": "#322e33",
+    "accent": "#f39ab6",
+    "hover": "#aa4564",
+    "soft": "#442c37",
+    "selection": "#553543",
+    "muted": "#c4b6bc",
+    "placeholder": "#ac9ca2",
+    "line": "#40393e",
+    "control": "#8f8087",
+    "secondary": "#ac9fa5",
+    "warning": "#efc589",
+    "danger": "#f5a591",
+    "danger_hover": "#b65443",
+    "danger_surface": "#4a302d",
+    "favorite": "#eac887",
+    "guide": "#40352a",
+    "shadow": "#09070a",
+    "reverse": "#92cadd",
+    "success": "#89d2a9",
+    "fill": "#973c5a",
+    "inverse": "#ffffff",
+}
+COLORS = LIGHT.copy()
+_ROLES = {
+    v: k for palette in (LIGHT, DARK) for k, v in palette.items() if k not in ("inverse", "fill")
+}
+_ICONS = {}
+THEMES = {"system": "跟随系统", "light": "浅色", "dark": "深色"}
+
+
+def preferences():
+    return QSettings("SZUCampusAgent", "Desktop")
+
+
+def appearance():
+    mode = preferences().value("appearance", "system")
+    return mode if mode in THEMES else "system"
+
+
+def _role(value):
+    return _ROLES.get(value, value)
+
+
+def tone(value):
+    return COLORS.get(_role(value), value)
+
+
+def tint(item, color, background="transparent", extra=""):
+    item.setProperty("tones", [_role(color), _role(background), extra])
+    item.setStyleSheet(f"color:{tone(color)};background:{tone(background)};{extra}")
+
+
+def _recolor(window):
+    for item in window.findChildren(QLabel):
+        if shades := item.property("tones"):
+            tint(item, *shades)
+        if g := item.property("glyph"):
+            name, color, size = g
+            item.setPixmap(icon(name, color).pixmap(QSize(size, size), item.devicePixelRatioF()))
+    for button in window.findChildren(QAbstractButton):
+        if binding := _ICONS.get(button.icon().cacheKey()):
+            button.setIcon(icon(*binding))
+    for child in window.findChildren(QWidget, "chatAnswer"):
+        child.recolor_code()
+
 
 INK = COLORS["ink"]
 ACCENT = COLORS["accent"]
@@ -88,8 +163,13 @@ def school_badge(size: int) -> QLabel:
     return badge
 
 
-def apply_theme(window: QWidget):
+def apply_theme(window: QWidget, mode="light"):
     """只作用于本窗口及其子控件，保留内嵌校方网页自己的样式。"""
+    dark = mode == "dark" or (
+        mode == "system" and QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    )
+    COLORS.update(DARK if dark else LIGHT)
+    window.setProperty("dark", dark)
     palette = window.palette()
     role = QPalette.ColorRole
     for key, color in {
@@ -116,10 +196,13 @@ def apply_theme(window: QWidget):
     # 资源路径交给 Qt 解析，避免 Windows 盘符、空格或括号破坏 QSS 的 url()。
     QDir.setSearchPaths("campus", [str(HERE.resolve())])
     window.setStyleSheet(styles)
+    _recolor(window)
 
 
 def icon(name: str, color: str = MUTED):
-    return qta.icon("ph." + name, color=color, color_disabled=COLORS["control"])
+    result = qta.icon("ph." + name, color=tone(color), color_disabled=COLORS["control"])
+    _ICONS[result.cacheKey()] = name, _role(color)
+    return result
 
 
 def label(text: str, size=14, color=INK, *, bold=False, role=None):
@@ -132,12 +215,13 @@ def label(text: str, size=14, color=INK, *, bold=False, role=None):
     if role:
         item.setObjectName(role)
     else:
-        item.setStyleSheet(f"color: {color}; background: transparent;")
+        tint(item, color)
     return item
 
 
 def glyph(name, color=MUTED, size=20):
     view = QLabel()
+    view.setProperty("glyph", [name, _role(color), size])
     view.setPixmap(icon(name, color).pixmap(QSize(size, size), view.devicePixelRatioF()))
     view.setFixedSize(size, size)
     return view

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout
 
+from app.desktop.menus import selectable
+from app.desktop.cards import action
 from app.desktop.theme import ACCENT, CHAT_FONT_PX, COLORS, MUTED, glyph, label
 
 _TIME = r"(?:[01]?\d|2[0-3]):[0-5]\d"
@@ -110,6 +112,17 @@ def parse_schedule(text: str) -> Schedule | None:
     return Schedule("\n".join(before).strip(), title, slots, "\n".join(lines[end:]).strip())
 
 
+def scheduled_sport(line: str) -> str | None:
+    """给日程中的单独运动时段附上场馆入口，不推断日期或修改预约。"""
+    slot = _SLOT.fullmatch(line.replace("**", "").replace("：", ":"))
+    if slot and _minutes(slot[1]) < _minutes(slot[2]):
+        sports = ("健身", "羽毛球", "游泳", "篮球", "网球", "乒乓球")
+        matches = [name for name in sports if name in slot[3]]
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
 def _activity(slot):
     # 仅供显示。优先使用回答附带的分类，不给用户或任务写入新标签。
     for pattern, symbol, name in (
@@ -175,7 +188,7 @@ class ScheduleCard(QFrame):
             row.addLayout(marker)
             body = label(slot.text, CHAT_FONT_PX)
             body.setWordWrap(True)
-            body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            selectable(body)
             body.setContentsMargins(2, 6, 0, 6)
             row.addWidget(body, 1)
             symbol, tag = _activity(slot)
@@ -202,12 +215,31 @@ class ScheduleCard(QFrame):
             content.addWidget(glyph("lightbulb", COLORS["favorite"], 18))
             note = label(self.tail, 15)
             note.setWordWrap(True)
-            note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            selectable(note)
             content.addWidget(note, 1)
             self.tail = ""
             grid.addSpacing(9)
             grid.addWidget(tip)
+        grid.addSpacing(8)
+        draft = "\n".join(f"{s.start} – {s.end}  {s.text}" for s in plan.slots)
+        add = action("check-square", "整理成待办", lambda: self.draft_tasks(draft))
+        add.setToolTip("将计划带入输入框，编辑后发送")
+        grid.addWidget(add, 0, Qt.AlignmentFlag.AlignRight)
         box.addLayout(grid)
+
+    def draft_tasks(self, draft):
+        window = self.window()
+        if window.worker:
+            return
+        if window.local or not window.page.session.board:
+            window.status.setText("请在支持待办的会话中开启模型对话。")
+            window.status.show()
+            return
+        prior = window.editor.toPlainText()
+        request = "请把下面的计划整理成待办，让我核对。\n" + draft
+        if not prior.endswith(request):
+            window.compose((prior + "\n" if prior else "") + request)
+        window.editor.setFocus()
 
     def resizeEvent(self, event):
         width = event.size().width()

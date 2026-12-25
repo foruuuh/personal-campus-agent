@@ -1,0 +1,276 @@
+"""将独立的 Markdown 块排成桌面组件。原文始终归 ReplyRow 保存。"""
+
+import re
+from datetime import datetime
+
+from markdown_it import MarkdownIt
+from markdown_it.tree import SyntaxTreeNode
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.desktop.menus import selectable
+from app.desktop.cards import TaskToggle
+from app.desktop.activity import ToolDisclosure as ToolDisclosure
+from app.desktop.theme import ACCENT, CHAT_FONT_PX, COLORS, INK, MUTED, glyph, label
+from app.services import StorageError
+
+_MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable("table")
+_LINK = re.compile(r"https://\S+")
+_ALIGN = Qt.AlignmentFlag
+
+
+def _text(text, *, bold=False, color=INK, size=CHAT_FONT_PX):
+    item = label(text, size, color, bold=bold)
+    selectable(item)
+    item.setWordWrap(True)
+    item.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    return item
+
+
+def _plain_cell(cell):
+    children = [c for c in cell.children[0].children if c.type != "text" or c.content]
+    if not children:
+        return "", False
+    if len(children) == 1:
+        value = children[0]
+        if value.type == "text":
+            return value.content, False
+        if value.type == "strong" and len(value.children) == 1 and value.children[0].type == "text":
+            return value.children[0].content, True
+    return None
+
+
+def _table(node, tasks):
+    # 复杂富文本和大型表格保留 Qt 原生 Markdown，不丢掉链接、代码或格式。
+    if len(node.children) != 2 or len(node.children[1].children) > 20:
+        return None
+    rows = []
+    for group in node.children:
+        for row in group.children:
+            if not 2 <= len(row.children) <= 5:
+                return None
+            cells = [_plain_cell(cell) for cell in row.children]
+            if None in cells:
+                return None
+            rows.append(cells)
+    return AnswerTable(rows, tasks)
+
+
+class AnswerTable(QFrame):
+    def __init__(self, rows, tasks=()):
+        super().__init__(objectName="answerTable")
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(0)
+        headers = [text for text, _ in rows[0]]
+        for j, title in enumerate(headers):
+            units = (
+                1
+                if title in ("#", "序号", "优先级")
+                else 3
+                if title in ("待办", "待办事项", "任务", "任务名称")
+                else 2
+            )
+            grid.setColumnStretch(j, units)
+        for i, row in enumerate(rows):
+            if i > 1:
+                grid.addWidget(QFrame(objectName="line"), 2 * i - 1, 0, 1, len(headers))
+            if not i:
+                grid.addWidget(QFrame(objectName="answerHeader"), 0, 0, 1, len(headers))
+            for j, (value, bold) in enumerate(row):
+                cell = QHBoxLayout()
+                cell.setContentsMargins(14, 8, 12 if j == len(headers) - 1 else 5, 8)
+                cell.setSpacing(8)
+                title = headers[j]
+                if not i:
+                    cell.addWidget(_text(value, bold=True, color=MUTED, size=13))
+                elif title == "优先级" and value in ("高", "中", "低"):
+                    role = {"高": "priorityHigh", "中": "priorityMedium", "低": "priorityLow"}[
+                        value
+                    ]
+                    pill = label("●  " + value, 12, bold=True, role=role)
+                    pill.setAccessibleName("优先级" + value)
+                    cell.addWidget(pill, 0, _ALIGN.AlignLeft | _ALIGN.AlignVCenter)
+                else:
+                    if title in ("待办", "待办事项", "任务", "任务名称"):
+                        matches = [t for t in tasks if t.title == value]
+                        if len(matches) == 1 and sum(row[j][0] == value for row in rows[1:]) == 1:
+                            cell.addWidget(TaskToggle(matches[0]))
+                        elif "优先级" in headers:
+                            cell.addWidget(glyph("circle-fill", size=7))
+                    cell.addWidget(_text(value, bold=bold or "时段" in title or title == "时间"), 1)
+                grid.addLayout(cell, 2 * i, j)
+            grid.setRowMinimumHeight(2 * i, 37 if not i else 42)
+
+
+def _event_time(raw):
+    """从明确的活动日期取星期。发布日期不能作为活动时间。"""
+    if not raw:
+        return "", ""
+    m = re.fullmatch(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?:[ T]+(.+))?", raw.strip())
+    if not m:
+        return "", raw
+    try:
+        day = datetime(*map(int, m.groups()[:3]))
+    except ValueError:
+        return "", raw
+    when = re.sub(r"(\b\d{1,2}:\d{2}):00\b", r"\1", m[4] or "")
+    return "周" + "一二三四五六日"[day.weekday()], when or day.strftime("%m/%d")
+
+
+class EventDay(QWidget):
+    def __init__(self, weekday, raw):
+        super().__init__()
+        self.setFixedSize(58, 52)
+        self.setToolTip(raw)
+        self.setAccessibleName(raw)
+        tag = label(weekday, 15, ACCENT, bold=True)
+        tag.setAlignment(_ALIGN.AlignCenter)
+        tag.setParent(self)
+        tag.setGeometry(0, 19, 58, 30)
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QColor(COLORS["focus"]))
+            painter.setBrush(QColor(COLORS["surface"]))
+            painter.drawRoundedRect(1, 6, 56, 43, 6, 6)
+            painter.setBrush(QColor(COLORS["selection"]))
+            painter.drawRoundedRect(1, 6, 56, 12, 5, 5)
+            painter.fillRect(2, 12, 55, 6, QColor(COLORS["selection"]))
+            painter.drawLine(1, 18, 57, 18)
+            painter.setPen(
+                QPen(QColor(COLORS["muted"]), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            )
+            for x in (15, 43):
+                painter.drawLine(x, 3, x, 11)
+
+
+class NoticeCard(QFrame):
+    def __init__(self, item, number=""):
+        super().__init__(objectName="noticeSource")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(16, 12, 12, 12)
+        layout.setSpacing(13)
+        weekday, time = _event_time(item.event_time)
+        if weekday:
+            layout.addWidget(EventDay(weekday, item.event_time))
+        else:
+            layout.addWidget(glyph("article", ACCENT, 28))
+        rule = QFrame(objectName="divider")
+        rule.setFixedHeight(42)
+        layout.addWidget(rule)
+        body = QVBoxLayout()
+        body.setSpacing(6)
+        body.addWidget(_text(number + item.title, bold=True))
+        meta = QHBoxLayout()
+        meta.setSpacing(6)
+        if time:
+            meta.addWidget(glyph("clock", size=15))
+            stamp = _text(time, color=MUTED, size=13)
+            stamp.setToolTip(item.event_time)
+            stamp.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+            meta.addWidget(stamp)
+            meta.addSpacing(6)
+        if item.location:
+            meta.addWidget(glyph("map-pin", size=15))
+            meta.addWidget(_text(item.location, color=MUTED, size=13), 1)
+        elif not time:
+            info = "  ·  ".join(filter(None, [item.category, str(item.listed_on or "")]))
+            meta.addWidget(_text(info, color=MUTED, size=13), 1)
+        else:
+            meta.addStretch()
+        body.addLayout(meta)
+        layout.addLayout(body, 1)
+        link = QPushButton("查看原文  ↗", objectName="sourceLink")
+        link.setCursor(Qt.CursorShape.PointingHandCursor)
+        link.setToolTip(item.url)
+        link.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(item.url)))
+        layout.addWidget(link)
+        self.rule = rule
+        self.link = link
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.width() < 525
+        self.rule.setVisible(not compact)
+        self.link.setText("原文 ↗" if compact else "查看原文  ↗")
+        self.layout().setSpacing(9 if compact else 16)
+
+
+def _source(raw, items):
+    # 只接受本机收件箱里的同一条记录。用模型文本拼出的任意 URL 不会成为跳转按钮。
+    url = raw.rsplit(maxsplit=1)[-1]
+    item = items.get(url)
+    if not item:
+        return None
+    title = " · ".join(x for x in (item.title, item.event_time, item.location) if x)
+    if raw in (f"原文 · {title} {url}", f"原文 · {item.title} {url}"):
+        return NoticeCard(item)
+    number = re.match(r"\d+\. ", raw)
+    meta = " · ".join(
+        filter(None, (item.category, str(item.listed_on or ""), item.event_time, item.location))
+    )
+    if number and raw == f"{number[0]}{item.title}\n   {meta}\n   {url}":
+        return NoticeCard(item, number[0])
+    return None
+
+
+def _quote(raw):
+    row = QWidget()
+    line = QHBoxLayout(row)
+    line.setContentsMargins(0, 1, 0, 1)
+    line.setSpacing(13)
+    line.addWidget(QFrame(objectName="quoteLine"))
+    line.addWidget(_text(raw, color=ACCENT, bold=True), 1)
+    return row
+
+
+def reply_blocks(text, lookup=None, tasks=()):
+    """用解析器给出的源行号分段。代码示例和嵌套列表不触发卡片。"""
+    if not any(k in text for k in ("|", ">", "https://")):
+        return [text]
+    items = {}
+    if lookup and "https://" in text:
+        try:
+            items = {i.url: i for i in lookup(_LINK.findall(text))}
+        except (StorageError, ValueError):
+            pass
+    root = SyntaxTreeNode(_MARKDOWN.parse(text))
+    lines = text.split("\n")
+    parts = []
+    cursor = 0
+    for node in root.children:
+        nodes = node.children if node.type == "ordered_list" and items else (node,)
+        for child in nodes:
+            start, end = child.map
+            raw = "\n".join(lines[start:end]).rstrip()
+            component = None
+            if child.type == "table":
+                component = _table(child, tasks)
+            elif child.type == "blockquote" and len(child.children) == 1:
+                inner = child.children[0]
+                if inner.type == "paragraph" and len(inner.children[0].children) == 1:
+                    content = inner.children[0].children[0]
+                    if content.type == "text":
+                        component = _quote(content.content)
+            elif items and child.type in ("paragraph", "list_item"):
+                component = _source(raw, items)
+            if component is None:
+                continue
+            if before := "\n".join(lines[cursor:start]).strip("\n"):
+                parts.append(before)
+            parts.append(component)
+            cursor = end
+    if tail := "\n".join(lines[cursor:]).strip("\n"):
+        parts.append(tail)
+    return parts or [text]

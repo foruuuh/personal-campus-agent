@@ -7,12 +7,11 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
-    QMenu,
     QMessageBox,
     QPushButton,
 )
 
+from app.desktop.menus import LineEdit, Menu
 from app.desktop.dialogs import Panel, fill_account_menu
 from app.desktop.theme import MUTED, icon
 from app.services import CampusSystem, Credentials, SavedLogin, StorageError
@@ -26,7 +25,7 @@ class LoginDialog(Panel):
         self.setFixedWidth(400)
         self.account = self.entry("学号或工号", "user")
         self.password = self.entry("统一身份认证密码", "lock-simple")
-        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password.setEchoMode(LineEdit.EchoMode.Password)
         self.password.setInputMethodHints(
             Qt.InputMethodHint.ImhHiddenText
             | Qt.InputMethodHint.ImhSensitiveData
@@ -90,10 +89,10 @@ class LoginDialog(Panel):
         self.adjustSize()
 
     def entry(self, title, symbol):
-        field = QLineEdit()
+        field = LineEdit()
         field.setPlaceholderText(title)
         field.setAccessibleName(title)
-        field.addAction(icon(symbol, MUTED), QLineEdit.ActionPosition.LeadingPosition)
+        field.addAction(icon(symbol, MUTED), LineEdit.ActionPosition.LeadingPosition)
         field.setMaxLength(256)
         field.setMinimumHeight(38)
         self.body.addWidget(field)
@@ -128,7 +127,7 @@ class VerificationDialog(Panel):
         picture.loadFromData(image)
         preview.setPixmap(picture)
         self.body.addWidget(preview)
-        self.code = QLineEdit()
+        self.code = LineEdit()
         self.code.setPlaceholderText("验证码")
         self.code.setMaxLength(16)
         self.body.addWidget(self.code)
@@ -158,7 +157,7 @@ class CampusAccountController(QObject):
         self.timeout.timeout.connect(self.message.hide)
 
     def menu(self, control):
-        menu = QMenu(control)
+        menu = Menu(control)
         fill_account_menu(menu, self.auth, self.run)
         menu.exec(control.mapToGlobal(control.rect().bottomLeft()))
         menu.deleteLater()

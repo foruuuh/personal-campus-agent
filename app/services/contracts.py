@@ -22,7 +22,7 @@ from app.db.history import INDEPENDENT, MAIN, ChatScope
 from app.db.models import EDUCATION_LABELS
 from app.db.portrait import BASIS, CATEGORIES, SCENES, STYLES, display
 from app.db.tasks import PRIORITY, STATUS, TaskConflict, TaskDraft, deadline, describe, title_key
-from app.events import Event, Kind, Result
+from app.events import Event, Kind, Result, TaskPreview, SportsPreview, ShuttlePreview
 from app.memory.receipts import LABELS
 from app.memory.store import CORE_LIMIT, Options
 from app.task_tools import TaskReview
@@ -73,13 +73,27 @@ __all__ = [
     "SyncResult",
     "INTERVALS",
     "InboxOptions",
+    "Overview",
     "ReviewItem",
     "NOTICE_CATEGORIES",
+    "TaskPreview",
+    "SportsPreview",
+    "ShuttlePreview",
     "Event",
     "Kind",
     "Result",
     "StorageError",
 ]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Overview:
+    name: str
+    tasks: tuple[tuple[str, str], ...]
+    today_count: int
+    unread: int
+    headlines: tuple[str, ...]
+    recommended: bool
 
 
 @dataclass(frozen=True, slots=True)

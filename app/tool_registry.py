@@ -133,6 +133,10 @@ class ToolRegistry:
             result = cached if cached is not None else self._execute(name, arguments)
             self.executions.append(Execution(call_id, name, result, cached is not None))
             status = result.status
+            if result.preview is not None:
+                info["preview"] = result.preview
+            if result.item_count is not None:
+                info["item_count"] = result.item_count
             return result
         except InterruptedError:
             status = "cancelled"

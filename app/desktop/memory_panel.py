@@ -7,13 +7,12 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QHBoxLayout,
-    QLineEdit,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QTableWidgetItem,
 )
 
+from app.desktop.menus import LineEdit, PlainEdit
 from app.desktop.dialogs import Panel, RecordTable
 from app.desktop.long_term import LongTermPanel
 from app.desktop.portrait_panel import PortraitPanel
@@ -60,7 +59,7 @@ class Correction(Panel):
             self.editor.setCurrentText(format_value(claim))
         else:
             self.info(HINTS.get(claim.field, "最多 120 个字符。若要删除，请使用「忘记此项」。"))
-            self.editor = QLineEdit(format_value(claim))
+            self.editor = LineEdit(format_value(claim))
             self.editor.selectAll()
         self.body.addWidget(self.editor)
         self.info("更正后保留本机历史，旧问答不再自动发给模型。")
@@ -299,7 +298,7 @@ class MemoryPanel(Panel):
             return
         dialog = Panel(self, "我的原话", "chat-text")
         dialog.info(f"本机问答 #{entry.turn_id}  ·  仅显示你发出的消息，可能包含同一轮的其他内容。")
-        view = QPlainTextEdit(question)
+        view = PlainEdit(question)
         view.setObjectName("record")
         view.setReadOnly(True)
         dialog.body.addWidget(view)

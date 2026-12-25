@@ -1058,6 +1058,7 @@ dependencies = [
 desktop = [
     { name = "beautifulsoup4" },
     { name = "keyring", marker = "sys_platform == 'darwin' or sys_platform == 'win32'" },
+    { name = "markdown-it-py" },
     { name = "playwright" },
     { name = "pyside6-essentials" },
     { name = "pyside6-webengine" },
@@ -1079,6 +1080,7 @@ requires-dist = [
     { name = "beautifulsoup4", marker = "extra == 'szu'", specifier = ">=4.12,<5" },
     { name = "instructor", specifier = ">=1.18.0,<1.19" },
     { name = "keyring", marker = "(sys_platform == 'darwin' and extra == 'desktop') or (sys_platform == 'win32' and extra == 'desktop')", specifier = ">=25,<26" },
+    { name = "markdown-it-py", marker = "extra == 'desktop'", specifier = ">=4,<5" },
     { name = "openai", specifier = ">=3.71.0" },
     { name = "personal-campus-agent", extras = ["szu"], marker = "extra == 'desktop'" },
     { name = "playwright", marker = "extra == 'szu'", specifier = ">=1.50,<2" },

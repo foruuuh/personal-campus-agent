@@ -25,6 +25,7 @@ from app.db.tasks import (
 )
 from app.memory.tools import MemoryTurn
 from app.tool_registry import Tool
+from app.events import TaskLine, TaskPreview
 from app.tool_result import ToolResult
 from app.working_memory import (
     PausedTasks,
@@ -479,7 +480,18 @@ class TaskTurn:
             payload["changed"] = "任务已有更新，请按本次查询的最新状态回答。"
         if has_older is not None:
             payload["has_older"] = has_older
-        return ToolResult.from_payload(payload, details=focus)
+        preview = None
+        if focus is not None and focus.purpose == "read":
+            preview = TaskPreview(
+                tuple(
+                    TaskLine(t.id, t.version, t.data.title, t.data.due, t.data.priority)
+                    for t in items
+                    if t.active
+                )
+            )
+        return ToolResult.from_payload(
+            payload, details=focus, item_count=len(items), preview=preview
+        )
 
     def list_tasks(self, args: Query):
         if args.purpose == "locate":

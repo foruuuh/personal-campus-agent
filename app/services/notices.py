@@ -1,5 +1,6 @@
 """收件箱和 Agent 共享单一登录会话。浏览器始终在同一后台线程创建、使用、释放。"""
 
+import re
 from concurrent.futures import Future, TimeoutError
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -10,10 +11,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.campus.identity import CampusAuthError, CampusSystem, Credentials, SavedLogin
 from app.campus.szu import BoardError, LoginRequired, NoticeInbox, SyncResult
 from app.campus.szu.recommend import new_alerts, recommendations
-from app.campus.szu.schemas import DetailFetch
+from app.campus.szu.schemas import BOARD_HOME, DetailFetch
 from app.services.auth import AuthKind, CampusAuthService
 from app.services.contracts import InboxOptions
 from app.services.records import storage
+
+
+_NOTICE_LINK = re.compile(re.escape(BOARD_HOME) + r"view\.asp\?(?:id|nid|aid)=([0-9]{1,20})")
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +140,27 @@ class NoticeService:
             self._inbox.unread_count(),
             not items and self._inbox.count() == 0,
         )
+
+    @storage
+    def headlines(self):
+        """仅从本地收件箱选取两条标题，无须检查账号状态。"""
+        if self._inbox.options().personalized:
+            page = self.page(recommended=True, offset=0, limit=2, unread_only=True)
+            if page.items:
+                return page.all_unread, tuple(item.title for item in page.items), True
+        unread = self._inbox.unread_count()
+        items = self._inbox.list_notices(unread_only=bool(unread), offset=0, limit=2)
+        return unread, tuple(item.title for item in items), False
+
+    @storage
+    def previews(self, links):
+        """引用只取当前收件箱的列表字段，不打开正文、不改变已读状态。"""
+        requested = {url: m[1] for url in links if (m := _NOTICE_LINK.fullmatch(url))}
+        ids = tuple(dict.fromkeys(requested.values()))[:20]
+        if not ids:
+            return ()
+        items = self._inbox.list_notices(notice_ids=ids, limit=len(ids))
+        return tuple(item for item in items if item.url in requested)
 
     @storage
     def count(self, **filters):

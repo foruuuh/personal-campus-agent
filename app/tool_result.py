@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from app.events import Preview
+
 
 @dataclass(frozen=True, slots=True)
 class PlanRequest:
@@ -36,7 +38,7 @@ class Source:
 
 @dataclass(frozen=True, slots=True)
 class ToolResult:
-    """只有 content 可以回传模型。其余字段供本轮运行逻辑或本机界面使用。"""
+    """模型只可见 content 或工具主动提供的精简版本，详情和预览留在本机。"""
 
     content: str = field(repr=False)
     status: str = "ok"
@@ -47,6 +49,11 @@ class ToolResult:
     committed: bool = False
     # 仅供补救流程使用。必要查询失败时直接说明原因，不让模型反复尝试同一操作。
     recovery_error: str | None = field(default=None, repr=False)
+
+    item_count: int | None = None
+    preview: Preview | None = field(default=None, repr=False)
+    # 依次降低明细粒度。保留完整结果，不能将 details 或本地 UI 数据当作摘要。
+    compact: tuple[str, ...] = field(default=(), repr=False)
 
     def __post_init__(self):
         if self.committed and not self.local_reply:
@@ -75,6 +82,9 @@ class ToolResult:
         details: object | None = None,
         source: Source | None = None,
         recovery_error: str | None = None,
+        item_count: int | None = None,
+        preview: Preview | None = None,
+        compact: tuple[dict, ...] = (),
     ) -> "ToolResult":
         """只序列化明确提供的公开数据，保留原有工具的 JSON 格式。"""
         if not isinstance(payload, dict):
@@ -86,6 +96,11 @@ class ToolResult:
             details=details,
             source=source,
             recovery_error=recovery_error,
+            item_count=item_count,
+            preview=preview,
+            compact=tuple(
+                json.dumps(view, ensure_ascii=False, separators=(",", ":")) for view in compact
+            ),
         )
 
     @classmethod
@@ -115,3 +130,10 @@ class Execution:
     name: str
     result: ToolResult = field(repr=False)
     cached: bool = False
+
+
+def evidence_views(records: list[Execution]) -> dict[int, tuple[str, ...]]:
+    """只把公开的结果版本按证据原序传给规划和核验请求。"""
+    return {
+        i: (e.result.content, *e.result.compact) for i, e in enumerate(records) if e.result.compact
+    }

@@ -15,13 +15,19 @@ from app.answer_review import (
 from app.answer_review import (
     Verdict,
 )
-from app.core.budget import ContextBudget, ContextOverflow, fit_request, request_cost
+from app.core.budget import (
+    ContextBudget,
+    ContextOverflow,
+    compact_results,
+    fit_request,
+    request_cost,
+)
 from app.core.config import settings
 from app.llm.retry import request_with_retry
 from app.memory.schemas import LiveExtraction
 from app.tool_calling import AgentLoopError, run_with_tools
 from app.tool_registry import ToolRegistry
-from app.tool_result import PlanRequest
+from app.tool_result import PlanRequest, evidence_views
 
 logger = logging.getLogger("campus.trace")
 budget = ContextBudget()
@@ -95,8 +101,55 @@ def _json_completion(messages, current, limit):
     return request_with_retry(send)
 
 
+def _fit_evidence(messages, views, limit):
+    """核验和重新规划共用预算策略。只改发送副本，不改变证据顺序及引用编号。"""
+    available = budget.context_tokens - limit
+    if request_cost(messages) <= available:
+        return messages
+    try:
+        data = json.loads(messages[1]["content"])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("history"), list):
+        return None
+
+    def pack():
+        return [
+            messages[0],
+            {
+                "role": "user",
+                "content": json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+            },
+        ]
+
+    prompt = pack()
+    excess = request_cost(prompt) - available
+    results = data.get("results", [])
+    if excess > 0 and views:
+        candidates = {
+            i: versions
+            for i, versions in views.items()
+            if i < len(results) and results[i].get("data") == versions[0]
+        }
+        for i, content in compact_results(candidates, excess, nested=True).items():
+            results[i]["data"] = content
+        prompt = pack()
+
+    history = data["history"]
+    while request_cost(prompt) > available:
+        if len(history) < 2 or [m["role"] for m in history[:2]] != ["user", "assistant"]:
+            return None
+        del history[:2]
+        prompt = pack()
+    return prompt
+
+
 def review_answer(
-    payload: str, current: Callable[[], bool], *, instruction: str = REVIEW_INSTRUCTION
+    payload: str,
+    current: Callable[[], bool],
+    *,
+    instruction: str = REVIEW_INSTRUCTION,
+    views: dict[int, tuple[str, ...]] | None = None,
 ) -> Verdict | None:
     """同一提供商的独立只读请求。既不注册工具，也不发送本机回执和未授权字段。"""
     messages = [
@@ -104,20 +157,9 @@ def review_answer(
         {"role": "user", "content": payload},
     ]
     limit = min(768, budget.reply_tokens)
-    if request_cost(messages) + limit > budget.context_tokens:
-        # 公文正文和本轮工具结果优先于旧对话。只移走完整的旧问答，不更改证据编号。
-        try:
-            data = json.loads(payload)
-        except json.JSONDecodeError:
-            return None
-        history = data.get("history") if isinstance(data, dict) else None
-        if not isinstance(history, list):
-            return None
-        while request_cost(messages) + limit > budget.context_tokens:
-            if len(history) < 2 or [m["role"] for m in history[:2]] != ["user", "assistant"]:
-                return None
-            del history[:2]
-            messages[1]["content"] = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    messages = _fit_evidence(messages, views, limit)
+    if messages is None:
+        return None
 
     try:
         response = _json_completion(messages, current, limit)
@@ -163,7 +205,8 @@ def _plan_action(messages: list[dict], plan: PlanRequest, tools: ToolRegistry) -
         {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
     ]
     limit = min(768, budget.reply_tokens)
-    if not schemas or request_cost(prompt) + limit > budget.context_tokens:
+    prompt = _fit_evidence(prompt, evidence_views(tools.executions), limit)
+    if not schemas or prompt is None:
         raise AgentLoopError("无法在本轮范围内重新规划操作。")
 
     response = _json_completion(prompt, tools.permissions.current, limit)
@@ -221,7 +264,7 @@ def _request(messages, tool_choice, tools: ToolRegistry, on_delta=None):
     schemas = tools.schemas()
     options = {
         "model": settings.llm_model,
-        "messages": fit_request(messages, schemas, budget),
+        "messages": fit_request(messages, schemas, budget, executions=tools.executions),
         "max_tokens": budget.reply_tokens,
         "extra_body": {"thinking": {"type": "disabled"}},
     }

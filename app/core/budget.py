@@ -51,11 +51,55 @@ class ContextOverflow(ValueError):
     pass
 
 
-def fit_request(messages, schemas, budget):
-    """工具循环中只能让出较早的历史。当前问题及其整组工具调用不可拆开。"""
+def compact_results(
+    candidates: dict[int, tuple[str, ...]], excess: int, *, nested: bool = False
+) -> dict[int, str]:
+    """按工具提供的层级缩减结果。优先处理收益最大的一项，保留每条调用的身份。"""
+
+    def cost(text):
+        # 消息字段会被转义一次。审阅、重新规划还要将包含结果的 JSON 再装入消息。
+        encoded = json.dumps(text, ensure_ascii=False)
+        return estimate(json.dumps(encoded, ensure_ascii=False) if nested else encoded)
+
+    sizes = {i: cost(versions[0]) for i, versions in candidates.items()}
+    updates = {}
+    for level in range(1, max(map(len, candidates.values()), default=0)):
+        savings = []
+        for i, versions in candidates.items():
+            if level < len(versions):
+                size = cost(versions[level])
+                if size < sizes[i]:
+                    savings.append((sizes[i] - size, i))
+        for saved, i in sorted(savings, key=lambda item: -item[0]):
+            updates[i] = candidates[i][level]
+            sizes[i] -= saved
+            excess -= saved
+            if excess <= 0:
+                return updates
+    return updates
+
+
+def fit_request(messages, schemas, budget, *, executions=()):
+    """只更换工具自己提供的公开结果版本，保留当前问题及完整调用链。"""
     last = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
     first = int(bool(messages) and messages[0]["role"] == "system")
     cost = request_cost(messages, schemas)
+    if cost > budget.available and executions:
+        # 不同轮的模型可能复用 call_id。匹配时也核对原始内容，避免串用结果。
+        views = {(e.call_id, e.result.content): e.result for e in executions if e.result.compact}
+        candidates = {}
+        for i in range(last + 1, len(messages)):
+            msg = messages[i]
+            if msg["role"] == "tool":
+                result = views.get((msg["tool_call_id"], msg["content"]))
+                if result:
+                    candidates[i] = (result.content, *result.compact)
+        updates = compact_results(candidates, cost - budget.available)
+        if updates:
+            messages = list(messages)
+            for i, content in updates.items():
+                messages[i] = {**messages[i], "content": content}
+            cost = request_cost(messages, schemas)
     start = first
     while cost > budget.available and start < last:
         cost -= estimate(messages[start]) + 4
