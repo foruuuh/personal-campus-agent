@@ -1,0 +1,270 @@
+"""体育场馆查询工具。仅提供本次校方查询的字段，不暴露认证凭据和原始响应。"""
+
+from dataclasses import dataclass
+from datetime import date
+from pydantic import Field, BaseModel, ConfigDict
+from app.events import Kind
+from app.tool_result import ToolResult
+
+from app.tool_registry import Tool
+
+from .models import Schedule, SportsError, SportsQuery
+
+
+@dataclass(frozen=True, slots=True)
+class SportsEvidence:
+    """仅供本轮复核失败时展示。只从校方结构化字段或可公开的业务异常构造。"""
+
+    summary: str
+    day: date | None = None
+
+
+def _failure(error: SportsError, *, stage: str, proposal=False, blocking=False):
+    payload = {"error": str(error)}
+    if proposal:
+        payload["confirmation"] = "未生成确认卡，未提交。"
+    evidence = SportsEvidence(f"{stage}失败。{error}")
+    return ToolResult.from_payload(
+        payload,
+        details=evidence,
+        recovery_error=f"{evidence.summary}本轮未提交新的场馆操作。" if blocking else None,
+    )
+
+
+class Request(SportsQuery):
+    previous: bool = Field(
+        False, description="复用本会话的场馆筛选条件，只填改动项。显式 null 清空对应条件。"
+    )
+
+
+def visible(result: Schedule):
+    query = result.query
+    choices = [a for a in result.catalog if a.matches(query)] or result.catalog
+    data = {
+        "checked_at": result.checked_at.isoformat(timespec="seconds"),
+        "filters": query.model_dump(exclude_none=True, mode="json"),
+        "open_dates": [d.isoformat() for d in result.dates],
+        "options": [
+            {"campus": a.campus, "sport": a.sport, "mode": a.mode, "venues": a.names}
+            for a in choices
+        ],
+    }
+    if result.message:
+        data["note"] = result.message
+    if result.slots:
+        data["times"] = [{"time": s.time, "selectable": s.enabled} for s in result.slots]
+        data["availability"] = []
+        for slot in result.slots:
+            if slot.courts is None:
+                continue
+            venues = {}
+            for court in slot.courts:
+                group = venues.setdefault(
+                    court.venue, {"available": [], "unavailable": 0, "unknown": 0}
+                )
+                if court.available:
+                    group["available"].append(court.name)
+                    group.setdefault("prices", {})[court.name] = court.price or "校方未报价"
+                else:
+                    group["unknown" if court.available is None else "unavailable"] += 1
+            for group in venues.values():
+                group["available_count"] = len(group["available"])
+            data["availability"].append(
+                {
+                    "time": slot.time,
+                    "venues": venues,
+                    "available_count": sum(len(g["available"]) for g in venues.values()),
+                    "returned": len(slot.courts),
+                }
+            )
+        data["meaning"] = (
+            "可选时段不保证有空场。仅 availability 中已查时段的 available 为确认可用场地。返回空列表或未知状态不能断言已约满。"
+        )
+    return data
+
+
+def register_sports_tool(tools, lookup, working):
+    def run(args):
+        prior = working.topics.sports if args.previous else None
+        if args.previous and not prior:
+            return {"error": "本会话没有上次场馆查询，请提供筛选条件。"}
+        fields = prior.model_dump() if prior else {}
+        fields.update(args.model_dump(exclude_unset=True, exclude={"previous"}))
+        query = SportsQuery.model_validate(fields)
+        try:
+            result = lookup(query)
+        except SportsError as exc:
+            return _failure(exc, stage="场馆查询", blocking=True)
+        working.touched.add("sports")
+        if any(a.matches(query) for a in result.catalog):
+            working.topics.sports = result.query
+        return visible(result)
+
+    tools.register(
+        Tool(
+            "query_sports_venues",
+            "查询深圳大学体育场馆。空参数查校区、运动项目、场馆和开放日期；校区+项目+日期查时段；"
+            "加 time_range 查区间内完整时段的实时剩余场地与编号。可返回费用，预约另用 book_sports_venue。",
+            Request,
+            run,
+        )
+    )
+
+
+class BookingArgs(SportsQuery):
+    campus: str = Field(min_length=1, max_length=32)
+    sport: str = Field(
+        min_length=1,
+        max_length=48,
+        description="校方项目名，取目录 options.sport，可能与场馆名或场地名不同",
+    )
+    day: date
+    time_range: str | None = Field(None, description="校方单个完整时段，与 start_time 任选一个")
+    start_time: str | None = Field(
+        None, pattern=r"^(?:[01]?\d|2[0-3]):[0-5]\d$", description="只知道开始时间时用，如 17:00"
+    )
+    venue: str | None = Field(
+        None, min_length=1, max_length=100, description="场馆全名，唯一时可省略"
+    )
+    court: str | None = Field(
+        None, min_length=1, max_length=100, description="场地名称，唯一时可省略"
+    )
+
+
+class Records(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    day: date | None = None
+    offset: int = Field(0, ge=0)
+    active_only: bool = False
+
+
+class Cancel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reference: str = Field(pattern="^[0-9a-f]{16}$", description="我的预约中目标订单的 reference")
+
+
+class Rules(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+def register_booking_tools(tools, bookings, review, check, working):
+    from .reservations import PAID, UNPAID, RULES, RULE_SOURCE, Decision, ExistingBooking
+
+    def history(args):
+        check()
+        try:
+            records = bookings.wait(bookings.history(), check)
+        except SportsError as exc:
+            return _failure(exc, stage="查询本人预约记录", blocking=True)
+        items = [
+            o.public()
+            for o in records
+            if (not args.day or o.day == args.day.isoformat())
+            and (not args.active_only or o.status in (PAID, UNPAID))
+        ]
+        working.touched.add("sports")
+        page = items[args.offset : args.offset + 20]
+        payload = {
+            "day": args.day.isoformat() if args.day else None,
+            "total": len(items),
+            "offset": args.offset,
+            "orders": page,
+            "next_offset": args.offset + 20 if len(items) > args.offset + 20 else None,
+        }
+        # 只对明确查询的日期保留简短事实，不把历史全表当作目标订单。
+        evidence = None
+        if args.day and not args.offset:
+            rows = [
+                f"{o['time']} · {o['venue'] or o['sport']} {o['court']} · {o['status']}"
+                for o in page[:3]
+            ]
+            kind = "待支付或已生效的" if args.active_only else ""
+            summary = f"校方 {args.day} {kind}预约记录共 {len(items)} 条。"
+            if rows:
+                summary += "\n" + "\n".join(rows)
+            if any(o["can_pay"] for o in page[:3]):
+                summary += "\n待支付的订单可在「体育场馆 → 我的预约」点「去支付」。"
+            evidence = SportsEvidence(summary, args.day)
+        return ToolResult.from_payload(payload, details=evidence)
+
+    def propose(args):
+        check()
+        try:
+            if isinstance(args, Cancel):
+                job = bookings.cancel(args.reference)
+            else:
+                query = SportsQuery.model_validate(
+                    args.model_dump(exclude={"venue", "court", "start_time"})
+                )
+                job = bookings.book(query, args.venue, args.court, start_time=args.start_time)
+            proposal = bookings.wait(job, check)
+        except ExistingBooking as exc:
+            working.touched.add("sports")
+            return ToolResult.local(str(exc), status="existing_order")
+        except SportsError as exc:
+            return _failure(
+                exc, stage="准备取消预约" if isinstance(args, Cancel) else "准备预约", proposal=True
+            )
+        working.touched.add("sports")
+        if not proposal.review.cancel:
+            working.topics.sports = query.model_copy(
+                update={"mode": proposal.review.mode, "time_range": proposal.review.time}
+            )
+        check()
+        choice = review(proposal.review)
+        if not isinstance(choice, Decision):
+            state = "暂未取消原预约。" if proposal.review.cancel else "暂未提交预约。"
+            return ToolResult.local(f"{state}\n{proposal.review.summary}", status="declined")
+        check()
+        if not tools.permissions.current():
+            return ToolResult.local("会话权限已变化，未提交。", status="cancelled")
+        try:
+            receipt = bookings.wait(bookings.decide(proposal, choice), check, writing=True)
+        except SportsError as exc:
+            return ToolResult.local(str(exc), status="unavailable")
+        if receipt.status == "pending_payment" and receipt.payment_ref:
+            tools.emit(Kind.PAYMENT, payment_ref=receipt.payment_ref)
+        return ToolResult.local(
+            receipt.text,
+            status=receipt.status,
+            committed=receipt.status in ("booked", "pending_payment", "cancelled_order"),
+        )
+
+    tools.register(
+        Tool(
+            "get_sports_rules",
+            "查询深大体育场馆开放预订时间、线下售票及费用查询说明。",
+            Rules,
+            lambda _: {"rules": RULES, "source": RULE_SOURCE},
+            reusable=True,
+        )
+    )
+    tools.register(
+        Tool(
+            "list_sports_bookings",
+            "核实本人是否已预约、支付或取消。历史提到出卡或点击不能证明预约成功，疑似重复时按目标日期查校方订单。返回本人订单引用、费用及状态，可按日期和偏移量翻页。",
+            Records,
+            history,
+        )
+    )
+    if review:
+        tools.register(
+            Tool(
+                "book_sports_venue",
+                "发起体育场馆预约确认卡。已知校区、项目、日期和开始时间即可调用。先核对本人已有订单，再查余量，"
+                "唯一可用场地自动匹配。多选时查 query_sports_venues，用户委托任选时自行挑选。"
+                "本工具等待本人点击后才提交，不代付。",
+                BookingArgs,
+                propose,
+                changes_state=True,
+            )
+        )
+        tools.register(
+            Tool(
+                "cancel_sports_booking",
+                "取消一笔已有的场馆预约。用 list_sports_bookings 对应订单的 reference，程序出示确认卡后执行。",
+                Cancel,
+                propose,
+                changes_state=True,
+            )
+        )

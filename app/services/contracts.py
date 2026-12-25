@@ -8,6 +8,15 @@ from app.campus.szu.inbox import INTERVALS
 from app.campus.szu.schemas import CATEGORIES as NOTICE_CATEGORIES
 from app.campus.szu.shuttle.route import CAMPUSES, DIRECTIONS, ShuttleError
 from app.campus.szu.shuttle.service import CHINA, HOME
+from app.campus.szu.sports.reservations import (
+    Decision as BookingDecision,
+    PaymentPage,
+    UNPAID,
+    PAID,
+    RULES,
+    RULE_SOURCE,
+    ORDERS_URL,
+)
 from app.db.claims import SharePolicy, StaleClaim
 from app.db.history import INDEPENDENT, MAIN, ChatScope
 from app.db.models import EDUCATION_LABELS
@@ -20,6 +29,13 @@ from app.task_tools import TaskReview
 from app.working_memory import PausedTasks, TaskEdit
 
 __all__ = [
+    "BookingDecision",
+    "PaymentPage",
+    "UNPAID",
+    "PAID",
+    "RULES",
+    "RULE_SOURCE",
+    "ORDERS_URL",
     "INDEPENDENT",
     "MAIN",
     "ChatScope",

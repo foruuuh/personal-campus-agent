@@ -372,4 +372,27 @@ class SZUInboxSettings(Base):
     personalized: Mapped[bool] = mapped_column(server_default="1")
     desktop_alerts: Mapped[bool] = mapped_column(server_default="0")
     last_sync: Mapped[datetime | None]
-    login_ref: Mapped[str | None]  # 钥匙串条目的随机标识，不含学号和密码。
+
+
+class CampusIdentity(Base):
+    """本机用户与认证系统的关联。凭据、Cookie 和验证码均不入库。"""
+
+    __tablename__ = "campus_identities"
+
+    owner_id: Mapped[int] = mapped_column(primary_key=True)
+    realm: Mapped[str] = mapped_column(primary_key=True)
+    login_ref: Mapped[str]
+
+
+class SportsPlan(Base):
+    """只有用户在预约卡片勾选的联动保存在本机。校方订单号和认证信息不落盘。"""
+
+    __tablename__ = "sports_plans"
+    owner_id: Mapped[int] = mapped_column(primary_key=True)
+    order_key: Mapped[str] = mapped_column(primary_key=True)
+    account_key: Mapped[str]
+    starts: Mapped[int]
+    pending: Mapped[bool]
+    add_task: Mapped[bool]
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"))
+    remind_at: Mapped[int | None]

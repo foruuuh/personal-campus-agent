@@ -8,6 +8,7 @@ from app.answer_review import AnswerReview
 from app.campus.szu.query import register_notice_tool
 from app.campus.szu.schemas import DetailFetch
 from app.campus.szu.shuttle import ShuttleService, ShuttleWatch, register_shuttle_tools
+from app.campus.szu.sports.tools import register_sports_tool, register_booking_tools
 from app.context_manager import ContextManager
 from app.memory import Extraction, MemoryAgent, MemoryManager
 from app.memory.agent import SemanticRequest
@@ -40,6 +41,9 @@ def create_agent(
     review_tasks: ReviewTasks | None = None,
     refresh_notices: Callable[[], str] | None = None,
     fetch_notice_detail: Callable[[str], DetailFetch] | None = None,
+    sports_lookup: Callable | None = None,
+    sports_bookings=None,
+    review_booking: Callable | None = None,
     shuttle: ShuttleService | None = None,
     shuttle_watch: ShuttleWatch | None = None,
 ) -> CampusAgent:
@@ -64,6 +68,16 @@ def create_agent(
         context = ContextManager(turn, auto_recall=auto_recall)
         tasks = TaskTurn(turn, question, review_tasks) if memory.board else None
         notice_tools = register_notice_tool(turn, refresh_notices, fetch_notice_detail)
+        if sports_lookup and memory.personal_mode and not memory.temporary:
+            register_sports_tool(turn.tools, sports_lookup, turn.working)
+            if sports_bookings:
+                register_booking_tools(
+                    turn.tools,
+                    sports_bookings,
+                    review_booking,
+                    check_cancelled or (lambda: None),
+                    turn.working,
+                )
         register_shuttle_tools(turn.tools, shuttle, shuttle_watch, working=turn.working)
         if tasks and memory.pending_choice and (reply := tasks.resolve_choice()):
             return context.finish(reply)
@@ -84,7 +98,8 @@ def create_agent(
                     turn.tools,
                     prompt,
                     turn.today,
-                    required=False,
+                    # 预约卡是同步的。即使首个请求只给出文字，也需核实是否漏掉操作。
+                    required=turn.tools.is_available("book_sports_venue"),
                     evidence=notice_tools.evidence if notice_tools else None,
                     default_notice_position=notice_tools.default_position if notice_tools else None,
                 )

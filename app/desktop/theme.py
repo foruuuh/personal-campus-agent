@@ -21,11 +21,14 @@ from PySide6.QtWidgets import QLabel, QWidget
 
 HERE = Path(__file__).parent
 COLORS = {
-    "ink": "#1a1a1a",
-    "canvas": "#f8f6f5",
+    "ink": "#242125",
+    "canvas": "#faf9f9",
+    "rail": "#fcfbfb",
+    "scroll": "#d7cdd0",
+    "focus": "#b48194",
     "surface": "#ffffff",
     "subtle": "#f3eeef",
-    "accent": "#8a3f58",
+    "accent": "#913956",
     "hover": "#713148",
     "soft": "#f2e8ec",
     "selection": "#e8d8df",
@@ -48,8 +51,8 @@ INK = COLORS["ink"]
 ACCENT = COLORS["accent"]
 MUTED = COLORS["muted"]
 DANGER = COLORS["danger"]
-HEADER_HEIGHT = 72
-CHAT_FONT_PX = 15
+HEADER_HEIGHT = 64
+CHAT_FONT_PX = 14
 
 
 def shortcut(key: str) -> str:

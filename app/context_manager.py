@@ -10,7 +10,7 @@ from app.working_memory import HistoryTopic, NoticeFocus, TopicMemory
 
 
 class OperationQuery(MemorySchema):
-    topics: list[HistoryTopic] = Field(min_length=1, max_length=3)
+    topics: list[HistoryTopic] = Field(min_length=1, max_length=4)
     terms: list[ProfileText] = Field(default_factory=list, max_length=5)
 
 
@@ -26,7 +26,7 @@ class ContextManager:
             self.turn.tools.register(
                 Tool(
                     "recall_operations",
-                    "切换话题后按领域、名称找回当前会话展示过的公文、待办或小巴操作。历史摘录仅用于定位，最新状态请调用对应工具。",
+                    "切换话题后按领域、名称找回当前会话展示过的公文、待办、小巴或场馆操作。历史摘录仅用于定位，最新状态请调用对应工具。",
                     OperationQuery,
                     self.recall_operations,
                     reusable=True,
@@ -73,6 +73,14 @@ class ContextManager:
             f"\n【本轮本机日期】今天是{today}，星期{'一二三四五六日'[today.weekday()]}。"
             "历史中的相对时间按消息当日理解。"
         )
+        if turn.tools.is_available("book_sports_venue"):
+            instruction += (
+                "用户重新提出场馆操作就是新请求，历史只帮助定位目标，旧成功或失败文案不能代表当前状态。"
+                "预约用 book_sports_venue，工具会先查重、查余量再出卡。项目不确定可查 query_sports_venues。"
+                "查订单或核实历史结果用 list_sports_bookings，取消用 cancel_sports_booking。"
+                "没有待点击的旧卡。聊天发起后，确认卡在输入框上方，本人点击「确认预约」才提交。"
+                "仅根据本轮工具说明操作结果、支付状态或失败原因。"
+            )
         focus = turn.working.previous
         browsing = (
             isinstance(focus, NoticeFocus)

@@ -10,6 +10,7 @@ from openai import APIConnectionError, APIStatusError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.conversation import create_agent
+from app.campus.szu.sports.reservations import Decision as BookingDecision
 from app.core.budget import ContextOverflow
 from app.events import Event, Kind, Result
 from app.profile_commands import local_command
@@ -93,7 +94,10 @@ class ChatRun:
         with self._lock:
             if not self._waiting or self._waiting[0] != request_id or self._cancelled.is_set():
                 return False
-            if self._waiting[1]:
+            if self._waiting[1] == "booking":
+                if answer is not None and not isinstance(answer, BookingDecision):
+                    return False
+            elif self._waiting[1] == "tasks":
                 if (
                     answer is not None
                     and not isinstance(answer, PausedTasks)
@@ -117,17 +121,21 @@ class ChatRun:
         self._sequence += 1
         self._sink(Event(self.id, self._sequence, kind, **data))
 
-    def _ask(self, text="", *, review=None, action="local.clear"):
+    def _ask(self, text="", *, review=None, booking=None, action="local.clear"):
         request_id = uuid4().hex
         with self._lock:
             self._check()
-            self._waiting = (request_id, review is not None)
+            self._waiting = (
+                request_id,
+                "booking" if booking else "tasks" if review is not None else "simple",
+            )
         self._send(
             Kind.CONFIRM,
             request_id=request_id,
             action=action,
             text=text,
             review=review,
+            booking=booking,
             **self._active_tool,
         )
         with self._lock:
@@ -180,6 +188,19 @@ class ChatRun:
             refresh_notices=(lambda: self._app.notices.refresh(self._check)) if features else None,
             fetch_notice_detail=(lambda key: self._app.notices.fetch_detail(key, self._check))
             if features
+            else None,
+            sports_bookings=self._app.sports.bookings
+            if features and memory.personal_mode
+            else None,
+            review_booking=(
+                lambda card: self._ask(
+                    booking=card, action="sports.cancel" if card.cancel else "sports.book"
+                )
+            )
+            if self._task_cards
+            else None,
+            sports_lookup=(lambda query: self._app.sports.lookup(query, self._check))
+            if features and memory.personal_mode
             else None,
             shuttle=self._app.shuttle.routes,
             shuttle_watch=self._app.shuttle.watch if features else None,

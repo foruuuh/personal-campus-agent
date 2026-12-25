@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QHBoxLayout,
+    QMenu,
     QHeaderView,
     QPlainTextEdit,
     QPushButton,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.desktop.theme import ACCENT, MUTED, glyph, label
+from app.services import StorageError
 
 
 class RecordTable(QTableWidget):
@@ -162,10 +164,44 @@ def confirm(parent, prompt, operation, *, local=False):
     return approved
 
 
+def fill_account_menu(menu, auth, choose):
+    """所有入口使用相同的账号状态与操作，展开菜单不触发校方请求。"""
+    menu.clear()
+    try:
+        state = auth.account_status()
+    except StorageError:
+        menu.addAction("无法读取账号状态").setEnabled(False)
+        return
+    if state.busy:
+        menu.addAction("校园服务处理中…").setEnabled(False)
+        return
+
+    def item(title, action):
+        entry = menu.addAction(title)
+        entry.setData(action)
+        entry.triggered.connect(lambda: choose(action))
+
+    if not state.connected:
+        item("登录校园账号…", "login")
+    if state.connected or state.remembered:
+        item("切换账号…", "switch")
+        menu.addSeparator()
+        if state.connected or not state.paused:
+            item("退出登录", "logout")
+        item("退出并忘记账号…", "forget")
+
+
 class Preferences(Panel):
     def __init__(self, parent):
         super().__init__(parent, "偏好设置", "sliders-horizontal")
         self.setMinimumWidth(465)
+        self.account_action = None
+        self.account = QPushButton("校园账号")
+        self.account.setAutoDefault(False)
+        self.account_menu = QMenu(self.account)
+        self.account_menu.aboutToShow.connect(self.refresh_account)
+        self.account.setMenu(self.account_menu)
+        self.top.addWidget(self.account)
         self.info(
             f"当前模型为 {parent.model}。以下设置在本次运行中生效。"
             if parent.model
@@ -190,3 +226,10 @@ class Preferences(Panel):
             self.local.toggled.connect(box.setDisabled)
         self.body.addSpacing(4)
         self.buttons("应用设置")
+
+    def refresh_account(self):
+        fill_account_menu(self.account_menu, self.parent().service.auth, self.choose_account)
+
+    def choose_account(self, action):
+        self.account_action = action
+        self.reject()

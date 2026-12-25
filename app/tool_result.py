@@ -5,10 +5,20 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 
+@dataclass(frozen=True, slots=True)
+class PlanRequest:
+    """主模型重新选择一步操作。只包含可选工具名，不携带执行参数或权限。"""
+
+    names: tuple[str, ...]
+    today: str
+    instruction: str
+
+
 class Revision(NamedTuple):
     correction: str
     fallback: str
     lookup: dict | None = None
+    plan: PlanRequest | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +45,8 @@ class ToolResult:
 
     source: Source | None = field(default=None, repr=False)
     committed: bool = False
+    # 仅供补救流程使用。必要查询失败时直接说明原因，不让模型反复尝试同一操作。
+    recovery_error: str | None = field(default=None, repr=False)
 
     def __post_init__(self):
         if self.committed and not self.local_reply:
@@ -57,7 +69,12 @@ class ToolResult:
 
     @classmethod
     def from_payload(
-        cls, payload: dict, *, details: object | None = None, source: Source | None = None
+        cls,
+        payload: dict,
+        *,
+        details: object | None = None,
+        source: Source | None = None,
+        recovery_error: str | None = None,
     ) -> "ToolResult":
         """只序列化明确提供的公开数据，保留原有工具的 JSON 格式。"""
         if not isinstance(payload, dict):
@@ -68,6 +85,7 @@ class ToolResult:
             status=status,
             details=details,
             source=source,
+            recovery_error=recovery_error,
         )
 
     @classmethod

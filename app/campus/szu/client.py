@@ -5,12 +5,13 @@ import warnings
 from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import date
-from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from playwright.sync_api import BrowserContext, Error, TimeoutError, sync_playwright
+from playwright.sync_api import BrowserContext, Error, TimeoutError
 
-from .auth import CaptchaPrompt, Credentials, check_challenge, official_login, submit_form
+from .auth import CASLogin, CaptchaPrompt, Credentials
+from .browser import campus_browser
+from .session import restore_cookies, site_cookies
 from .parser import decode_html, parse_detail, parse_list
 from .schemas import (
     BOARD_HOME,
@@ -34,7 +35,7 @@ def _latest(items: list[NoticePreview], limit: int) -> list[NoticePreview]:
 
 
 class SZUNoticeClient:
-    """在同一个 with 块中复用浏览器会话。退出后不保存登录状态。"""
+    """浏览器仅在当前工作线程存活，认证服务负责会话的保存和恢复。"""
 
     def __init__(self, *, cancelled: Callable[[], bool] | None = None, headless: bool = False):
         self._cancelled = cancelled
@@ -50,18 +51,9 @@ class SZUNoticeClient:
     def __enter__(self):
         if self._context is not None:
             raise BoardError("客户端已打开。")
-        try:
-            engine = self._stack.enter_context(sync_playwright()).chromium
-            channel = None if Path(engine.executable_path).is_file() else "chrome"
-            browser = self._stack.enter_context(
-                engine.launch(channel=channel, headless=self._headless)
-            )
-            self._context = self._stack.enter_context(browser.new_context(accept_downloads=False))
-        except Error:
-            self._stack.close()
-            raise BoardError(
-                "无法打开浏览器。可安装 Chrome，或运行 uv run --extra szu python -m playwright install chromium"
-            ) from None
+        self._context = self._stack.enter_context(
+            campus_browser(headless=self._headless, error=BoardError)
+        )
         return self
 
     def __exit__(self, *_):
@@ -78,6 +70,16 @@ class SZUNoticeClient:
             raise BoardError("请在 with SZUNoticeClient() as client 中使用。")
         return self._context
 
+    def session_cookies(self):
+        return site_cookies(self._browser.cookies([BOARD_HOME]), BOARD_HOME)
+
+    def restore(self, session):
+        self._check_active()
+        restore_cookies(self._browser, BOARD_HOME, session)
+        # 不跟随登录跳转，直接校验首页是否为可用的公文列表。
+        parse_list(self._get(BOARD_HOME))
+        self._browser.new_page()
+
     def login(
         self,
         *,
@@ -88,7 +90,8 @@ class SZUNoticeClient:
         """每次最多提交一次。仅在确认已进入公文通后返回是否使用了指定凭据。"""
         self._check_active()
         context = self._browser
-        submitted = selected = False
+        cas = CASLogin(credentials, captcha, self._check_active)
+        selected = False
         try:
             page = context.new_page()
             page.set_default_timeout(5000)
@@ -108,17 +111,12 @@ class SZUNoticeClient:
                         and url.path.lower().startswith("/board/")
                         and tab.locator('a[href*="view.asp" i]').count()
                     ):
-                        return submitted
+                        return cas.submitted
                     if not credentials:
                         continue
-                    if tab == page and official_login(tab.url):
-                        if not submitted and tab.locator("form#pwdFromId:visible").count() == 1:
-                            self._check_active()
-                            submit_form(tab, credentials, captcha, self._check_active)
-                            submitted = True
-                        elif submitted:
-                            check_challenge(tab)
-                    elif (
+                    if tab == page and cas.handle(tab):
+                        continue
+                    if (
                         not selected
                         and url.scheme == "https"
                         and url.netloc in ("www1.szu.edu.cn", "www.szu.edu.cn")

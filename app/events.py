@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from app.db.history import ChatSummary
     from app.task_tools import TaskReview
+    from app.campus.szu.sports.reservations import Review as BookingReview
 
 
 class Kind(StrEnum):
@@ -19,6 +20,7 @@ class Kind(StrEnum):
     REVIEW = "answer.review"
     CONFIRM = "confirmation.requested"
     RESOLVED = "confirmation.resolved"
+    PAYMENT = "sports.payment_requested"
     NOTICE = "notice"
     COMPLETED = "turn.completed"
     FAILED = "turn.failed"
@@ -46,5 +48,7 @@ class Event:
     status: str = ""
     cached: bool = False
     request_id: str = ""
+    booking: "BookingReview | None" = field(default=None, repr=False)
+    payment_ref: str = field(default="", repr=False)
     review: "TaskReview | None" = field(default=None, repr=False)
     result: Result | None = field(default=None, repr=False)

@@ -15,9 +15,19 @@ def trace_line(event: Event):
             return f"[Tool Result] {event.tool} · {event.status}{cache}"
         case Kind.CONFIRM:
             return "[Confirm] 等待本人确认"
+        case Kind.PAYMENT:
+            return "[Payment] 请求打开校方支付界面"
         case Kind.RESOLVED:
             return f"[Confirm] {event.status}"
         case Kind.REVIEW:
+            if event.status == "booking":
+                return "[Review] 场馆操作依据不足，核对本轮工具记录"
+            if event.status == "plan":
+                return "[Review] 根据本轮查询结果重新选择工具"
+            if event.status == "fallback":
+                return "[Review] 未通过复核，使用本机结果"
+            if event.status:
+                return f"[Review] 需要修正 · {event.status}"
             return "[Review] 核对回答依据"
         case Kind.STARTED if event.status == "local":
             return "[Local] 本机处理"

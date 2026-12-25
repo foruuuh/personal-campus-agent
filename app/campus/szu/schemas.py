@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
+from app.campus.identity import SessionExpired
+
 BOARD_HOME = "https://www1.szu.edu.cn/board/"
 CATEGORIES = {
     "教务教学": "教务",
@@ -28,7 +30,7 @@ class BoardError(Exception):
     """可展示给用户的简短错误，不包含请求头、认证地址和页面内容。"""
 
 
-class LoginRequired(BoardError):
+class LoginRequired(BoardError, SessionExpired):
     """需要用户在学校的页面中完成认证。"""
 
 

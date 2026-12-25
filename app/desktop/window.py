@@ -1,6 +1,5 @@
 """桌面聊天与历史记录。每个会话独立恢复短期上下文。"""
 
-from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
@@ -19,6 +18,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QPushButton,
     QSizePolicy,
     QStackedWidget,
     QSystemTrayIcon,
@@ -27,12 +27,15 @@ from PySide6.QtWidgets import (
 )
 
 from app.desktop import dialogs
+from app.desktop.campus_account import CampusAccountController
 from app.desktop.long_term import Organizer
 from app.desktop.memory_panel import MemoryPanel
 from app.desktop.notice_panel import NoticePanel
 from app.desktop.runtime import TurnWorker
 from app.desktop.shuttle_panel import ShuttlePanel
+from app.desktop.sports_panel import SportsPanel
 from app.desktop.task_card import TaskCard
+from app.desktop.booking_card import BookingCard
 from app.desktop.task_panel import TaskPanel
 from app.desktop.theme import (
     COLORS,
@@ -89,6 +92,7 @@ class Window(QWidget):
         self.setMinimumSize(842, 606)
         apply_theme(self)
         self.pages = QStackedWidget()
+        self.campus_account = CampusAccountController(self)
         self.rail = self.sidebar()
         self.body = QVBoxLayout()
         self.body.setSpacing(0)
@@ -123,6 +127,7 @@ class Window(QWidget):
             )
         )
         self.body.addWidget(self.inbox_header)
+        self.body.addWidget(self.campus_account.message)
         self.tray = None
         self.alert = button(
             "bell",
@@ -150,6 +155,21 @@ class Window(QWidget):
         self.shuttle_timeout = QTimer(self, singleShot=True, interval=60_000)
         self.shuttle_timeout.timeout.connect(self.shuttle_alert.hide)
         self.body.addWidget(self.shuttle_alert)
+        self.booking_alert = button(
+            "basketball",
+            "体育场馆",
+            "查看场馆",
+            self.open_sports,
+            role="noticeAlert",
+            color=ACCENT,
+            size=16,
+        )
+        self.booking_alert.hide()
+        self.body.addWidget(self.booking_alert)
+        self.booking_poll = None
+        self.booking_timer = QTimer(self, interval=15000)
+        self.booking_timer.timeout.connect(self.check_bookings)
+        self.booking_timer.start()
         self.shuttle = ShuttlePanel(service.shuttle)
         self.shuttle.hide()
         self.shuttle.sidebar.connect(self.toggle_sidebar)
@@ -157,10 +177,18 @@ class Window(QWidget):
         self.shuttle.waiting.connect(self.shuttle_badge.setVisible)
         self.shuttle.alert.connect(self.show_shuttle_alert)
         self.body.addWidget(self.shuttle, 1)
+        self.sports = SportsPanel(service.sports)
+        self.sports.hide()
+        self.sports.sidebar.connect(self.toggle_sidebar)
+        self.sports.dismissed.connect(self.close_sports)
+        self.payment_window = None
+        self.sports.payment_requested.connect(self.open_payment)
+        self.sports.account_requested.connect(lambda: self.campus_account.menu(self.sports.account))
+        self.body.addWidget(self.sports, 1)
         self.content = QWidget()
-        self.content.setMaximumWidth(1024)
+        self.content.setMaximumWidth(988)
         column = QVBoxLayout(self.content)
-        column.setContentsMargins(30, 0, 27, 17)
+        column.setContentsMargins(28, 0, 25, 13)
         column.setSpacing(10)
         column.addWidget(self.pages, 3)
         self.status = label("", 13, ACCENT)
@@ -190,6 +218,9 @@ class Window(QWidget):
         self.notices.alerts.connect(self.show_alert)
         self.notices.dismissed.connect(self.close_notices)
         self.notices.stopped.connect(self.notices_stopped)
+        self.notices.account_requested.connect(
+            lambda: self.campus_account.menu(self.notices.account_btn)
+        )
         self.notices.hide()
         shadow(self.notices, 12, 3, 10)
         self.notice_dock = QVBoxLayout()
@@ -249,13 +280,18 @@ class Window(QWidget):
         masthead = QHBoxLayout(brand)
         masthead.setContentsMargins(20, 0, 12, 0)
         masthead.setSpacing(11)
-        masthead.addWidget(school_badge(44))
-        masthead.addWidget(label("校园助手", 21, bold=True))
+        masthead.addWidget(school_badge(38))
+        brand_name = QVBoxLayout()
+        brand_name.setSpacing(1)
+        brand_name.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        brand_name.addWidget(label("校园助手", 17, bold=True))
+        brand_name.addWidget(label("深圳大学", 11, MUTED))
+        masthead.addLayout(brand_name)
         masthead.addStretch()
         layout.addWidget(brand)
         column = QVBoxLayout()
-        column.setContentsMargins(14, 16, 14, 10)
-        column.setSpacing(4)
+        column.setContentsMargins(13, 14, 13, 12)
+        column.setSpacing(3)
         layout.addLayout(column, 1)
         self.new_btn = button(
             "plus-bold",
@@ -276,7 +312,7 @@ class Window(QWidget):
         column.addSpacing(8)
 
         def nav(symbol, name, tip, slot):
-            return button(symbol, name, tip, slot, role="nav", color=MUTED, size=21)
+            return button(symbol, name, tip, slot, role="nav", color=MUTED, size=19)
 
         def badge(control, text, role="badge"):
             line = QHBoxLayout(control)
@@ -299,28 +335,30 @@ class Window(QWidget):
         self.shuttle_btn = nav("bus", "荔园小巴", "查看实时地图和到站提醒", self.open_shuttle)
         self.shuttle_badge = badge(self.shuttle_btn, "等车中")
         self.shuttle_badge.hide()
+        self.sports_btn = nav(
+            "basketball", "体育场馆", "查看场馆、开放日期与场地余量", self.open_sports
+        )
         self.tasks_btn = nav(
             "check-circle", "正在做", "查看当前范围内的任务和进展", self.show_tasks
         )
         self.memory_btn = nav(
             "brain", "个人记忆", "查看来源、更正记忆和管理共享权限", self.show_memory
         )
-        self.memory_badge = badge(self.memory_btn, "画像")
-        for control in (
-            self.home_btn,
-            self.topic_btn,
-            self.notice_btn,
-            self.shuttle_btn,
-            self.tasks_btn,
-            self.memory_btn,
+        self.memory_badge = badge(self.memory_btn, "")
+        self.memory_badge.hide()
+        for group in (
+            (self.home_btn, self.topic_btn),
+            (self.notice_btn, self.shuttle_btn, self.sports_btn),
+            (self.tasks_btn, self.memory_btn),
         ):
-            column.addWidget(control)
-        column.addSpacing(8)
-        column.addWidget(QFrame(objectName="line"))
-        column.addSpacing(8)
+            for control in group:
+                column.addWidget(control)
+            column.addSpacing(4)
+            column.addWidget(QFrame(objectName="line"))
+            column.addSpacing(4)
         recent = QHBoxLayout()
-        recent.setContentsMargins(6, 0, 0, 0)
-        recent.addWidget(label("历史会话", 14, MUTED))
+        recent.setContentsMargins(10, 0, 0, 0)
+        recent.addWidget(label("历史会话", 12, MUTED, bold=True))
         recent.addStretch()
         recent.addWidget(
             button(
@@ -343,7 +381,7 @@ class Window(QWidget):
         self.search.installEventFilter(self)
         self.search.hide()
         column.addWidget(self.search)
-        self.no_history = label("暂无其他对话", 13, MUTED)
+        self.no_history = label("暂无其他对话", 12, MUTED)
         self.no_history.setContentsMargins(10, 4, 0, 0)
         column.addWidget(self.no_history)
         self.chats = QListWidget()
@@ -354,18 +392,26 @@ class Window(QWidget):
         self.chats.currentRowChanged.connect(self.switch)
         self.chats.itemClicked.connect(lambda _: self.focus_chat())
         column.addWidget(self.chats, 1)
-        self.settings_btn = nav("gear", "偏好设置", "设置本次运行的记忆选项", self.preferences)
-        column.addWidget(self.settings_btn)
-        column.addSpacing(2)
         column.addWidget(QFrame(objectName="line"))
-        column.addSpacing(2)
+        column.addSpacing(6)
         account = QHBoxLayout()
-        account.setContentsMargins(8, 0, 9, 0)
-        account.setSpacing(9)
-        account.addWidget(avatar("student", 27))
-        account.addWidget(label(f"同学 · {date.today().year}", 15))
-        account.addStretch()
-        account.addWidget(glyph("circle-fill", ACCENT, 12))
+        account.setContentsMargins(0, 0, 2, 0)
+        self.account_btn = QPushButton(objectName="nav")
+        self.account_btn.setAccessibleName("校园账号")
+        self.account_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.account_btn.clicked.connect(lambda: self.campus_account.menu(self.account_btn))
+        identity = QHBoxLayout(self.account_btn)
+        identity.setContentsMargins(8, 0, 10, 0)
+        identity.setSpacing(9)
+        identity.addWidget(avatar("student", 28))
+        identity.addWidget(label("校园账号", 14, bold=True))
+        identity.addStretch()
+        identity.addWidget(glyph("caret-down", MUTED, 14))
+        account.addWidget(self.account_btn, 1)
+        self.settings_btn = button(
+            "gear", "", "偏好设置  " + shortcut(","), self.preferences, color=MUTED
+        )
+        account.addWidget(self.settings_btn)
         column.addLayout(account)
         return rail
 
@@ -404,6 +450,63 @@ class Window(QWidget):
         self.shuttle_timeout.start()
         self.native_alert("荔园小巴", text, self.open_shuttle)
 
+    def check_bookings(self):
+        if self.closing:
+            return
+        if self.booking_poll is None:
+            self.booking_poll = self.service.sports.bookings.poll()
+        if self.booking_poll and self.booking_poll.done():
+            done, self.booking_poll = self.booking_poll, None
+            try:
+                alerts = done.result()
+            except Exception:
+                return  # 下次轮询再核实，无法核对校方状态时不发错误提醒。
+            if alerts:
+                text = "场馆预约即将开始  ·  " + "，".join(alerts)
+                self.booking_alert.setText(text)
+                self.booking_alert.show()
+                self.native_alert("体育场馆", text, self.open_sports)
+
+    def open_payment(self, reference):
+        if self.closing or not reference:
+            return
+        if self.payment_window:
+            self.payment_window.raise_()
+            self.payment_window.activateWindow()
+            return
+        from app.desktop.payment import PaymentDialog
+
+        dialog = PaymentDialog(self, self.service.sports.bookings, reference)
+        self.payment_window = dialog
+
+        def finished():
+            self.payment_window = None
+            dialog.deleteLater()
+            if not self.closing:
+                self.refresh()
+
+        dialog.finished.connect(finished)
+        dialog.open()
+
+    def open_sports(self):
+        self.booking_alert.hide()
+        if self.closing or not self.sports.isHidden():
+            return
+        self.close_search()
+        self.close_notices()
+        self.close_shuttle()
+        self.sports.open_page()
+        self.fit_chrome()
+        self.update_navigation()
+
+    def close_sports(self):
+        if self.sports.isHidden():
+            return
+        self.sports.leave()
+        self.fit_chrome()
+        self.update_navigation()
+        self.editor.setFocus()
+
     def open_shuttle(self):
         if self.closing:
             return
@@ -416,6 +519,7 @@ class Window(QWidget):
             return
         self.close_search()
         self.close_notices()
+        self.close_sports()
         self.shuttle.open_page()
         self.fit_chrome()
         self.update_navigation()
@@ -441,6 +545,7 @@ class Window(QWidget):
         self.notices.show_recommended()
 
     def toggle_notices(self):
+        self.close_sports()
         self.close_shuttle()
         if not self.notices.isHidden():
             self.close_notices()
@@ -470,16 +575,19 @@ class Window(QWidget):
     def update_navigation(self):
         active = not self.notices.isHidden()
         shuttle = not self.shuttle.isHidden()
-        main = self.page.session.scope.main and not active and not shuttle
+        sports = not self.sports.isHidden()
+        chatting = not (active or shuttle or sports)
+        main = self.page.session.scope.main and chatting
         for btn, symbol, selected in (
             (self.home_btn, "chat-circle", main),
             (
                 self.topic_btn,
                 "folder",
-                bool(self.page.session.scope.topic_id) and not active and not shuttle,
+                bool(self.page.session.scope.topic_id) and chatting,
             ),
             (self.notice_btn, "bell", active),
             (self.shuttle_btn, "bus", shuttle),
+            (self.sports_btn, "basketball", sports),
         ):
             btn.setProperty("active", selected)
             btn.setIcon(icon(symbol, ACCENT if selected else MUTED))
@@ -488,6 +596,7 @@ class Window(QWidget):
         self.home_dot.setVisible(main)
 
     def focus_chat(self):
+        self.close_sports()
         self.close_shuttle()
         if self.content.isHidden():
             self.close_notices()
@@ -546,11 +655,11 @@ class Window(QWidget):
                 size=21,
             )
         )
-        self.location = label("", 18, bold=True)
+        self.location = label("", 17, bold=True)
         row.addWidget(self.location)
         row.addSpacing(6)
         self.engine_state = label("", 13, role="modelState")
-        self.engine_state.setFixedHeight(30)
+        self.engine_state.setFixedHeight(25)
         row.addWidget(self.engine_state)
         row.addStretch()
         self.trace_btn = button(
@@ -663,7 +772,7 @@ class Window(QWidget):
 
     def composer(self):
         self.box = QFrame(objectName="composer")
-        shadow(self.box, 14, 3, 14)
+        shadow(self.box, 22, 5, 15)
         stack = QVBoxLayout(self.box)
         stack.setContentsMargins(0, 0, 0, 0)
         stack.setSpacing(0)
@@ -674,12 +783,12 @@ class Window(QWidget):
         self.editor.textChanged.connect(self.can_send)
         self.editor.installEventFilter(self)
         pad = QVBoxLayout()
-        pad.setContentsMargins(17, 13, 17, 9)
+        pad.setContentsMargins(15, 13, 15, 3)
         pad.addWidget(self.editor)
         stack.addLayout(pad)
         bar = QFrame(objectName="toolBar")
         tools = QHBoxLayout(bar)
-        tools.setContentsMargins(16, 10, 12, 10)
+        tools.setContentsMargins(14, 4, 12, 11)
         tools.setSpacing(9)
         self.commands = button(
             "terminal",
@@ -736,7 +845,7 @@ class Window(QWidget):
         self.stop.hide()
         self.skip.hide()
         for action in (self.send, self.stop, self.skip):
-            action.setFixedSize(40, 40)
+            action.setFixedSize(36, 36)
             tools.addWidget(action)
         stack.addWidget(bar)
         return self.box
@@ -756,11 +865,11 @@ class Window(QWidget):
             item.setText("  " + title if room >= 860 or item is self.trace_btn else "")
         opened = not self.notices.isHidden()
         narrow = opened and room < 960
-        map_open = not self.shuttle.isHidden()
-        self.chat_area.setVisible(not map_open)
-        self.chat_header.setVisible(not narrow and not map_open)
+        service_page = not self.shuttle.isHidden() or not self.sports.isHidden()
+        self.chat_area.setVisible(not service_page)
+        self.chat_header.setVisible(not narrow and not service_page)
         self.inbox_header.setVisible(narrow)
-        self.content.setVisible(not narrow and not map_open)
+        self.content.setVisible(not narrow and not service_page)
         if opened:
             width = min(400, max(348, int(room * 0.34)))
             self.notices.setFixedWidth(room - 38 if narrow else width)
@@ -768,8 +877,9 @@ class Window(QWidget):
             room -= width + 14
         else:
             self.notice_dock.setContentsMargins(0, 0, 0, 0)
-        inset = 43 if room > 820 else 16 if room > 715 else 0
+        inset = min(64, max(0, (room - 744) // 4))
         self.dock.setContentsMargins(inset, 0, inset, 0)
+        self.starters.setContentsMargins(inset, 0, inset, 0)
         self.count.setVisible(room >= 725)
         self.attachment.setVisible(not self.local)
 
@@ -777,8 +887,12 @@ class Window(QWidget):
         name = "本地模式" if self.local else self.model
         short = self.engine_state.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 116)
         state = "处理中" if busy else "已就绪" if self.local else "已配置"
-        self.engine_state.setText(f"●  {short} {state}")
-        self.engine_state.setToolTip(name)
+        self.engine_state.setText(f"{short}  ·  {state}" if busy else short)
+        if self.engine_state.property("busy") != busy:
+            self.engine_state.setProperty("busy", busy)
+            self.engine_state.style().unpolish(self.engine_state)
+            self.engine_state.style().polish(self.engine_state)
+        self.engine_state.setToolTip(f"{name} · {state}")
 
     def eventFilter(self, obj, event):
         if (
@@ -992,7 +1106,7 @@ class Window(QWidget):
         self.update_navigation()
         self.topic_count.setText(str(len(self.topics)))
         self.topic_count.setToolTip("已创建的专题数")
-        self.memory_badge.setVisible(not self.page.temporary)
+        self.topic_count.setVisible(bool(self.topics))
         self.share_btn.setEnabled(self.page.currentIndex() != 0 and not self.worker)
         self.page.model = None if self.local else self.model
         self.fit_chrome()
@@ -1156,6 +1270,8 @@ class Window(QWidget):
             if self.local or not self.extract:
                 self.organizer.learning.cancel()
             self.refresh()
+        elif panel.account_action:
+            self.campus_account.run(panel.account_action)
         panel.deleteLater()
 
     def trace(self):
@@ -1267,15 +1383,38 @@ class Window(QWidget):
                 self.receive(event.text)
             case Kind.TOOL_STARTED:
                 self.status.setText("正在使用工具…")
+            case Kind.PAYMENT:
+                self.open_payment(event.payment_ref)
             case Kind.REVIEW:
                 self.status.setText("正在核对回答依据…")
             case Kind.THINKING:
                 self.status.setText("正在思考…")
             case Kind.CONFIRM:
-                if event.review is not None:
+                if event.booking is not None:
+                    self.review_booking(event.booking, event.request_id)
+                elif event.review is not None:
                     self.review_tasks(event.review, event.request_id)
                 else:
                     self.approve(event)
+
+    def review_booking(self, review, request_id):
+        worker = self.worker
+        if not worker or self.closing or worker.isInterruptionRequested():
+            return
+        self.focus_chat()
+        self.page.discard_preview()
+        text = "请核对要取消的预约。" if review.cancel else "请核对场地、时段和费用。"
+        card = BookingCard(review)
+        self.show_review(text, card)
+
+        def decided(choice):
+            if worker is self.worker:
+                self.page.discard_preview()
+                self.status.setText("正在核对校方订单…" if choice else "未提交")
+                self.status.show()
+                worker.job.respond(request_id, choice)
+
+        card.decided.connect(decided)
 
     def review_tasks(self, review, request_id):
         worker = self.worker
@@ -1288,17 +1427,8 @@ class Window(QWidget):
         text = f"已识别出 {count} 条待办事项，确认时间和内容后即可加入{target}「正在做」。"
         if review.paused:
             text = f"已重新打开这 {count} 条待办，确认勾选的项目后即可加入{target}「正在做」。"
-        row = ReplyRow(text, "校园助手", model=self.page.model, question=self.page.last_question)
         card = TaskCard(review)
-        shadow(card, 12, 3, 12)
-        row.content.addWidget(card)
-        self.page.live = row
-        self.page.feed.insertWidget(self.page.feed.count() - 1, row)
-        self.page.bottom()
-        self.stop.hide()
-        self.send.show()
-        self.model_state(False)
-        self.status.hide()
+        self.show_review(text, card)
 
         def decided(selection):
             if worker is self.worker:
@@ -1310,6 +1440,18 @@ class Window(QWidget):
                 worker.job.respond(request_id, selection)
 
         card.decided.connect(decided)
+
+    def show_review(self, text, card):
+        row = ReplyRow(text, "校园助手", model=self.page.model, question=self.page.last_question)
+        shadow(card, 12, 3, 12)
+        row.content.addWidget(card)
+        self.page.live = row
+        self.page.feed.insertWidget(self.page.feed.count() - 1, row)
+        self.page.bottom()
+        self.stop.hide()
+        self.send.show()
+        self.model_state(False)
+        self.status.hide()
 
     def approve(self, event):
         if not self.closing and self.worker and not self.worker.isInterruptionRequested():
@@ -1373,13 +1515,17 @@ class Window(QWidget):
         self.editor.setFocus()
 
     def closeEvent(self, event):
+        self.booking_timer.stop()
+        if self.payment_window:
+            self.payment_window.reject()
         self.notices.restore_timer.stop()
+        self.sports.leave()
         self.shuttle.shutdown()
         if self.tray:
             self.tray.hide()
         if self.notices.active:
             self.closing = True
-            self.notices.stop()
+            self.notices.stop(clear_session=False)
         if self.worker:
             self.page.show_all()
         if self.worker is not None:

@@ -42,17 +42,25 @@ class AgentLoop:
 
         self.tools.executions.clear()
         corrected = False
+        plan = None
         executor = ToolExecutor(self.tools, checkpoint)
         context = list(messages)
         previous = None
         finish = False
         for step in range(self.max_tool_rounds + 1):
             checkpoint()
+            if plan and self.tools.executions:
+                last = self.tools.executions[-1].result
+                if last.is_error and last.recovery_error:
+                    self.tools.emit(Kind.REVIEW, status="fallback")
+                    return last.recovery_error
             at_limit = step == self.max_tool_rounds
             final_only = at_limit or finish or not self.tools.has_available_tools
             logger.info("\n[Agent Loop] 第 %d 次模型请求", step + 1)
             self.tools.emit(Kind.THINKING, text=str(step + 1))
-            reply = self.request(context, tool_choice="none" if final_only else "auto")
+            if plan and not final_only:
+                self.tools.emit(Kind.REVIEW, status="plan")
+            reply = self.request(context, tool_choice="none" if final_only else plan or "auto")
             checkpoint()
             calls = reply.get("tool_calls")
             if calls is None or calls == []:
@@ -63,10 +71,9 @@ class AgentLoop:
                     issue = self.tools.check_draft(text.strip())
                     checkpoint()
                     if issue:
-                        correction, fallback, lookup = issue
                         # 保留已执行的只读结果，丢弃草稿。写入、拒绝和授权变化均不可重放。
                         if (
-                            not correction
+                            not issue.correction
                             or corrected
                             or at_limit
                             or not self.tools.has_available_tools
@@ -76,16 +83,18 @@ class AgentLoop:
                                 for e in self.tools.executions
                             )
                         ):
-                            return fallback
+                            self.tools.emit(Kind.REVIEW, status="fallback")
+                            return issue.fallback
                         corrected = True
                         # 相同查询连续出现时曾要求直接回答。核验指出新问题后仍可补查其他来源。
                         finish = False
                         system = {
                             **context[0],
-                            "content": context[0]["content"] + "\n" + correction,
+                            "content": context[0]["content"] + "\n" + issue.correction,
                         }
                         context = [system, *context[1:]]
-                        if lookup:
+                        plan = issue.plan
+                        if lookup := issue.lookup:
                             # 独立审阅器提出的只读补查也必须经正常的权限、参数和执行记录路径。
                             batch = executor.execute_batch([lookup])
                             if batch.local_reply is not None:
@@ -103,6 +112,11 @@ class AgentLoop:
                 # 工具耗尽后仍需识别未知调用，保留上一项已完成操作的本机回执。
                 validate_calls(calls, self.tools)
                 raise AgentLoopError("已要求直接回答，模型仍要求调用工具")
+            # 查询可能只是其中一步。沿用相同的工具范围直到本轮得到回执或回答。
+            if plan:
+                selected = validate_calls(calls, self.tools)
+                if len(selected) != 1 or selected[0].function.name not in plan.names:
+                    raise AgentLoopError("重新规划的工具不在允许范围内。")
             batch = executor.execute_batch(calls)
             if batch.local_reply is not None:
                 return batch.local_reply

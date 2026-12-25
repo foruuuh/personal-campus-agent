@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.campus.szu.sports.models import SportsQuery
 from app.db.history import ChatScope
 from app.db.tasks import Priority, TaskDraft
 
@@ -179,7 +180,7 @@ class NoticeFocus(QueryFocus):
 Focus = TaskFocus | NoticeFocus
 
 
-HistoryTopic = Literal["tasks", "notices", "shuttle"]
+HistoryTopic = Literal["tasks", "notices", "shuttle", "sports"]
 
 
 class ShuttleFocus(Filters):
@@ -202,6 +203,7 @@ class TopicMemory(Filters):
     """只保存引用。序号按同会话允许回放的问答计数，不含被拒绝的原话。"""
 
     turns: dict[HistoryTopic, tuple[int, ...]] = Field(default_factory=dict)
+    sports: SportsQuery | None = None
     shuttle: ShuttleFocus | None = None
     marked_notice: str | None = None
     notice_list_turn: int | None = Field(default=None, ge=1)
@@ -436,6 +438,12 @@ class WorkingMemory:
 
     def instruction(self, tools, *, include_related=True, topics=()) -> str:
         hints = []
+        if (
+            (not topics or "sports" in topics)
+            and self.topics.sports
+            and tools.is_available("query_sports_venues")
+        ):
+            hints.append("场馆可用 query_sports_venues(previous=true) 沿用条件并重新核实余量。")
         if ("shuttle" in topics or (not topics and self.topics.shuttle)) and tools.is_available(
             "get_shuttle_location"
         ):

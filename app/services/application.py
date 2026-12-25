@@ -14,10 +14,12 @@ from app.db.history import INDEPENDENT, History
 from app.memory.background import BackgroundMemory
 from app.memory.consolidation import consolidate
 from app.memory.store import MemoryStore
+from app.services.auth import CampusAuthService
 from app.services.contracts import ReviewItem, StorageError
 from app.services.notices import NoticeService
 from app.services.records import HistoryService, LongTermService, SessionService, storage
 from app.services.shuttle import CampusShuttle
+from app.services.sports import SportsService
 
 
 class LearningService:
@@ -74,8 +76,10 @@ class CampusService:
         store = MemoryStore(sessions, owner)
         self.learning = LearningService(self._background, store)
         self.long_term = LongTermService(store)
-        self.notices = NoticeService(sessions, owner)
+        self.auth = CampusAuthService(sessions, owner)
+        self.notices = NoticeService(sessions, owner, self.auth)
         self.shuttle = CampusShuttle()
+        self.sports = SportsService(self.auth, sessions, owner)
         self._closed = False
         self._runs = {}
         self._lifecycle = Condition()
@@ -118,6 +122,7 @@ class CampusService:
         self.learning.close()
         self.shuttle.close()
         self.notices.close()
+        self.auth.close()
 
 
 @contextmanager

@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from app.campus.identity import Credentials
+
 if TYPE_CHECKING:
     from playwright.sync_api import Page
 
@@ -17,16 +19,31 @@ AUTH_PATH = "/authserver/login"
 CaptchaPrompt = Callable[[bytes], str | None]
 
 
-@dataclass(frozen=True, slots=True)
-class Credentials:
-    account: str = field(repr=False)
-    password: str = field(repr=False)
-    remember: bool = False
-
-
 def official_login(url: str) -> bool:
     target = urlsplit(url)
     return target.scheme == "https" and target.netloc == AUTH_HOST and target.path == AUTH_PATH
+
+
+@dataclass(slots=True)
+class CASLogin:
+    """单次校方认证。目标系统自行判断是否已成功进入，表单最多提交一次。"""
+
+    credentials: Credentials | None = field(repr=False)
+    captcha: CaptchaPrompt | None = field(repr=False)
+    check_active: Callable[[], None] = field(repr=False)
+    submitted: bool = field(default=False, init=False)
+
+    def handle(self, page: Page) -> bool:
+        """仅接管校方统一认证页，其他页面仍由业务客户端处理。"""
+        if self.credentials is None or not official_login(page.url):
+            return False
+        if self.submitted:
+            check_challenge(page)
+        elif page.locator("form#pwdFromId:visible").count() == 1:
+            self.check_active()
+            submit_form(page, self.credentials, self.captcha, self.check_active)
+            self.submitted = True
+        return True
 
 
 def submit_form(
@@ -56,7 +73,7 @@ def submit_form(
     code = form.locator("#captcha")
     if code.is_visible():
         if not captcha:
-            raise LoginRequired("学校要求验证码，请在公文通中点击立即同步。")
+            raise LoginRequired("学校要求验证码，请在应用里手动登录。")
         image = form.locator("#captchaImg")
         answer = captcha(image.screenshot(timeout=5000))
         if not answer:

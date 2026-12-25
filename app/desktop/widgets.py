@@ -107,6 +107,7 @@ class Starters(QWidget):
     def __init__(self, compose):
         super().__init__()
         self.local = None
+        self.campus = True
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 10, 0, 0)
         row = QHBoxLayout()
@@ -115,6 +116,8 @@ class Starters(QWidget):
         self.buttons = [Suggestion(compose) for _ in range(3)]
         for item in self.buttons:
             row.addWidget(item)
+        self.cycle = button("arrows-clockwise", "", "换一组建议", self.swap, color=MUTED, size=17)
+        row.addWidget(self.cycle)
         row.addStretch()
         column.addLayout(row)
         column.addStretch(1)
@@ -123,19 +126,32 @@ class Starters(QWidget):
         if self.local == local:
             return
         self.local = local
-        options = (
-            [
+        self.cycle.setVisible(not local)
+        self.populate()
+
+    def swap(self):
+        self.campus = not self.campus
+        self.populate()
+
+    def populate(self):
+        if self.local:
+            options = [
                 ("identification-card", "个人资料", "/profile"),
                 ("clock", "学习偏好", "/prefs"),
                 ("terminal", "本地命令", "/help"),
             ]
-            if local
-            else [
+        elif self.campus:
+            options = [
+                ("check-circle", "本周待办", "帮我看看本周还有哪些待办，按截止时间排一下。"),
+                ("bell", "公文速览", "最近有哪些值得关注的公文？帮我简要整理一下。"),
+                ("basketball", "查场地", "帮我查一下今天还有哪些可预约的运动场地。"),
+            ]
+        else:
+            options = [
                 ("calendar-check", "制定学习计划", "帮我制定一周的学习计划。我的目标是"),
                 ("book-open", "讲解知识点", "请用一个具体的例子，帮我理解"),
                 ("brain", "记录学习偏好", "请记住我的长期学习习惯："),
             ]
-        )
         for item, option in zip(self.buttons, options, strict=True):
             item.configure(*option)
 
@@ -150,10 +166,10 @@ class Welcome(QWidget):
         column.addStretch(3)
         art = QSvgWidget(str(HERE / "welcome.svg"))
         art.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        art.setMinimumHeight(60)
-        art.setMaximumHeight(112)
+        art.setMinimumHeight(76)
+        art.setMaximumHeight(120)
         art.renderer().setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
-        column.addWidget(art, 2)
+        column.addWidget(art, 3)
         column.addSpacing(12)
         self.greeting = label("", 29, bold=True)
         column.addWidget(self.greeting, 0, center)
@@ -262,9 +278,9 @@ class ReplyRow(QWidget):
         self.question = question
         local = sender == "本机" or error
         self.box = QVBoxLayout(self)
-        align = 0 if local else 44
+        align = 0 if local else 40
         self.box.setContentsMargins(1, 0, align, 0)
-        self.box.setSpacing(7)
+        self.box.setSpacing(5)
         head = QHBoxLayout()
         head.setSpacing(9)
         if local:
@@ -272,25 +288,20 @@ class ReplyRow(QWidget):
                 glyph("warning-circle" if error else "terminal", DANGER if error else MUTED, 19)
             )
         else:
-            head.addWidget(school_badge(35))
+            head.addWidget(school_badge(31))
         head.addWidget(
             label(sender, 14 if local else CHAT_FONT_PX, MUTED if local else INK, bold=True)
         )
-        if not local:
-            badge = label("AI Agent", 12, bold=True, role="agentTag")
-            badge.setFixedHeight(22)
-            head.addWidget(badge)
-            if model:
-                info = label("", 12, role="modelName")
-                info.setText(info.fontMetrics().elidedText(model, Qt.TextElideMode.ElideRight, 130))
-                info.setToolTip(model)
-                info.setFixedHeight(22)
-                head.addWidget(info)
+        if not local and model:
+            info = label("", 12, MUTED)
+            info.setText(info.fontMetrics().elidedText(model, Qt.TextElideMode.ElideRight, 124))
+            info.setToolTip(model)
+            head.addWidget(info)
         head.addStretch()
         self.actions = []
 
         def action(name, tip, slot):
-            item = button(name, "", tip, slot, color=MUTED, size=19)
+            item = button(name, "", tip, slot, color=MUTED, size=17)
             item.setFixedSize(28, 28)
             head.addWidget(item)
             self.actions.append(item)
@@ -379,9 +390,9 @@ def question_row(text):
     bubble = label(text, CHAT_FONT_PX, role="question")
     bubble.setWordWrap(True)
     width = max(bubble.fontMetrics().horizontalAdvance(s) for s in text.split("\n"))
-    bubble.setMaximumWidth(min(660, width + 43))
+    bubble.setMaximumWidth(min(660, width + 39))
     if width <= 418 and "\n" not in text:
-        bubble.setFixedHeight(bubble.fontMetrics().height() + 26)
+        bubble.setFixedHeight(bubble.fontMetrics().height() + 22)
     bubble.setMinimumWidth(0)
     bubble.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     layout.addStretch(0)
@@ -426,7 +437,7 @@ class ChatPage(QStackedWidget):
         self.last_question = ""
         self.day = None
         self.first_date = self.last_date = None
-        self.feed.setSpacing(26)
+        self.feed.setSpacing(23)
         self.older = QPushButton("查看更早的消息")
         self.older.setObjectName("subtle")
         self.older.hide()

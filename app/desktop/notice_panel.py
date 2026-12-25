@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.desktop.dialogs import Panel
-from app.desktop.notice_account import LoginDialog, VerificationDialog
+from app.desktop.campus_account import LoginDialog, VerificationDialog
 from app.desktop.theme import ACCENT, DANGER, INK, MUTED, glyph, icon, label
 from app.desktop.theme import COLORS as THEME
 from app.desktop.widgets import button
@@ -145,6 +145,7 @@ class NoticePanel(QFrame):
     unread_changed = Signal(int)
     dismissed = Signal()
     stopped = Signal()
+    account_requested = Signal()
 
     notice_event = Signal(object)
 
@@ -156,7 +157,7 @@ class NoticePanel(QFrame):
         super().__init__()
         self.setObjectName("noticePanel")
         self.inbox = inbox
-        self.notice_event.connect(self.on_notice_event)
+        self.notice_event.connect(self.on_notice_event, Qt.ConnectionType.QueuedConnection)
         self.inbox.listener = self.notice_event.emit
         self.background = False
         self.requested_item = None
@@ -185,10 +186,8 @@ class NoticePanel(QFrame):
         header.addWidget(chip("深圳大学"))
         header.addStretch()
         self.account_btn = button(
-            "user-circle", "", "账号与登录", self.account, color=MUTED, size=18
+            "user-circle", "", "校园账号", self.account_requested.emit, color=MUTED, size=18
         )
-        if self.prefs.remembered:
-            self.account_btn.setToolTip("已记住登录信息 · 更新账号与密码")
         header.addWidget(self.account_btn)
         self.options = button("sliders-horizontal", "", "同步选项", self.menu, color=MUTED, size=17)
         header.addWidget(self.options)
@@ -442,7 +441,8 @@ class NoticePanel(QFrame):
         self.login.setVisible(empty)
         if empty:
             self.blank_title.setText("同步深大公文通")
-            self.blank_help.setText("使用深大统一身份认证登录，\n在后台同步六个栏目的通知。")
+            self.blank_help.setText("在后台同步六个栏目的通知。")
+            self.login.setText("  立即同步" if self.inbox.ready else "  登录并同步")
         elif not items and self.tabs.checkedId() == 3:
             self.blank_title.setText(
                 "暂无匹配的推荐" if self.prefs.personalized else "个性化推荐已关闭"
@@ -593,44 +593,17 @@ class NoticePanel(QFrame):
         self.request()
 
     def ask_login(self):
-        return LoginDialog(self, remembered=bool(self.prefs.remembered)).ask()
+        return LoginDialog(self, remembered=self.prefs.remembered).ask()
 
-    def account(self):
-        if self.busy:
-            return
-        self.timer.stop()
-        self.restore_timer.stop()
-        credentials = self.ask_login()
-        if credentials:
-            self.request(credentials=credentials)
-        else:
-            self.update_schedule()
-            if self.inbox.should_restore(self.prefs):
-                self.restore_timer.start(500)
-
-    def account_changed(self, saved, warning):
+    def account_changed(self, warning):
         self.warning = warning
         try:
             self.prefs = self.inbox.options()
         except StorageError:
             self.warning = "暂时无法读取登录设置，请重新打开收件箱。"
-        self.account_btn.setToolTip("已记住登录信息 · 更新账号与密码" if saved else "账号与登录")
-
-    def forget(self):
-        if (
-            QMessageBox.question(
-                self,
-                "退出深大公文通",
-                "结束后台会话并从系统凭据存储删除登录信息？本地公文和已读状态将保留。",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel,
-            )
-            == QMessageBox.StandardButton.Yes
-        ):
-            self.request(forget=True)
 
     def signed_out(self):
-        self.account_changed(False, "")
+        self.account_changed("")
         self.update_schedule()
         self.set_busy(False)
         self.notify("已退出并清除登录信息，本地公文已保留。")
@@ -654,7 +627,8 @@ class NoticePanel(QFrame):
         dialog.open()
 
     def restore_schedule(self):
-        if self.inbox.should_restore(self.prefs):
+        # 退出后可以保留密码。仅有密码时不启动同步，也不弹出登录框。
+        if self.inbox.should_restore(self.prefs) and not self.inbox.needs_login(self.prefs):
             self.request(reuse_only=True)
 
     def settings(self):
@@ -744,7 +718,7 @@ class NoticePanel(QFrame):
             case NoticeKind.VERIFY:
                 self.verify(event.data, event.request_id)
             case NoticeKind.ACCOUNT:
-                self.account_changed(event.data, event.text)
+                self.account_changed(event.text)
             case NoticeKind.COMPLETE:
                 self.completed(event.data, peek=event.peek)
             case NoticeKind.FAILED:
@@ -761,17 +735,11 @@ class NoticePanel(QFrame):
 
     def menu(self):
         menu = QMenu(self)
-        menu.addAction("账号与登录…", self.account)
-        if self.prefs.remembered:
-            menu.addAction("退出并忘记账号密码…", self.forget)
-        menu.addSeparator()
         menu.addAction("同步与提醒…", self.settings)
         if not self.current:
             menu.addAction("重新检查首页和所有栏目", lambda: self.request(refresh=True))
         else:
             menu.addAction("刷新正文", self.refresh_detail)
-        if self.inbox.ready:
-            menu.addAction("结束后台会话", self.stop)
         menu.exec(self.options.mapToGlobal(self.options.rect().bottomRight()))
         menu.deleteLater()
 
@@ -782,13 +750,12 @@ class NoticePanel(QFrame):
         refresh=False,
         reuse_only=False,
         credentials=None,
-        forget=False,
         peek=False,
     ):
         if self.busy or self.stopping:
             return
         self.restore_timer.stop()
-        if not (credentials or forget or reuse_only) and self.inbox.needs_login(self.prefs):
+        if not (credentials or reuse_only) and self.inbox.needs_login(self.prefs):
             credentials = self.ask_login()
             if not credentials:
                 return
@@ -802,7 +769,6 @@ class NoticePanel(QFrame):
                 refresh,
                 reuse_only,
                 credentials,
-                forget,
                 peek=peek,
             )
         )
@@ -812,7 +778,7 @@ class NoticePanel(QFrame):
             return
         self.requested_item = item
         self.set_busy(True)
-        self.notify("正在清除登录信息…" if forget else "正在连接深大公文通…")
+        self.notify("正在连接深大公文通…")
 
     def set_busy(self, busy):
         self.busy = busy
@@ -863,7 +829,7 @@ class NoticePanel(QFrame):
         if self.warning:
             self.notify(self.warning, error=True)
 
-    def stop(self):
+    def stop(self, *, clear_session=True):
         self.restore_timer.stop()
         if self.verification:
             self.verification.reject()
@@ -872,10 +838,11 @@ class NoticePanel(QFrame):
             self.stopping = True
             self.set_busy(True)
             self.notify("正在结束后台会话…")
-            self.inbox.stop()
+            self.inbox.stop(clear_session=clear_session)
 
     def finished(self):
         self.stopping = False
+        self.account_changed("")
         self.update_schedule()
         self.set_busy(False)
         self.notify()

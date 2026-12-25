@@ -28,7 +28,6 @@ class InboxOptions:
     personalized: bool = True
     desktop_alerts: bool = False
     last_sync: datetime | None = None
-    login_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -93,18 +92,7 @@ class NoticeInbox:
             if not row:
                 return InboxOptions()
             stamp = row.last_sync.replace(tzinfo=UTC).astimezone() if row.last_sync else None
-            return InboxOptions(
-                row.interval, row.personalized, row.desktop_alerts, stamp, row.login_ref
-            )
-
-    def set_login_ref(self, ref: str | None):
-        with self.sessions.begin() as db:
-            stmt = insert(Settings).values(owner_id=self.owner_id, login_ref=ref)
-            db.execute(
-                stmt.on_conflict_do_update(
-                    index_elements=[Settings.owner_id], set_={"login_ref": ref}
-                )
-            )
+            return InboxOptions(row.interval, row.personalized, row.desktop_alerts, stamp)
 
     def configure(self, *, interval: int, personalized: bool, desktop_alerts: bool):
         if interval not in INTERVALS:

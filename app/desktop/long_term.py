@@ -18,7 +18,8 @@ class Organizer:
 
     def tick(self):
         count = self.learning.pending_count
-        self.window.memory_badge.setText(f"待审 {count}" if count else "画像")
+        self.window.memory_badge.setText(f"待审 {count}" if count else "")
+        self.window.memory_badge.setVisible(bool(count))
         if (
             self.window.worker
             or not self.window.extract
