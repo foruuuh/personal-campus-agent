@@ -10,6 +10,8 @@ from app.campus.szu.schemas import DetailFetch
 from app.campus.szu.shuttle import ShuttleService, ShuttleWatch, register_shuttle_tools
 from app.campus.szu.sports.tools import register_sports_tool, register_booking_tools
 from app.context_manager import ContextManager
+from app.knowledge.catalog import source_line
+from app.knowledge.tools import guide_evidence, register_knowledge_tool
 from app.memory import Extraction, MemoryAgent, MemoryManager
 from app.memory.agent import SemanticRequest
 from app.memory.background import LearningJob, LearningSource
@@ -68,6 +70,8 @@ def create_agent(
         context = ContextManager(turn, auto_recall=auto_recall)
         tasks = TaskTurn(turn, question, review_tasks) if memory.board else None
         notice_tools = register_notice_tool(turn, refresh_notices, fetch_notice_detail)
+        if not memory.temporary:
+            register_knowledge_tool(turn.tools, turn.working)
         if sports_lookup and memory.personal_mode and not memory.temporary:
             register_sports_tool(turn.tools, sports_lookup, turn.working)
             if sports_bookings:
@@ -93,18 +97,38 @@ def create_agent(
             if memory.context.warning:
                 notify(memory.context.warning)
 
-            if memory.personal_mode and not memory.temporary:
-                review = AnswerReview(
-                    turn.tools,
-                    prompt,
-                    turn.today,
-                    # 可执行变更时，即使只返回了文字，也要防止口头出卡或虚构回执。
-                    required=turn.tools.has_change_tools,
-                    evidence=notice_tools.evidence if notice_tools else None,
-                    default_notice_position=notice_tools.default_position if notice_tools else None,
+            personal = memory.personal_mode and not memory.temporary
+
+            def evidence():
+                extra = notice_tools.evidence() if personal and notice_tools else []
+                if (
+                    context.previous_guides
+                    and turn.use_history
+                    and not turn.tools.executions
+                    and turn.tools.is_available("search_campus_guides")
+                    and turn.permissions.current()
+                ):
+                    extra.extend(guide_evidence(context.previous_guides))
+                return extra
+
+            review = AnswerReview(
+                turn.tools,
+                prompt,
+                turn.today,
+                required=(personal and turn.tools.has_change_tools)
+                or bool(context.previous_guides),
+                evidence=evidence,
+                default_notice_position=notice_tools.default_position if notice_tools else None,
+            )
+
+            def needs_review():
+                # 逐次确认模式下，公开指南也需核对出处。不打开个人数据权限。
+                return review.enabled and (
+                    personal or bool(context.previous_guides) or "guides" in turn.working.touched
                 )
-                turn.tools.check_draft = review
-                turn.tools.hold_preview = lambda: review.enabled
+
+            turn.tools.check_draft = lambda text: review(text) if needs_review() else None
+            turn.tools.hold_preview = needs_review
 
             if on_delta is None:
                 return generate_reply(prompt, tools=turn.tools)
@@ -129,6 +153,9 @@ def create_agent(
                 tasks.remember_options(answer)
             if notice_tools and turn.tools.local_reply is None:
                 answer = notice_tools.render(answer, review.citations if review else None)
+            if review and review.guide_codes and turn.tools.local_reply is None:
+                answer += "\n\n" + source_line(review.guide_codes)
+                turn.working.touched.add("guides")
             if turn.tools.receipt:
                 answer = turn.tools.receipt + (
                     "\n" + turn.write_summary if turn.write_summary else ""

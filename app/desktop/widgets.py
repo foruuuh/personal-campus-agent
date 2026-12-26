@@ -33,7 +33,7 @@ from app.desktop.activity import LiveActivity, fade
 from app.desktop.cards import TASK_OPERATIONS, result_cards, TaskToggle
 from app.desktop.reply_blocks import NoticeCard
 from app.services.contracts import TaskPreview, SportsPreview
-from app.desktop.reply_blocks import AnswerTable, ToolDisclosure, reply_blocks
+from app.desktop.reply_blocks import AnswerTable, ToolDisclosure, guide_footer, reply_blocks
 from app.desktop.schedule import ScheduleCard, parse_schedule, scheduled_sport
 from app.desktop.theme import (
     ACCENT,
@@ -393,10 +393,14 @@ class ReplyRow(QWidget):
         if not local or error:
             self.sync_steps()
         if local:
-            self.body = label(text, CHAT_FONT_PX, DANGER if error else INK)
+            content, _, last = text.rpartition("\n\n")
+            footer = guide_footer(last) if content and not error else None
+            self.body = label(content if footer else text, CHAT_FONT_PX, DANGER if error else INK)
             self.body.setWordWrap(True)
             selectable(self.body)
             self.content.addWidget(self.body)
+            if footer:
+                self.content.addWidget(footer)
         else:
             self.body = RichAnswer("")
             self.content.addWidget(self.body)

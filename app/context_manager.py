@@ -2,6 +2,7 @@
 
 from pydantic import Field
 
+from app.knowledge.catalog import linked_guides, without_footer
 from app.memory import portrait
 from app.memory.schemas import MemorySchema, ProfileText
 from app.memory.tools import MemoryTurn
@@ -10,7 +11,7 @@ from app.working_memory import HistoryTopic, NoticeFocus, TopicMemory
 
 
 class OperationQuery(MemorySchema):
-    topics: list[HistoryTopic] = Field(min_length=1, max_length=4)
+    topics: list[HistoryTopic] = Field(min_length=1, max_length=5)
     terms: list[ProfileText] = Field(default_factory=list, max_length=5)
 
 
@@ -19,6 +20,7 @@ class ContextManager:
         self.turn = turn
         self.memory = turn.memory
         self.auto_recall = auto_recall
+        self.previous_guides: tuple[str, ...] = ()
 
     def prepare(self, messages):
         prepared = self.turn.prepare_messages(messages, auto_recall=self.auto_recall)
@@ -26,7 +28,7 @@ class ContextManager:
             self.turn.tools.register(
                 Tool(
                     "recall_operations",
-                    "切换话题后按领域、名称找回当前会话展示过的公文、待办、小巴或场馆操作。历史摘录仅用于定位，最新状态请调用对应工具。",
+                    "按主题、名称找回本会话展示过的公文、待办、小巴、场馆或办事指南。历史摘录用于定位，最新状态请调用对应工具。",
                     OperationQuery,
                     self.recall_operations,
                     reusable=True,
@@ -52,7 +54,7 @@ class ContextManager:
                 {
                     "date": pair.day.isoformat(),
                     "user": pair.question[:240],
-                    "assistant": pair.answer[:600],
+                    "assistant": without_footer(pair.answer)[:600],
                 }
             )
             used.add(n)
@@ -73,6 +75,12 @@ class ContextManager:
             f"\n【本轮本机日期】今天是{today}，星期{'一二三四五六日'[today.weekday()]}。"
             "历史中的相对时间按消息当日理解。"
         )
+        if turn.tools.is_available("search_campus_guides"):
+            instruction += (
+                "深大图书馆借还和续借用 search_campus_guides 核对。追问结合上文查适用条款。"
+                "按公开依据简短作答，区分建议时间与承诺时限。查不到的原因和个人状态如实说明。"
+                "本机会自动附上来源，正文无需列来源或编号。"
+            )
         if turn.tools.is_available("book_sports_venue"):
             instruction += (
                 "查场馆时按需核实余量或报价。只有用户委托预约或取消才发起操作，"
@@ -115,13 +123,26 @@ class ContextManager:
             {**current[0], "content": current[0]["content"] + instruction},
             *current[1:],
         ]
-        return self.memory.compose(
+        prompt = self.memory.compose(
             current,
             turn.tools.schemas(),
             include=include_history,
             before_last=before_last,
             today=today,
         )
+        # 仅给复核器重读紧邻一轮的引用，不把历史网页片段塞入每次聊天请求。
+        if (
+            include_history
+            and turn.tools.is_available("search_campus_guides")
+            and len(prompt) > 2
+            and prompt[-2]["role"] == "assistant"
+        ):
+            footer = prompt[-2]["content"].rpartition("\n\n")[-1]
+            self.previous_guides = tuple(g.code for g in linked_guides(footer))
+        return [
+            {**m, "content": without_footer(m["content"])} if m["role"] == "assistant" else m
+            for m in prompt
+        ]
 
     def finish(self, answer: str) -> str:
         turn = self.turn

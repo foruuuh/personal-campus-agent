@@ -108,8 +108,17 @@ def tint(item, color, background="transparent", extra=""):
     item.setStyleSheet(f"color:{tone(color)};background:{tone(background)};{extra}")
 
 
+def tint_links(item, markup):
+    item.setProperty("linkMarkup", markup)
+    item.setText(
+        f"<style>a {{ color: {COLORS['accent']}; text-decoration: none; }}</style>{markup}"
+    )
+
+
 def _recolor(window):
     for item in window.findChildren(QLabel):
+        if markup := item.property("linkMarkup"):
+            tint_links(item, markup)
         if shades := item.property("tones"):
             tint(item, *shades)
         if g := item.property("glyph"):

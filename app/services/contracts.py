@@ -23,6 +23,7 @@ from app.db.models import EDUCATION_LABELS
 from app.db.portrait import BASIS, CATEGORIES, SCENES, STYLES, display
 from app.db.tasks import PRIORITY, STATUS, TaskConflict, TaskDraft, deadline, describe, title_key
 from app.events import Event, Kind, Result, TaskPreview, SportsPreview, ShuttlePreview
+from app.knowledge.catalog import linked_guides
 from app.memory.receipts import LABELS
 from app.memory.store import CORE_LIMIT, Options
 from app.task_tools import TaskReview
@@ -54,6 +55,7 @@ __all__ = [
     "SCENES",
     "STYLES",
     "display",
+    "linked_guides",
     "SharePolicy",
     "StaleClaim",
     "EDUCATION_LABELS",

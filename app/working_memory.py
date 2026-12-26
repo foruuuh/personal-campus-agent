@@ -180,7 +180,7 @@ class NoticeFocus(QueryFocus):
 Focus = TaskFocus | NoticeFocus
 
 
-HistoryTopic = Literal["tasks", "notices", "shuttle", "sports"]
+HistoryTopic = Literal["tasks", "notices", "shuttle", "sports", "guides"]
 
 
 class ShuttleFocus(Filters):

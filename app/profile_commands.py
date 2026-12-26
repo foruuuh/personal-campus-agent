@@ -6,11 +6,13 @@ from shlex import split
 from app.campus.szu.query import local_notices
 from app.db.models import EDUCATION_LABELS
 from app.db.portrait import BASIS, CATEGORIES, SCENES, display
+from app.knowledge.tools import local_search
 from app.memory import MemoryManager
 from app.memory.dates import parse_day
 from app.task_tools import task_list
 
 HELP = """本地命令
+/knowledge 关键词               在本机查图书馆借还与续借指南
 /notices [讲座] [本周] [未读] [推荐] [关键词]    在本机查询公文通
 /tasks [今天|本周|含已完成]      查看当前范围的已确认任务，默认列出未完成任务
 /portrait                       查看动态画像与依据数量
@@ -94,6 +96,8 @@ def _prefs(memory: MemoryManager, args: list[str], today: date, confirm) -> str:
 
 def local_command(memory: MemoryManager, line: str, *, today: date, confirm) -> str:
     command, *args = split(line)
+    if command == "/knowledge":
+        return local_search(" ".join(args))
     if command in ("/tasks", "/notices"):
         # 用户即将看到另一张仅本机可见的清单，不能再用旧清单解析序号。
         memory.focus = memory.related = None

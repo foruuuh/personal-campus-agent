@@ -14,7 +14,7 @@ def main():
     parser.add_argument(
         "--local",
         action="store_true",
-        help="仅使用本地命令查询待办和公文、管理资料与偏好，无需模型密钥",
+        help="使用本地命令查图书馆指南、待办和公文，也能管理资料与偏好，无需模型密钥",
     )
     parser.add_argument(
         "--no-recall", action="store_true", help="关闭自动检索，保留模型主动调用记忆工具的能力"
@@ -67,6 +67,7 @@ def chat_loop(session, args):
             print("自动提取已关闭，仍可明确要求保存。")
         print("/clear  清空短期对话，保留本地资料")
     print("/portrait  查看动态画像")
+    print("/knowledge 查询本地图书馆指南")
     print("/notices   查询本地公文通")
     print("/tasks  查看已确认的任务和进展")
     print("/help   本地命令、个人资料和学习偏好")
@@ -154,7 +155,10 @@ def chat_loop(session, args):
         if result.local or result.failed:
             print(result.answer)
             continue
-        if preview.strip() != result.answer.strip():
+        if preview.strip() and result.answer.startswith(preview.strip() + "\n\n"):
+            # 已流式显示通过核对的正文，后续只输出本机附加的来源或回执。
+            print(result.answer[len(preview.strip()) :].lstrip("\n"))
+        elif preview.strip() != result.answer.strip():
             print(f"\n校园助手：{result.answer}")
         covered = session.covered
         print(

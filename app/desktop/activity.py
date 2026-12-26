@@ -18,6 +18,7 @@ from app.desktop.theme import ACCENT, COLORS, MUTED, glyph, icon, label, school_
 from app.services.contracts import ShuttlePreview, SportsPreview, TaskPreview
 
 NAMES = {
+    "search_campus_guides": "检索深大图书馆指南",
     "list_tasks": "查看待办",
     "task_history": "查看任务历史",
     "read_task_source": "读取任务来源",
@@ -106,6 +107,9 @@ def fade(widget):
 
 def summary(events):
     if all(e.status in ("ok", "empty") for e in events):
+        if events and all(e.tool == "search_campus_guides" for e in events):
+            found = any(e.item_count for e in events)
+            return ("已查阅图书馆指南" if found else "未找到相关指南"), "book-open"
         if all(e.tool in ("search_szu_notices", "get_notice_detail") for e in events):
             return "已查阅公文通", "check-circle"
         if len(events) == 1 and events[0].tool == "list_tasks":

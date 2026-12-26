@@ -20,8 +20,9 @@ from PySide6.QtWidgets import (
 from app.desktop.menus import selectable
 from app.desktop.cards import TaskToggle
 from app.desktop.activity import ToolDisclosure as ToolDisclosure
-from app.desktop.theme import ACCENT, CHAT_FONT_PX, COLORS, INK, MUTED, glyph, label
+from app.desktop.theme import ACCENT, CHAT_FONT_PX, COLORS, INK, MUTED, glyph, label, tint_links
 from app.services import StorageError
+from app.services.contracts import linked_guides
 
 _MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable("table")
 _LINK = re.compile(r"https://\S+")
@@ -225,6 +226,34 @@ def _source(raw, items):
     return None
 
 
+def guide_footer(raw):
+    guides = linked_guides(raw)
+    if not guides:
+        return None
+    row = QWidget(objectName="guideSources")
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(0, 2, 0, 2)
+    layout.setSpacing(8)
+    layout.addWidget(glyph("book-open", size=16), 0, _ALIGN.AlignTop)
+    links = label("", size=13, color=MUTED)
+    links.setTextFormat(Qt.TextFormat.RichText)
+    links.setWordWrap(True)
+    links.setTextInteractionFlags(
+        Qt.TextInteractionFlag.LinksAccessibleByMouse
+        | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+    )
+    tint_links(
+        links, "深大图书馆　" + "　".join(f'<a href="{g.url}">{g.title} ↗</a>' for g in guides)
+    )
+    links.linkActivated.connect(
+        lambda url: QDesktopServices.openUrl(QUrl(url))
+        if any(g.url == url for g in guides)
+        else None
+    )
+    layout.addWidget(links, 1)
+    return row
+
+
 def _quote(raw):
     row = QWidget()
     line = QHBoxLayout(row)
@@ -257,6 +286,8 @@ def reply_blocks(text, lookup=None, tasks=()):
             component = None
             if child.type == "table":
                 component = _table(child, tasks)
+            elif child.type == "paragraph" and (footer := guide_footer(raw)):
+                component = footer
             elif child.type == "blockquote" and len(child.children) == 1:
                 inner = child.children[0]
                 if inner.type == "paragraph" and len(inner.children[0].children) == 1:

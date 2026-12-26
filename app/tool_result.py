@@ -31,6 +31,7 @@ class Source:
     title: str
     fields: tuple[str, ...] = field(repr=False)
     body: str = field(default="", repr=False)
+    code: str = ""
 
     def supports(self, quote: str) -> bool:
         return bool(quote.strip()) and any(quote in value for value in (*self.fields, self.body))
@@ -54,6 +55,8 @@ class ToolResult:
     preview: Preview | None = field(default=None, repr=False)
     # 依次降低明细粒度。保留完整结果，不能将 details 或本地 UI 数据当作摘要。
     compact: tuple[str, ...] = field(default=(), repr=False)
+    # 一次检索可返回不同页面，引用必须配对到本次实际提供的片段。
+    references: tuple[Source, ...] = field(default=(), repr=False)
 
     def __post_init__(self):
         if self.committed and not self.local_reply:
@@ -85,6 +88,7 @@ class ToolResult:
         item_count: int | None = None,
         preview: Preview | None = None,
         compact: tuple[dict, ...] = (),
+        references: tuple[Source, ...] = (),
     ) -> "ToolResult":
         """只序列化明确提供的公开数据，保留原有工具的 JSON 格式。"""
         if not isinstance(payload, dict):
@@ -95,6 +99,7 @@ class ToolResult:
             status=status,
             details=details,
             source=source,
+            references=references,
             recovery_error=recovery_error,
             item_count=item_count,
             preview=preview,

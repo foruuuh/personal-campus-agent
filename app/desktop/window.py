@@ -1246,6 +1246,7 @@ class Window(QWidget):
     def command_menu(self):
         menu = Menu(self)
         for name, cmd, symbol in (
+            ("查图书馆指南", "/knowledge ", "book-open"),
             ("查询公文通", "/notices ", "bell"),
             ("未完成任务", "/tasks", "check-square"),
             ("查看个人资料", "/profile", "user-circle"),
