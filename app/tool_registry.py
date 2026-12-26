@@ -83,6 +83,10 @@ class ToolRegistry:
     def has_available_tools(self) -> bool:
         return any(self.is_available(name) for name in self._tools)
 
+    @property
+    def has_change_tools(self) -> bool:
+        return any(t.changes_state and self.is_available(t.name) for t in self._tools.values())
+
     def can_reuse(self, name: str) -> bool:
         return self.is_available(name) and self._tools[name].reusable
 

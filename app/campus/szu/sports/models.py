@@ -36,9 +36,7 @@ class SportsQuery(BaseModel):
     sport: str | None = Field(None, min_length=1, max_length=48, description="运动项目，如羽毛球")
     mode: Literal["包场", "散场"] | None = Field(None, description="未指定时优先包场")
     day: date | None = Field(None, description="深圳当地日期 YYYY-MM-DD，省略可查开放日期")
-    time_range: str | None = Field(
-        None, description="如 19:00-21:00，查区间内完整时段的场地。省略只列时段"
-    )
+    time_range: str | None = Field(None, description="如 19:00-21:00，查区间内完整时段的场地")
 
     @field_validator("campus")
     @classmethod
@@ -51,6 +49,15 @@ class SportsQuery(BaseModel):
     @classmethod
     def clean_range(cls, value):
         return "-".join(clocks(value)) if value else None
+
+
+class VenueSearch(SportsQuery):
+    """只读查询策略，不加入预约参数或跨轮筛选条件。"""
+
+    first_available: bool = Field(
+        False,
+        description="只需知道哪些馆有空场时用 true。逐时段查到各馆有空场即停，未指定范围时从尚未开始的可选时段查起。",
+    )
 
 
 @dataclass(frozen=True)

@@ -75,11 +75,8 @@ class ContextManager:
         )
         if turn.tools.is_available("book_sports_venue"):
             instruction += (
-                "用户重新提出场馆操作就是新请求，历史只帮助定位目标，旧成功或失败文案不能代表当前状态。"
-                "预约用 book_sports_venue，工具会先查重、查余量再出卡。项目不确定可查 query_sports_venues。"
-                "查订单或核实历史结果用 list_sports_bookings，取消用 cancel_sports_booking。"
-                "没有待点击的旧卡。聊天发起后，确认卡在输入框上方，本人点击「确认预约」才提交。"
-                "仅根据本轮工具说明操作结果、支付状态或失败原因。"
+                "查场馆时按需核实余量或报价。只有用户委托预约或取消才发起操作，"
+                "由本人点击确认卡后提交。旧卡不再有效，重复委托也需核实。"
             )
         focus = turn.working.previous
         browsing = (
@@ -100,7 +97,8 @@ class ContextManager:
                 instruction += "需要找回早先操作对象时可用 recall_operations。"
 
             instruction += (
-                "可综合多个来源。当前状态以本轮工具结果为准，引用对象沿用原名和原列表序号。"
+                "可沿用历史资料回答比较、计算等追问。需要最新状态时主动查到能回答问题的依据。"
+                "回答聚焦当前问题，沿用原名和原列表序号。未知状态、原因和操作流程不要猜测。"
                 "公文事实须有对应证据，列表不足时查正文。公文链接由本机附上。"
             )
         elif include_history and event:

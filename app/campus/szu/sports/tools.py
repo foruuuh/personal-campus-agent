@@ -9,7 +9,7 @@ from app.tool_result import ToolResult
 
 from app.tool_registry import Tool
 
-from .models import Schedule, SportsError, SportsQuery
+from .models import Schedule, SportsError, SportsQuery, VenueSearch
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +32,7 @@ def _failure(error: SportsError, *, stage: str, proposal=False, blocking=False):
     )
 
 
-class Request(SportsQuery):
+class Request(VenueSearch):
     previous: bool = Field(
         False, description="复用本会话的场馆筛选条件，只填改动项。显式 null 清空对应条件。"
     )
@@ -43,7 +43,7 @@ def visible(result: Schedule):
     choices = [a for a in result.catalog if a.matches(query)] or result.catalog
     data = {
         "checked_at": result.checked_at.isoformat(timespec="seconds"),
-        "filters": query.model_dump(exclude_none=True, mode="json"),
+        "filters": query.model_dump(exclude_defaults=True, mode="json"),
         "open_dates": [d.isoformat() for d in result.dates],
         "options": [
             {"campus": a.campus, "sport": a.sport, "mode": a.mode, "venues": a.names}
@@ -52,7 +52,11 @@ def visible(result: Schedule):
     }
     if result.message:
         data["note"] = result.message
-    if result.slots:
+    if not result.slots:
+        data["meaning"] = (
+            "仅目录和开放日。核实有空场的场馆可按校区、项目和日期继续查 first_available，指定时间用 time_range。"
+        )
+    else:
         data["times"] = [{"time": s.time, "selectable": s.enabled} for s in result.slots]
         data["availability"] = []
         for slot in result.slots:
@@ -70,16 +74,23 @@ def visible(result: Schedule):
                     group["unknown" if court.available is None else "unavailable"] += 1
             for group in venues.values():
                 group["available_count"] = len(group["available"])
-            data["availability"].append(
-                {
-                    "time": slot.time,
-                    "venues": venues,
-                    "available_count": sum(len(g["available"]) for g in venues.values()),
-                    "returned": len(slot.courts),
-                }
-            )
+            row = {
+                "time": slot.time,
+                "venues": venues,
+                "available_count": sum(g["available_count"] for g in venues.values())
+                if venues
+                else None,
+                "returned": len(slot.courts),
+            }
+            if not venues:
+                row["status"] = "未返回数据，余量未知"
+            elif all(c.available is False for c in slot.courts):
+                row["status"] = "不可用，校方未提供原因"
+            data["availability"].append(row)
         data["meaning"] = (
-            "可选时段不保证有空场。仅 availability 中已查时段的 available 为确认可用场地。返回空列表或未知状态不能断言已约满。"
+            "仅 availability 为已查时段。available_count 只统计确认可用的场地。不可用不代表已约满。"
+            if data["availability"]
+            else "仅有时段表。需要空场时按当前项目继续查 first_available 或 time_range。"
         )
     return data
 
@@ -149,7 +160,7 @@ def compact_views(data: dict) -> tuple[dict, ...]:
     overview = {**common, "times": remaining, "empty_response": empty}
     meaning = (
         "每个时段的数字依次为[可预约数,不可用数,状态未知数]。"
-        "未查余量、状态未知或返回空列表均不可推断可订或已满。"
+        "empty_response 表示余量未知。不可用不代表已约满。"
         "编号和价格已省略，按具体时段设置 time_range 可查明细。"
     )
     return (
@@ -170,7 +181,7 @@ def preview_slots(result: Schedule):
         if slot.courts and any(c.available is True for c in slot.courts):
             return "可预约"
         if slot.courts and all(c.available is False for c in slot.courts):
-            return "已满"
+            return "不可用"
         return "查余量" if slot.enabled is True else "未知"
 
     return SportsPreview(
@@ -190,7 +201,7 @@ def register_sports_tool(tools, lookup, working):
             return {"error": "本会话没有上次场馆查询，请提供筛选条件。"}
         fields = prior.model_dump() if prior else {}
         fields.update(args.model_dump(exclude_unset=True, exclude={"previous"}))
-        query = SportsQuery.model_validate(fields)
+        query = VenueSearch.model_validate(fields)
         if query.campus and query.sport and query.day:
             tools.emit(
                 Kind.TOOL_PROGRESS,
@@ -205,7 +216,9 @@ def register_sports_tool(tools, lookup, working):
             return _failure(exc, stage="场馆查询", blocking=True)
         working.touched.add("sports")
         if any(a.matches(query) for a in result.catalog):
-            working.topics.sports = result.query
+            working.topics.sports = SportsQuery.model_validate(
+                result.query.model_dump(exclude={"first_available"})
+            )
         data = visible(result)
         return ToolResult.from_payload(
             data, preview=preview_slots(result), compact=compact_views(data)
@@ -214,8 +227,8 @@ def register_sports_tool(tools, lookup, working):
     tools.register(
         Tool(
             "query_sports_venues",
-            "查询深圳大学体育场馆。空参数查校区、运动项目、场馆和开放日期；校区+项目+日期查时段；"
-            "加 time_range 查区间内完整时段的实时剩余场地与编号。可返回费用，预约另用 book_sports_venue。",
+            "查深大体育场馆。空参数查目录。查哪些馆能订时，根据目录按校区、项目、日期用 first_available=true 核实空场。"
+            "查指定范围的全部余量、场号和报价用 time_range，全天可用 00:00-24:00。两者均省略只返回时段表。",
             Request,
             run,
         )

@@ -98,8 +98,8 @@ def create_agent(
                     turn.tools,
                     prompt,
                     turn.today,
-                    # 预约卡是同步的。即使首个请求只给出文字，也需核实是否漏掉操作。
-                    required=turn.tools.is_available("book_sports_venue"),
+                    # 可执行变更时，即使只返回了文字，也要防止口头出卡或虚构回执。
+                    required=turn.tools.has_change_tools,
                     evidence=notice_tools.evidence if notice_tools else None,
                     default_notice_position=notice_tools.default_position if notice_tools else None,
                 )

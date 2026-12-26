@@ -79,6 +79,21 @@ def compact_results(
     return updates
 
 
+def dialogue(messages):
+    """从已授权的主对话取历史和当前问题。工具结果和系统指令走各自的通道。"""
+    question = max(i for i, message in enumerate(messages) if message["role"] == "user")
+    first = int(messages[0]["role"] == "system")
+    return messages[first:question], messages[question]["content"]
+
+
+def next_history_index(messages, start, stop):
+    """以一组问答为单位移出旧历史。摘要、操作观察可以是独立的 assistant 消息。"""
+    end = start + 1
+    if messages[start]["role"] == "user" and end < stop and messages[end]["role"] == "assistant":
+        end += 1
+    return end
+
+
 def fit_request(messages, schemas, budget, *, executions=()):
     """只更换工具自己提供的公开结果版本，保留当前问题及完整调用链。"""
     last = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
@@ -102,11 +117,9 @@ def fit_request(messages, schemas, budget, *, executions=()):
             cost = request_cost(messages, schemas)
     start = first
     while cost > budget.available and start < last:
-        cost -= estimate(messages[start]) + 4
-        start += 1
-        if start < last and messages[start]["role"] == "assistant":
-            cost -= estimate(messages[start]) + 4
-            start += 1
+        end = next_history_index(messages, start, last)
+        cost -= sum(estimate(m) + 4 for m in messages[start:end])
+        start = end
     if cost > budget.available:
         raise ContextOverflow("本轮输入和工具结果已超过上下文预算，请拆分问题或缩小查询范围。")
     return messages[:first] + messages[start:] if start > first else messages

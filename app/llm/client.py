@@ -19,7 +19,9 @@ from app.core.budget import (
     ContextBudget,
     ContextOverflow,
     compact_results,
+    dialogue,
     fit_request,
+    next_history_index,
     request_cost,
 )
 from app.core.config import settings
@@ -137,9 +139,9 @@ def _fit_evidence(messages, views, limit):
 
     history = data["history"]
     while request_cost(prompt) > available:
-        if len(history) < 2 or [m["role"] for m in history[:2]] != ["user", "assistant"]:
+        if not history:
             return None
-        del history[:2]
+        del history[: next_history_index(history, 0, len(history))]
         prompt = pack()
     return prompt
 
@@ -182,11 +184,11 @@ def _plan_action(messages: list[dict], plan: PlanRequest, tools: ToolRegistry) -
     schemas = [
         item["function"] for item in tools.schemas() if item["function"]["name"] in plan.names
     ]
-    question = max(i for i, message in enumerate(messages) if message["role"] == "user")
+    history, question = dialogue(messages)
     data = {
         "date": plan.today,
-        "question": messages[question]["content"],
-        "history": messages[1:question][-4:],
+        "question": question,
+        "history": history,
         "results": [
             {"tool": e.name, "status": e.result.status, "data": e.result.content}
             for e in tools.executions

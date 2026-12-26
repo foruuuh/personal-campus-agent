@@ -6,7 +6,7 @@ from time import monotonic
 from threading import Event
 
 from app.campus.identity import CampusAuthError, CampusSystem
-from app.campus.szu.sports.models import Schedule, SportsError, SportsQuery, clocks
+from app.campus.szu.sports.models import Schedule, SportsError, SportsQuery, VenueSearch, clocks
 from app.services.auth import AuthKind, CampusAuthService
 from app.services.contracts import StorageError
 
@@ -60,18 +60,33 @@ def query_schedule(
         if len(choices) != 1:
             raise SportsError("无法匹配唯一的可选开始时刻，请查询当天时段并指定完整时间。")
         query = query.model_copy(update={"time_range": choices[0]})
+    sample = isinstance(query, VenueSearch) and query.first_available
     message = ""
     if not slots:
         message = "学校未列出这一天的时段。"
-    elif query.time_range:
-        start, end = clocks(query.time_range)
-        results = []
-        for slot in slots:
+    elif query.time_range or sample:
+        bounds = clocks(query.time_range) if query.time_range else None
+        earliest = (
+            result.checked_at.strftime("%H:%M")
+            if sample and not bounds and query.day == result.checked_at.date()
+            else None
+        )
+        remaining = set(activity.names)
+        results = list(slots)
+        for index, slot in enumerate(slots):
             left, right = clocks(slot.time)
-            if start <= left and right <= end and slot.enabled is True:
-                check()
-                slot = replace(slot, courts=client.courts(activity, query.day, slot.time))
-            results.append(slot)
+            if slot.enabled is not True or (earliest and left < earliest):
+                continue
+            if bounds and not (bounds[0] <= left and right <= bounds[1]):
+                continue
+            check()
+            courts = client.courts(activity, query.day, slot.time)
+            results[index] = replace(slot, courts=courts)
+            if sample:
+                available = {court.venue for court in courts if court.available is True}
+                remaining.difference_update(available)
+                if available and not remaining:
+                    break
         slots = tuple(results)
         if all(slot.courts is None for slot in slots):
             message = "指定范围内没有完整且可选的时段，未查询场地。"
