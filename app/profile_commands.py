@@ -12,7 +12,7 @@ from app.memory.dates import parse_day
 from app.task_tools import task_list
 
 HELP = """本地命令
-/knowledge 关键词               在本机查图书馆借还与续借指南
+/knowledge 关键词               查图书馆入馆、读者证、咨询和借还书指南
 /notices [讲座] [本周] [未读] [推荐] [关键词]    在本机查询公文通
 /tasks [今天|本周|含已完成]      查看当前范围的已确认任务，默认列出未完成任务
 /portrait                       查看动态画像与依据数量

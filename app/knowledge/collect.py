@@ -8,6 +8,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from bs4 import BeautifulSoup, Tag
 
 from app.knowledge.catalog import CATALOG, Document, Guide
+from app.knowledge.library_access import ACCESS_PARSERS
+from app.knowledge.library_access import text as _text
 
 MAX_BYTES = 1_000_000
 
@@ -26,10 +28,6 @@ def download(guide: Guide) -> str:
         if len(data) > MAX_BYTES:
             raise ValueError("页面过大")
         return data.decode("utf-8")
-
-
-def _text(node: Tag) -> str:
-    return " ".join(node.get_text().split())
 
 
 def _limits(body: Tag) -> str:
@@ -77,6 +75,8 @@ def _limits(body: Tag) -> str:
 
 
 def _sections(guide: Guide, body: Tag) -> tuple[str, ...]:
+    if guide.code in ACCESS_PARSERS:
+        return ACCESS_PARSERS[guide.code](body)
     # 保留一个办理动作的条件与例外。相邻的预借、预约取书及损坏赔偿细则不属于 01.1。
     if guide.code == "S180":
         return (_limits(body),)
@@ -112,13 +112,25 @@ def parse(guide: Guide, html: str) -> Document:
     body = soup.select_one("main article .field--name-body")
     if not title or _text(title) != guide.title or not body:
         raise ValueError("页面标题或正文不匹配")
-    for tag in body.select("script, style, iframe, form, noscript, [hidden]"):
+    for tag in body.select('script, style, iframe, form, noscript, [hidden], [aria-hidden="true"]'):
+        tag.decompose()
+    # 有些旧入口仍留在 HTML 里，但馆方已通过内联样式隐藏。
+    for tag in body.find_all(
+        style=re.compile(
+            r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.IGNORECASE
+        )
+    ):
         tag.decompose()
     revised = body.select_one(".last-revised-on, .sign-info")
-    match = revised and re.search(r"更新于\s*(\d{4})年\s*(\d{1,2})月", _text(revised))
-    if not match or not 1 <= int(match[2]) <= 12:
-        raise ValueError("无法核对馆方更新时间")
-    revised.decompose()
+    updated = None
+    if revised is not None:
+        match = re.search(r"更新于\s*(\d{4})年\s*(\d{1,2})月", _text(revised))
+        if not match or not 1 <= int(match[2]) <= 12:
+            raise ValueError("无法核对馆方更新时间")
+        updated = f"{match[1]}-{int(match[2]):02}"
+        revised.decompose()
+    elif guide.updated is not None:
+        raise ValueError("缺失原有的馆方更新时间")
     for br in body.select("br"):
         if not br.find_parent("table"):
             br.replace_with(" ")
@@ -128,7 +140,7 @@ def parse(guide: Guide, html: str) -> Document:
         raise ValueError("指南缺少必要小节") from exc
     if not sections or sum(map(len, sections)) < 40 or any(not t or len(t) > 700 for t in sections):
         raise ValueError("正文不完整或需要重新划分段落")
-    return Document(guide.code, f"{match[1]}-{int(match[2]):02}", sections)
+    return Document(guide.code, updated, sections)
 
 
 def collect() -> tuple[Document, ...]:

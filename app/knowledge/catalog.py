@@ -1,11 +1,13 @@
-"""01.1 的公开来源清单和离线摘要。网页和模型不能指定下载或跳转地址。"""
+"""图书馆公开指南。下载和引用只使用随包清单批准的馆方页面。"""
 
 import json
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 PUBLISHER = "深圳大学图书馆"
 GUIDE_HOST = "www.lib.szu.edu.cn"
+SECTION_BREAK = "\n\n"
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,12 +16,22 @@ class Guide:
     path: str
     title: str
     subject: str
-    updated: str
+    updated: str | None
     summary: str
+    section_subjects: dict[str, str] = field(default_factory=dict, hash=False)
+
+    def __post_init__(self):
+        if not re.fullmatch(r"(?:/[a-zA-Z0-9_-]+)+", self.path):
+            raise ValueError("指南必须使用馆方站内路径")
 
     @property
     def url(self) -> str:
-        return f"https://{GUIDE_HOST}/services/borrow/{self.path}"
+        return f"https://{GUIDE_HOST}{self.path}"
+
+    def heading(self, section: str) -> str:
+        """词项和向量共用的索引标题。主题词不作为可引用正文。"""
+        title = section.partition("\n")[0]
+        return f"{self.title} {self.section_subjects.get(title, self.subject)}"
 
 
 CATALOG = {
@@ -31,7 +43,7 @@ CATALOG = {
 @dataclass(frozen=True, slots=True)
 class Document:
     code: str
-    updated: str
+    updated: str | None
     sections: tuple[str, ...]
 
 

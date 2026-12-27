@@ -63,6 +63,9 @@ playwright-report/
 /exports/
 /checkpoints/
 *.gguf
+*.onnx
+*.onnx.data
+**/models/*/tokenizer.json
 *.safetensors
 
 # 桌面演示素材和调研笔记，保留其他项目文档

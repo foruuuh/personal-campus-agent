@@ -77,8 +77,9 @@ class ContextManager:
         )
         if turn.tools.is_available("search_campus_guides"):
             instruction += (
-                "深大图书馆借还和续借用 search_campus_guides 核对。追问结合上文查适用条款。"
-                "按公开依据简短作答，区分建议时间与承诺时限。查不到的原因和个人状态如实说明。"
+                "深大图书馆办事用 search_campus_guides 核对。结合上文查适用的身份、校区和事项。"
+                "只答所问，区分一般办理时限和个人实际状态。有差异看专项规定、日期和适用范围。"
+                "联系方式按对应岗位列出的号码、分机和邮箱原样给出。"
                 "本机会自动附上来源，正文无需列来源或编号。"
             )
         if turn.tools.is_available("book_sports_venue"):

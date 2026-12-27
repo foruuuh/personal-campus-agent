@@ -8,7 +8,7 @@ from app.answer_review import AnswerReview
 from app.campus.szu.query import register_notice_tool
 from app.campus.szu.schemas import DetailFetch
 from app.campus.szu.shuttle import ShuttleService, ShuttleWatch, register_shuttle_tools
-from app.campus.szu.sports.tools import register_sports_tool, register_booking_tools
+from app.campus.szu.sports.tools import register_booking_tools, register_sports_tool
 from app.context_manager import ContextManager
 from app.knowledge.catalog import source_line
 from app.knowledge.tools import guide_evidence, register_knowledge_tool
@@ -99,16 +99,17 @@ def create_agent(
 
             personal = memory.personal_mode and not memory.temporary
 
-            def evidence():
+            def evidence(draft: str):
                 extra = notice_tools.evidence() if personal and notice_tools else []
                 if (
                     context.previous_guides
                     and turn.use_history
-                    and not turn.tools.executions
                     and turn.tools.is_available("search_campus_guides")
                     and turn.permissions.current()
                 ):
-                    extra.extend(guide_evidence(context.previous_guides))
+                    extra.extend(
+                        guide_evidence(context.previous_guides, draft, turn.tools.executions)
+                    )
                 return extra
 
             review = AnswerReview(

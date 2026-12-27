@@ -5,14 +5,17 @@ import os
 import re
 import sqlite3
 import unicodedata
-from contextlib import closing
-from dataclasses import dataclass
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from app.db.database import database_path
-from app.knowledge.catalog import CATALOG, PUBLISHER, Document, bundled
-from app.memory.vendor.deermem_relevance import build_idf, iter_fallback_tokens, lexical_relevance
+from app.knowledge import vectors
+from app.knowledge.catalog import CATALOG, PUBLISHER, SECTION_BREAK, Document, bundled
+from app.knowledge.embedding import VectorUnavailable
+from app.knowledge.retrieval import RankedPage, evidence_text, lexical_scores, rank_pages, segments
+from app.memory.vendor.deermem_relevance import iter_fallback_tokens
 
 logger = logging.getLogger("campus.trace")
 VERSION = 1
@@ -28,7 +31,7 @@ def index_path() -> Path:
 @dataclass(frozen=True, slots=True)
 class Passage:
     code: str
-    updated: str
+    updated: str | None
     text: str
 
 
@@ -36,6 +39,12 @@ class Passage:
 class Matches:
     passages: tuple[Passage, ...]
     synced_at: str | None
+    ranking: tuple[RankedPage, ...] = field(default=(), repr=False, compare=False)
+    vector_note: str = field(default="", compare=False)
+
+    @property
+    def hybrid(self) -> bool:
+        return bool(self.ranking and self.ranking[0].rrf is not None)
 
 
 def _tokens(text: str) -> list[str]:
@@ -54,8 +63,8 @@ def _build(db: sqlite3.Connection, documents: tuple[Document, ...], stamp: str |
         guide = CATALOG[doc.code]
         if not doc.sections or any(not s.strip() for s in doc.sections):
             raise ValueError("指南段落不能为空")
-        heading = " ".join(_tokens(guide.title + " " + guide.subject))
         for text in doc.sections:
+            heading = " ".join(_tokens(guide.heading(text)))
             rows.append((doc.code, doc.updated, text, heading, " ".join(_tokens(text))))
     db.execute("CREATE TABLE IF NOT EXISTS guide_meta(version INTEGER, synced_at TEXT)")
     db.execute("DELETE FROM guide_meta")
@@ -75,68 +84,78 @@ def _build(db: sqlite3.Connection, documents: tuple[Document, ...], stamp: str |
         )
 
 
-def publish(documents: tuple[Document, ...], path: Path | None = None) -> None:
-    """整批核对完才替换旧段落和全文索引，任何写入异常均回滚。"""
-    path = path or index_path()
+@contextmanager
+def _writer(path: Path):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if tables and "guide_meta" not in tables:
             raise ValueError("目标不是校园知识库，已停止写入")
+        yield db
+
+
+def publish(documents: tuple[Document, ...], path: Path | None = None) -> None:
+    """以前建过向量时增量更新。缺少可选模型时正文仍可发布，旧向量按内容校验。"""
+    path = path or index_path()
+    with _writer(path) as db:
         _build(db, documents, datetime.now(UTC).isoformat(timespec="seconds"))
+        if vectors.enabled(db):
+            try:
+                vectors.build(db, path, segments(db))
+            except VectorUnavailable as exc:
+                logger.warning("[Knowledge] 本次只更新词项索引。%s", exc)
 
 
-def _read(db: sqlite3.Connection, *, terms=(), limit=3, codes=()) -> Matches:
+def build_vectors(path: Path | None = None) -> vectors.VectorBuild:
+    """未同步时用当前版本的内置摘要，不伪造同步时间。"""
+    path = path or index_path()
+    with _writer(path) as db:
+        has_index = db.execute("SELECT 1 FROM sqlite_master WHERE name='guide_meta'").fetchone()
+        if not has_index or _check_version(db)[1] is None:
+            _build(db, bundled(), None)
+        return vectors.build(db, path, segments(db))
+
+
+def _check_version(db: sqlite3.Connection):
     meta = db.execute("SELECT version,synced_at FROM guide_meta").fetchone()
     if not meta or meta[0] != VERSION:
         raise ValueError("索引版本需要更新")
+    return meta
+
+
+def _read(db: sqlite3.Connection, *, terms=(), query="", path=None, limit=3, codes=()) -> Matches:
+    meta = _check_version(db)
+    rows = segments(db)
+    pages = {}
+    for row in rows:
+        pages.setdefault(row.code, []).append(row)
     if codes:
+        # 复核只重读上轮明确引用的页面。长页不能因为超过单次召回的字数就被丢弃。
         passages = []
         for code in dict.fromkeys(codes):
-            rows = db.execute(
-                "SELECT updated,body FROM passages WHERE code=? ORDER BY rowid", (code,)
-            ).fetchall()
-            if code in CATALOG and rows:
-                text = "\n".join(r[1] for r in rows)
-                if len(text) <= 700:
-                    passages.append(Passage(code, rows[0][0], text))
+            if code in pages:
+                page = pages[code]
+                text = SECTION_BREAK.join(row.body for row in page)
+                passages.append(Passage(code, page[0].updated, text))
         return Matches(tuple(passages), meta[1])
-    ranks = {}
-    if (
-        db.execute("SELECT name FROM sqlite_master WHERE name='terms'").fetchone()
-        and db.execute("SELECT sqlite_compileoption_used('ENABLE_FTS5')").fetchone()[0]
-    ):
-        query = " OR ".join(f'"{term}"' for term in terms)
-        hits = db.execute(
-            "SELECT rowid FROM terms WHERE terms MATCH ? ORDER BY bm25(terms, 2.0, 1.0), rowid",
-            (query,),
-        )
-        ranks = {key: 1 / (i + 1) for i, (key,) in enumerate(hits)}
-    # 01.1 只有十余段。用各段的词频分布降低通用词权重，兼顾标题和正文。
-    rows = db.execute(
-        "SELECT rowid, code, updated, body, heading, tokens FROM passages ORDER BY rowid"
-    ).fetchall()
-    if not rows or {r[1] for r in rows} != CATALOG.keys():
-        raise ValueError("索引缺少指南")
-    corpus = [(r[4] + " " + r[5]).split() for r in rows]
-    idf = build_idf(corpus)
-    ranked = {}
-    paragraphs = {}
-    for (key, code, updated, text, _, _), tokens in zip(rows, corpus, strict=True):
-        paragraphs.setdefault(code, []).append(text)
-        overlap = lexical_relevance(
-            " ".join(terms), text, idf=idf, query_tokens=terms, content_tokens=tokens
-        )
-        score = overlap + ranks.get(key, 0) * 0.2
-        if score and (code not in ranked or score > ranked[code][0]):
-            ranked[code] = (score, Passage(code, updated, text))
-    # 按小段命中，短指南补齐同页相邻条款，避免同一页占满前几名。
+    lexical = lexical_scores(db, rows, terms)
+    dense = {}
+    note = ""
+    if query and path:
+        try:
+            dense = vectors.vector_scores(db, path, rows, query)
+        except VectorUnavailable as exc:
+            note = str(exc)
+        except sqlite3.Error:
+            note = "向量表不可用"
+    ranking = rank_pages(rows, lexical, dense, limit)
     result = []
-    for _, p in sorted(ranked.values(), key=lambda pair: pair[0], reverse=True)[:limit]:
-        body = "\n".join(paragraphs[p.code])
-        result.append(Passage(p.code, p.updated, body) if len(body) <= 500 else p)
-    return Matches(tuple(result), meta[1])
+    for hit in ranking[:limit]:
+        row = hit.segment
+        body = evidence_text(row, pages[row.code], lexical, dense)
+        result.append(Passage(row.code, row.updated, body))
+    return Matches(tuple(result), meta[1], tuple(ranking), note)
 
 
 def _lookup(path=None, **options) -> Matches:
@@ -145,7 +164,7 @@ def _lookup(path=None, **options) -> Matches:
         try:
             with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
                 db.execute("BEGIN")
-                return _read(db, **options)
+                return _read(db, path=path, **options)
         except (sqlite3.Error, ValueError, TypeError):
             logger.warning("[Knowledge] 本机索引不可用，改用随包摘要。")
     with closing(sqlite3.connect(":memory:")) as db:
@@ -153,13 +172,13 @@ def _lookup(path=None, **options) -> Matches:
         return _read(db, **options)
 
 
-def search(query: str, *, limit: int = 3, path: Path | None = None) -> Matches:
+def search(query: str, *, limit: int = 3, path: Path | None = None, hybrid: bool = True) -> Matches:
     # 当前只有一个发布机构，机构名本身没有区分不同办事事项的能力。
     common = set(_tokens(PUBLISHER))
     terms = [t for t in dict.fromkeys(_tokens(query)) if t not in common][:64]
     if not terms or limit <= 0:
         return Matches((), None)
-    return _lookup(path, terms=terms, limit=limit)
+    return _lookup(path, terms=terms, query=query if hybrid else "", limit=limit)
 
 
 def reread(codes: tuple[str, ...]) -> Matches:
