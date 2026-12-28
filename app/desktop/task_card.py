@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from app.desktop.menus import LineEdit, Menu, use_step_menu
 from app.desktop.dialogs import Panel
-from app.desktop.theme import ACCENT, DANGER, MUTED, glyph, icon, label
+from app.desktop.theme import ACCENT, DANGER, MUTED, glyph, icon, label, style_calendar, tip_text
 from app.desktop.widgets import button
 from app.services.contracts import PRIORITY, PausedTasks, TaskDraft, TaskEdit, TaskReview, title_key
 
@@ -40,6 +40,7 @@ class DueEditor(Panel):
         self.day.setDateRange(QDate(1, 1, 1), QDate(9999, 12, 31))
         self.day.setLocale(QLocale("zh_CN"))
         self.day.setCalendarPopup(True)
+        style_calendar(self.day.calendarWidget())
         self.day.setDisplayFormat("yyyy/MM/dd  ddd")
         self.day.setDate(QDate.fromString(day, "yyyy-MM-dd") if day else QDate.currentDate())
         self.day.setAccessibleName("截止日期")
@@ -110,10 +111,10 @@ class TodoRow(QFrame):
         self.title.setReadOnly(True)
         self.title.setAccessibleName("待办标题")
         self.title.setCursorPosition(0)
-        self.title.setToolTip(values.title)
+        self.title.setToolTip(tip_text(values.title))
         self.title.setMinimumWidth(40)
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.title.textChanged.connect(self.title.setToolTip)
+        self.title.textChanged.connect(lambda text: self.title.setToolTip(tip_text(text)))
         self.title.textChanged.connect(lambda text: self.changed.emit())
         self.title.returnPressed.connect(lambda: self.edit_title(False))
         layout.addWidget(self.title, 1)

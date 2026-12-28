@@ -1,12 +1,14 @@
 """桌面端共享外观。QSS、Qt 调色板、文字和图标共用同一组语义色。"""
 
 from functools import cache
+from html import escape
 from pathlib import Path
 from string import Template
 
 import qtawesome as qta
 from PySide6.QtCore import QDir, QRect, QSettings, QSize, Qt
 from PySide6.QtGui import (
+    QAction,
     QColor,
     QFont,
     QIcon,
@@ -17,7 +19,17 @@ from PySide6.QtGui import (
     QPalette,
     QPixmap,
 )
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QWidget
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QApplication,
+    QCalendarWidget,
+    QComboBox,
+    QLabel,
+    QListWidget,
+    QProxyStyle,
+    QToolButton,
+    QWidget,
+)
 
 HERE = Path(__file__).parent
 LIGHT = {
@@ -86,6 +98,29 @@ _ICONS = {}
 THEMES = {"system": "跟随系统", "light": "浅色", "dark": "深色"}
 
 
+class CampusStyle(QProxyStyle):
+    """保留 Qt 原生悬停时序、定位与键盘操作，只让浮层圆角外透明。"""
+
+    def polish(self, target):
+        # 透明背景要在原生窗口创建前设置。不要改动地图或支付页的弹窗。
+        if isinstance(target, QWidget) and not target.testAttribute(
+            Qt.WidgetAttribute.WA_WState_Created
+        ):
+            kind = target.windowType()
+            tooltip = kind == Qt.WindowType.ToolTip and isinstance(target, QLabel)
+            dropdown = kind == Qt.WindowType.Popup and isinstance(target.parentWidget(), QComboBox)
+            if tooltip or dropdown:
+                target.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        return super().polish(target)
+
+
+def tip_text(text: str) -> str:
+    """长提示利用 Qt 自带的自动折行，外部文本始终按字面展示。"""
+    if len(text) <= 24 and "<" not in text:
+        return text
+    return "<qt>" + escape(text).replace("\n", "<br>") + "</qt>"
+
+
 def preferences():
     return QSettings("SZUCampusAgent", "Desktop")
 
@@ -115,6 +150,18 @@ def tint_links(item, markup):
     )
 
 
+def style_calendar(calendar: QCalendarWidget):
+    """Qt 的周末和翻月图标由日历自己绘制，默认不跟随主题色。"""
+    for day in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
+        fmt = calendar.weekdayTextFormat(day)
+        fmt.setForeground(QColor(COLORS["accent"]))
+        calendar.setWeekdayTextFormat(day, fmt)
+    for name, symbol in (("prevmonth", "caret-left"), ("nextmonth", "caret-right")):
+        if button := calendar.findChild(QToolButton, "qt_calendar_" + name):
+            button.setIcon(icon(symbol))
+            button.setIconSize(QSize(16, 16))
+
+
 def _recolor(window):
     for item in window.findChildren(QLabel):
         if markup := item.property("linkMarkup"):
@@ -124,9 +171,19 @@ def _recolor(window):
         if g := item.property("glyph"):
             name, color, size = g
             item.setPixmap(icon(name, color).pixmap(QSize(size, size), item.devicePixelRatioF()))
-    for button in window.findChildren(QAbstractButton):
-        if binding := _ICONS.get(button.icon().cacheKey()):
-            button.setIcon(icon(*binding))
+
+    def recolor_icon(item):
+        if binding := _ICONS.get(item.icon().cacheKey()):
+            item.setIcon(icon(*binding))
+
+    for kind in (QAbstractButton, QAction):
+        for item in window.findChildren(kind):
+            recolor_icon(item)
+    for view in window.findChildren(QListWidget):
+        for row in range(view.count()):
+            recolor_icon(view.item(row))
+    for calendar in window.findChildren(QCalendarWidget):
+        style_calendar(calendar)
     for child in window.findChildren(QWidget, "chatAnswer"):
         child.recolor_code()
 
@@ -192,6 +249,8 @@ def apply_theme(window: QWidget, mode="light"):
         role.PlaceholderText: "placeholder",
         role.Highlight: "selection",
         role.HighlightedText: "ink",
+        role.ToolTipBase: "surface",
+        role.ToolTipText: "ink",
         role.Accent: "accent",
         role.Link: "accent",
         role.LinkVisited: "hover",
@@ -209,7 +268,10 @@ def apply_theme(window: QWidget, mode="light"):
 
 
 def icon(name: str, color: str = MUTED):
-    result = qta.icon("ph." + name, color=tone(color), color_disabled=COLORS["control"])
+    active = COLORS["accent"] if _role(color) in ("muted", "ink") else tone(color)
+    result = qta.icon(
+        "ph." + name, color=tone(color), color_active=active, color_disabled=COLORS["control"]
+    )
     _ICONS[result.cacheKey()] = name, _role(color)
     return result
 

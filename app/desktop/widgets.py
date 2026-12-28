@@ -4,7 +4,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from math import ceil
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFontDatabase,
@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QStackedWidget,
+    QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -47,6 +49,7 @@ from app.desktop.theme import (
     icon,
     label,
     school_badge,
+    tip_text,
 )
 
 
@@ -54,7 +57,7 @@ def button(name, text, tip, action, *, role="flat", color=INK, size=19):
     btn = QPushButton(icon(name, color), ("  " + text) if text else "")
     btn.setIconSize(QSize(size, size))
     btn.setObjectName(role)
-    btn.setToolTip(tip)
+    btn.setToolTip(tip_text(tip))
     btn.setAccessibleName(text or tip)
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
     btn.clicked.connect(action)
@@ -114,7 +117,7 @@ class Suggestion(QPushButton):
         self.setText("  " + title)
         self.setIcon(icon(name, ACCENT))
         self.setAccessibleName(title)
-        self.setToolTip(prompt)
+        self.setToolTip(tip_text(prompt))
 
 
 class Starters(QWidget):
@@ -358,7 +361,9 @@ class ReplyRow(QWidget):
         if not local:
             stamp = when or datetime.now()
             info = label(stamp.strftime("%H:%M"), 12, MUTED)
-            info.setToolTip(stamp.strftime("%Y-%m-%d %H:%M") + (f"  ·  {model}" if model else ""))
+            info.setToolTip(
+                tip_text(stamp.strftime("%Y-%m-%d %H:%M") + (f"  ·  {model}" if model else ""))
+            )
             head.addWidget(info)
         head.addStretch()
         self.box.addLayout(head)
@@ -367,26 +372,41 @@ class ReplyRow(QWidget):
         self.content.setContentsMargins(align, 0, 0, 0)
         self.box.addLayout(self.content)
         self.historical = False
-        self.toolbar = QWidget()
+        self.toolbar = QFrame(objectName="replyActions")
         controls = QHBoxLayout(self.toolbar)
-        controls.setContentsMargins(align - 4, 5, 0, 0)
-        controls.setSpacing(9)
+        controls.setContentsMargins(3, 3, 3, 3)
+        controls.setSpacing(3)
 
         def action(name, tip, slot):
-            item = button(name, "", tip, slot, color=MUTED, size=18)
-            item.setFixedSize(27, 27)
+            item = QToolButton(objectName="replyAction")
+            item.setAutoRaise(True)
+            item.setIcon(icon(name, MUTED))
+            item.setIconSize(QSize(18, 18))
+            item.setFixedSize(28, 28)
+            item.setToolTip(tip)
+            item.setAccessibleName(tip)
+            item.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            item.setCursor(Qt.CursorShape.PointingHandCursor)
+            item.clicked.connect(slot)
+            item.installEventFilter(self)
             (head if local else controls).addWidget(item)
             return item
 
         self.copy_button = action("copy", "复制原文", self.copy)
         if not local:
-            self.mark = action("bookmark", "标记这条回复，关闭应用后清除", self.mark_reply)
+            self.mark = action("bookmark", "标记回复", self.mark_reply)
+            self.mark.setAccessibleDescription("关闭应用后清除标记")
             self.mark.setCheckable(True)
+            self.mark_reply(False)
             if question:
-                action("arrow-clockwise", "将原问题填入草稿，可修改后再发送", self.reuse)
-            action("share-network", "分享这条回复", lambda: self.window().share_text(self.text))
-        controls.addStretch()
-        self.box.addWidget(self.toolbar)
+                action("pencil-simple", "重新编辑问题", self.reuse)
+            action("share-network", "分享预览", lambda: self.window().share_text(self.text))
+        # 操作条只包住图标，留白由外层布局负责，收起时保留相同高度。
+        actions = QHBoxLayout()
+        actions.setContentsMargins(align, 4, 0, 0)
+        actions.addWidget(self.toolbar)
+        actions.addStretch()
+        self.box.addLayout(actions)
         self.toolbar.setEnabled(False)
         self.toolbar.hide()
         self.disclosure = None
@@ -413,7 +433,23 @@ class ReplyRow(QWidget):
         policy = self.toolbar.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
         self.toolbar.setSizePolicy(policy)
-        self.toolbar.setVisible(self.underMouse())
+        self._sync_actions()
+
+    def _sync_actions(self):
+        if self.historical:
+            focused = self.hasFocus() or self.toolbar.isAncestorOf(QApplication.focusWidget())
+            self.toolbar.setVisible(self.underMouse() or focused)
+
+    def eventFilter(self, item, event):
+        if event.type() == QEvent.Type.ToolTip:
+            # 固定到按钮下沿，避免光标靠近上沿时提示盖住相邻操作。
+            QToolTip.showText(
+                item.mapToGlobal(item.rect().bottomLeft()), item.toolTip(), item, item.rect()
+            )
+            return True
+        if self.historical and event.type() == QEvent.Type.FocusOut:
+            QTimer.singleShot(0, self, self._sync_actions)
+        return super().eventFilter(item, event)
 
     def enterEvent(self, event):
         if self.historical:
@@ -425,10 +461,13 @@ class ReplyRow(QWidget):
             self.toolbar.show()
         super().focusInEvent(event)
 
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        QTimer.singleShot(0, self, self._sync_actions)
+
     def leaveEvent(self, event):
-        if self.historical and not self.toolbar.isAncestorOf(QApplication.focusWidget()):
-            self.toolbar.hide()
         super().leaveEvent(event)
+        self._sync_actions()
 
     def reuse(self):
         append_draft(self.window(), self.question)
@@ -463,12 +502,19 @@ class ReplyRow(QWidget):
         self.mark.setIcon(
             icon("bookmark-fill" if checked else "bookmark", ACCENT if checked else MUTED)
         )
-        self.mark.setToolTip("取消标记" if checked else "标记这条回复，关闭应用后清除")
+        self.mark.setToolTip("取消标记" if checked else "标记回复 · 关闭应用后清除")
+        self.mark.setAccessibleName("取消标记" if checked else "标记回复")
 
     def copy(self):
         QApplication.clipboard().setText(self.text)
         self.copy_button.setIcon(icon("check-bold", ACCENT))
-        QTimer.singleShot(1400, self, lambda: self.copy_button.setIcon(icon("copy", MUTED)))
+        self.copy_button.setToolTip("已复制")
+
+        def restore():
+            self.copy_button.setIcon(icon("copy", MUTED))
+            self.copy_button.setToolTip("复制原文")
+
+        QTimer.singleShot(1400, self, restore)
 
     def append(self, delta: str):
         if not self.body.streaming and getattr(self.window(), "motion", False):

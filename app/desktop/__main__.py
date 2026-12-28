@@ -5,6 +5,7 @@ from PySide6.QtCore import QLibraryInfo, Qt, QTranslator
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from app.desktop.theme import CampusStyle
 from app.desktop.window import Window
 from app.services import StorageError, model_name, open_service
 
@@ -23,7 +24,7 @@ def main():
         "qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
     ):
         app.installTranslator(translation)
-    app.setStyle("Fusion")
+    app.setStyle(CampusStyle("Fusion"))
     font = app.font()
     if sys.platform == "darwin":
         font = QFont("PingFang SC")

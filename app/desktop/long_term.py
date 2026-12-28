@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QSpinBox, QTableWidgetIt
 
 from app.desktop.dialogs import Panel, RecordTable
 from app.desktop.menus import use_step_menu
+from app.desktop.theme import tip_text
 from app.desktop.widgets import label
 from app.services.contracts import CATEGORIES, CORE_LIMIT, LABELS, SCENES, Options, StorageError
 
@@ -65,7 +66,7 @@ class LongTermPanel(Panel):
             scene = SCENES[item.scene] if item.category == "preference" else "通用"
             for col, text in enumerate((item.value, category, scene), 1):
                 cell = QTableWidgetItem(text)
-                cell.setToolTip(text)
+                cell.setToolTip(tip_text(text))
                 self.table.setItem(row, col, cell)
         self.body.addWidget(self.table, 1)
         self.count = label("", 13)

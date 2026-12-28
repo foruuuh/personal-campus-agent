@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from app.desktop.menus import LineEdit, PlainEdit
 from app.desktop.dialogs import Panel, RecordTable
+from app.desktop.theme import tip_text
 from app.desktop.widgets import ACCENT, label
 from app.services.contracts import BASIS, CATEGORIES, SCENES, STYLES, StorageError, display
 
@@ -176,7 +177,7 @@ class PortraitPanel(Panel):
                 (CATEGORIES[r.category], display(r), SCENES[r.scene], BASIS[r.basis], mode)
             ):
                 item = QTableWidgetItem(text)
-                item.setToolTip(text)
+                item.setToolTip(tip_text(text))
                 self.table.setItem(i, col, item)
         self.table.selectRow(current)
         self.table.blockSignals(False)

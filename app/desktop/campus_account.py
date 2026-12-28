@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from app.desktop.menus import LineEdit, Menu
 from app.desktop.dialogs import Panel, fill_account_menu
-from app.desktop.theme import MUTED, icon
+from app.desktop.theme import MUTED, icon, tip_text
 from app.services import CampusSystem, Credentials, SavedLogin, StorageError
 from app.services.auth import CampusAuthError
 from app.services.accounts import credential_store_name
@@ -36,12 +36,13 @@ class LoginDialog(Panel):
         self.remember = QCheckBox("记住密码")
         self.remember.setEnabled(bool(store))
         self.remember.setChecked(remembered and bool(store))
-        self.remember.setToolTip(
+        remember_hint = (
             f"账号和密码保存在{store}，过期后不会自动登录。"
             + ("取消勾选并登录成功后移除原凭据。" if remembered else "")
             if store
             else "此设备仅支持单次登录。"
         )
+        self.remember.setToolTip(tip_text(remember_hint))
         row = QHBoxLayout()
         self.use_saved = None
         if remembered and not switching:
@@ -52,7 +53,9 @@ class LoginDialog(Panel):
             self.back.clicked.connect(lambda: self.set_manual(False))
             self.top.addWidget(self.back)
             self.use_saved = QPushButton("使用已保存账号登录", objectName="primary")
-            self.use_saved.setToolTip("仅本次登录使用已保存的密码。账号冻结期间请勿尝试登录。")
+            self.use_saved.setToolTip(
+                tip_text("仅本次登录使用已保存的密码。账号冻结期间请勿尝试登录。")
+            )
             self.use_saved.clicked.connect(lambda: self.done(2))
         row.addWidget(self.remember)
         row.addStretch()

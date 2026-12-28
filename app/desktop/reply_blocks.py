@@ -20,7 +20,17 @@ from PySide6.QtWidgets import (
 from app.desktop.menus import selectable
 from app.desktop.cards import TaskToggle
 from app.desktop.activity import ToolDisclosure as ToolDisclosure
-from app.desktop.theme import ACCENT, CHAT_FONT_PX, COLORS, INK, MUTED, glyph, label, tint_links
+from app.desktop.theme import (
+    ACCENT,
+    CHAT_FONT_PX,
+    COLORS,
+    INK,
+    MUTED,
+    glyph,
+    label,
+    tint_links,
+    tip_text,
+)
 from app.services import StorageError
 from app.services.contracts import linked_guides
 
@@ -194,7 +204,7 @@ class NoticeCard(QFrame):
         layout.addLayout(body, 1)
         link = QPushButton("查看原文  ↗", objectName="sourceLink")
         link.setCursor(Qt.CursorShape.PointingHandCursor)
-        link.setToolTip(item.url)
+        link.setToolTip(tip_text(item.url))
         link.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(item.url)))
         layout.addWidget(link)
         self.rule = rule

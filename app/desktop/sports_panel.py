@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from app.desktop.booking_card import ask_booking, show_rules, show_orders
 from app.desktop.campus_account import LoginDialog, VerificationDialog
-from app.desktop.theme import ACCENT, HEADER_HEIGHT, MUTED, glyph, label, shortcut
+from app.desktop.theme import ACCENT, HEADER_HEIGHT, MUTED, glyph, label, shortcut, tip_text
 from app.desktop.widgets import button
 from app.services import StorageError
 from app.services.auth import AuthKind, CampusAuthError
@@ -72,7 +72,7 @@ class CourtGrid(QWidget):
                 detail = {True: "可用", False: "不可用", None: "待核实"}[court.available]
                 cell = label("", 13, role="closedCourt")
                 cell.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            cell.setToolTip(f"{court.venue} · {court.name} · {detail}")
+            cell.setToolTip(tip_text(f"{court.venue} · {court.name} · {detail}"))
             cell.setAccessibleName(f"{court.name} {detail}")
             cell.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             cell.setFixedHeight(64)

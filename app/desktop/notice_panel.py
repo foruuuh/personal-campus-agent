@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from app.desktop.menus import LineEdit, Menu, TextBrowser
 from app.desktop.dialogs import Panel
 from app.desktop.campus_account import LoginDialog, VerificationDialog
-from app.desktop.theme import ACCENT, DANGER, INK, MUTED, glyph, icon, label, tint
+from app.desktop.theme import ACCENT, DANGER, INK, MUTED, glyph, icon, label, tint, tip_text
 from app.desktop.theme import COLORS as THEME
 from app.desktop.widgets import button
 from app.services.contracts import (
@@ -124,7 +124,7 @@ class NoticeRow(QPushButton):
             info.addWidget(glyph("calendar-blank" if item.event_time else "map-pin", MUTED, 15))
             detail = label("", 12, MUTED)
             detail.setText(detail.fontMetrics().elidedText(extra, Qt.TextElideMode.ElideRight, 258))
-            detail.setToolTip(escape(extra))
+            detail.setToolTip(tip_text(extra))
             info.addWidget(detail, 1)
             column.addLayout(info)
         policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)

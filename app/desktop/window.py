@@ -45,6 +45,7 @@ from app.desktop.theme import (
     school_badge,
     school_icon,
     shortcut,
+    tip_text,
 )
 from app.desktop.widgets import (
     ACCENT,
@@ -926,7 +927,7 @@ class Window(QWidget):
             self.engine_state.setProperty("busy", busy)
             self.engine_state.style().unpolish(self.engine_state)
             self.engine_state.style().polish(self.engine_state)
-        self.engine_state.setToolTip(f"{name} · {state}")
+        self.engine_state.setToolTip(tip_text(f"{name} · {state}"))
         room = self.width() - self.rail_host.width()
         self.engine_state.setVisible(room >= 710 and busy)
 
@@ -1199,7 +1200,7 @@ class Window(QWidget):
             if self.page.temporary
             else self.location_name(scope)
         )
-        self.location.setToolTip(name)
+        self.location.setToolTip(tip_text(name))
         self.location.setText(
             self.location.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 152)
         )
@@ -1226,7 +1227,7 @@ class Window(QWidget):
             if self.page.temporary
             else "模型按需使用本会话、待办、公文和个人记忆。跨会话查看原话前会询问。"
         )
-        self.mode.setToolTip(model + " · 模型及偏好设置\n" + self.privacy.text())
+        self.mode.setToolTip(tip_text(model + " · 模型设置\n" + self.privacy.text()))
         memory = self.page.session
         if memory.turn_count or memory.covered:
             covered = memory.covered

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.desktop.dialogs import RecordTable
-from app.desktop.theme import ACCENT, MUTED, glyph, label
+from app.desktop.theme import ACCENT, MUTED, glyph, label, tip_text
 from app.services.contracts import BookingDecision, RULES, RULE_SOURCE, ORDERS_URL
 
 
@@ -180,7 +180,7 @@ def show_orders(parent, orders):
             )
         ):
             cell = QTableWidgetItem(text)
-            cell.setToolTip(text)
+            cell.setToolTip(tip_text(text))
             table.setItem(i, j, cell)
         if o.cancellable or o.payable:
             actions = QFrame()

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.desktop.menus import selectable
-from app.desktop.theme import ACCENT, COLORS, MUTED, glyph, icon, label, school_badge
+from app.desktop.theme import ACCENT, COLORS, MUTED, glyph, icon, label, school_badge, tip_text
 from app.services.contracts import ShuttlePreview, SportsPreview, TaskPreview
 
 NAMES = {
@@ -252,7 +252,7 @@ def timeline(events, running=None):
                 chip.setText(
                     chip.fontMetrics().elidedText(item.title, Qt.TextElideMode.ElideRight, 84)
                 )
-                chip.setToolTip(item.title)
+                chip.setToolTip(tip_text(item.title))
                 tags.addWidget(chip)
             tags.addStretch()
             words.addLayout(tags)

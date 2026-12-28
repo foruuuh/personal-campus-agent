@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
-from app.desktop.theme import ACCENT, HERE, MUTED, glyph, label
+from app.desktop.theme import ACCENT, HERE, MUTED, glyph, label, tip_text
 from app.services import StorageError
 
 
@@ -58,7 +58,7 @@ class Tile(QPushButton):
             body.setText(
                 body.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max(20, room))
             )
-        self.setToolTip("\n".join((t + " " + v).strip() for t, v in self.values))
+        self.setToolTip(tip_text("\n".join((t + " " + v).strip() for t, v in self.values)))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
