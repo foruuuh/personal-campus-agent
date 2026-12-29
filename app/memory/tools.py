@@ -35,10 +35,12 @@ from app.memory.schemas import (
     Scene,
     StudyPreferences,
 )
-from app.permissions import PermissionManager
-from app.tool_calling import AgentLoopError, UnknownToolError, build_registry
-from app.tool_registry import Tool, ToolRegistry
-from app.working_memory import WorkingMemory
+from app.runtime.permissions import PermissionManager
+from app.runtime.state import RunState
+from app.runtime.working_memory import WorkingMemory
+from app.tools.executor import AgentLoopError, UnknownToolError
+from app.tools.registry import Tool, ToolRegistry
+from app.tools.result import ToolResult
 
 logger = logging.getLogger("campus.trace")
 
@@ -90,6 +92,7 @@ class MemoryTurn:
         confirm: Callable[[str], bool],
         notify: Callable[[str], None],
         interaction_id: str | None = None,
+        run: RunState | None = None,
         check_cancelled: Callable[[], None] | None = None,
     ):
         self.memory = memory
@@ -98,7 +101,9 @@ class MemoryTurn:
         self.working = WorkingMemory(
             memory.focus, memory.related, topics=memory.topics.model_copy(deep=True)
         )
-        self.interaction_id = interaction_id or uuid4().hex
+        if run and interaction_id is not None and interaction_id != run.run_id:
+            raise ValueError("对话编号与本轮状态不一致")
+        self.interaction_id = run.run_id if run else interaction_id or uuid4().hex
         self.today = today
         context_key = memory.context_key
         self.permissions = PermissionManager(
@@ -117,7 +122,7 @@ class MemoryTurn:
         self.auto_recall = False
         self.question = ""
         self._no_portrait = False
-        self.tools = build_registry(self.permissions)
+        self.tools = ToolRegistry(self.permissions, run=run or RunState(self.interaction_id))
         self._register_tools()
         self.status: MemoryStatus | None = None  # 尚未查询
         self._receipts: dict[tuple[str, date | None], WriteReceipt] = {}
@@ -246,7 +251,7 @@ class MemoryTurn:
             # 确认弹窗等待期间，其他窗口可能已更正、遗忘或收紧权限。
             if not allowed():
                 return {}
-            self.tools.hide_details()
+            self.use_local_data()
 
         self._profile.update(new_profile)
         cached_prefs = self._preferences.setdefault(plan.day, {})
@@ -302,7 +307,12 @@ class MemoryTurn:
         self._memory_unavailable = True
         self._isolate_history = True
         self.memory.allow_context = False
-        self.tools.disable(*_MEMORY_TOOLS, "recall_operations")
+        # 不允许同批后续工具通过上次的序号、草稿或话题继续引用旧对象。
+        self.working.clear()
+        self.memory.pending_is_latest = False
+        self.tools.disable(
+            *_MEMORY_TOOLS, "recall_operations", "reopen_task_draft", "resolve_task_target"
+        )
         return {
             "status": "skipped",
             "detail": "本轮不再读写个人记忆，不加入后续对话上下文。不会删除已归档的聊天。",
@@ -459,7 +469,10 @@ class MemoryTurn:
         if lines and not self._approve("memory.read", "将向模型发送" + "；".join(lines)):
             return
         if self.permissions.current():
-            self.tools.hide_details()
+            if lines:
+                self.use_local_data()
+            else:
+                self.tools.hide_details()
             for day, data in pending.items():
                 self._preferences.setdefault(day, {}).update(data)
 
@@ -558,6 +571,20 @@ class MemoryTurn:
             self.notify(f"本机已保存学习偏好（{scope}）。")
         return self._record_write(kind, "saved", day, saved=changes)
 
+    def _with_receipt(self, handler):
+        def write(args):
+            before = set(self._receipts)
+            payload = handler(args)
+            added = self._receipts.keys() - before
+            if not added:
+                return payload
+            receipt = self._receipts[next(iter(added))]
+            return ToolResult.local(
+                receipt.text(), status=receipt.status, committed=receipt.status == "saved"
+            )
+
+        return write
+
     def _register_tools(self) -> None:
         self.tools.register(
             Tool(
@@ -581,7 +608,7 @@ class MemoryTurn:
                 "propose_portrait_update",
                 "用户要求长期记住兴趣、技能、目标、习惯时摘录本人用语。协作偏好用 code_first、explain_first、hands_on、provide、concise、detailed、example_first 或 hint_first。确认后保存。",
                 PortraitUpdate,
-                self.propose_portrait,
+                self._with_receipt(self.propose_portrait),
                 changes_state=True,
             )
         )
@@ -599,7 +626,7 @@ class MemoryTurn:
                 "propose_profile_update",
                 "用户要求记住或更新本人资料时，将当前会话中本人明确提供的字段合并为一次保存提议。本机确认后写入。",
                 ProfileUpdate,
-                self.propose_profile,
+                self._with_receipt(self.propose_profile),
                 changes_state=True,
             )
         )
@@ -618,7 +645,7 @@ class MemoryTurn:
                 "propose_preference_update",
                 "按用户要求提议保存本人的学习计时设置。区分单日与长期，只填变更字段，结束时间用 HH:MM。本机确认后写入。",
                 PreferenceUpdate,
-                self.update,
+                self._with_receipt(self.update),
                 changes_state=True,
             )
         )

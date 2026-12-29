@@ -1,20 +1,24 @@
 """深大办事大厅体育场馆。查询和确认后的写操作共享同一认证会话。"""
 
 import json
+from collections.abc import Callable
 from contextlib import contextmanager
+from datetime import datetime
 from enum import StrEnum
 from time import monotonic
 from urllib.parse import urlsplit
 
+from bs4 import BeautifulSoup
 from playwright.sync_api import Error, TimeoutError
 
-from app.campus.identity import CampusAuthError, SessionExpired
-from app.campus.szu.auth import CASLogin
+from app.campus.identity import CampusAuthError, SessionExpired, SiteSession
+from app.campus.szu.auth import AUTH_URL, CASLogin, check_sso, non_login_redirect
 from app.campus.szu.browser import campus_browser
 from app.campus.szu.session import restore_cookies, site_cookies
+from app.campus.szu.verification import during_navigation
 
 from . import parser
-from .models import MODES, SportsError
+from .models import CHINA, MODES, SportsError
 
 BASE = "https://ehall.szu.edu.cn/qljfwapp/sys/lwSzuCgyy/"
 ENTRY = BASE + "index.do?t_s=1705628616858#/sportVenue"
@@ -35,6 +39,9 @@ def open_client(cancelled):
 
 
 class SportsClient:
+    # 仅在账号服务处理登录、恢复的调用期间有效。单独使用时仍要求同号。
+    portal_check: Callable[[str, str, bool], None] | None = None
+
     def __init__(self, context, cancelled):
         self._context = context
         self._cancelled = cancelled
@@ -49,54 +56,146 @@ class SportsClient:
     def session_cookies(self):
         return site_cookies(self._context.cookies([ENTRY]), ENTRY)
 
-    def restore(self, session):
+    def sso_cookies(self) -> tuple[dict, ...]:
+        return site_cookies(self._context.cookies([AUTH_URL]), AUTH_URL)
+
+    def restore_sso(self, session: SiteSession, *, verification=None) -> None:
+        """让办事大厅自行发起官方 SSO 跳转，恢复后仍核对办事大厅身份。"""
+        self._check()
+        restore_cookies(self._context, AUTH_URL, session)
+        self._enter(CASLogin(None, verification, self._check), expected=session.account, timeout=10)
+
+    def restore(self, session: SiteSession, *, verification=None) -> None:
         self._check()
         restore_cookies(self._context, ENTRY, session)
-        self._enter(None, timeout=10)
-        if not self.account or self.account != session.account:
-            raise SessionExpired("场馆会话与保存的账号不符，请手动登录。")
+        self._enter(CASLogin(None, verification, self._check), expected=session.account, timeout=10)
 
     def login(self, *, credentials, captcha, timeout):
-        return self._enter(CASLogin(credentials, captcha, self._check), timeout)
+        cas = CASLogin(credentials, captcha, self._check)
+        return self._enter(cas, expected=credentials.account, timeout=timeout)
 
-    def _enter(self, cas, timeout):
+    @staticmethod
+    def _identity(tab):
+        target = urlsplit(tab.url)
+        if (target.scheme, target.netloc, target.path) != (
+            "https",
+            "ehall.szu.edu.cn",
+            "/qljfwapp/sys/lwSzuCgyy/index.do",
+        ):
+            return None
+        # 脚本执行时再次校验页面，避免跨越一次导航读错身份。
+        try:
+            return tab.evaluate("""() => {
+                if (location.origin !== 'https://ehall.szu.edu.cn' ||
+                    location.pathname !== '/qljfwapp/sys/lwSzuCgyy/index.do' ||
+                    document.readyState === 'loading') return null
+                const raw = typeof USERID === 'undefined' ? null : USERID
+                if (typeof raw !== 'string' && !Number.isSafeInteger(raw)) return null
+                const uid = String(raw).trim()
+                const name = typeof USER_INFO === 'undefined' ? null : USER_INFO?.userName
+                if (!uid || ['null', 'undefined', 'loading'].includes(uid.toLowerCase())) return null
+                return [uid, typeof name === 'string' ? name.trim() : '']
+            }""")
+        except Error as exc:
+            if during_navigation(exc):
+                return None
+            raise
+
+    def _stable_identity(self, tab, expected, *, submitted):
+        identity = self._identity(tab)
+        if not identity or not identity[0] or identity[0] == expected:
+            return identity
+        if submitted:
+            # 只等待同一页的脚本完成初始化。不能换标签找一个碰巧匹配的账号。
+            for _ in range(5):
+                self._check()
+                tab.wait_for_timeout(400)
+                previous, current = identity, self._identity(tab)
+                if current and current[0] == expected:
+                    return current
+                identity = current
+            if not identity or identity != previous:
+                raise CampusAuthError("办事大厅身份仍在变化，未保存本次会话。")
+        return identity
+
+    def _enter(self, cas: CASLogin, *, expected: str, timeout: int):
         self._check()
+        # 只看本次导航新开的页，已有页不能证明本次登录成功。
+        opened = []
+
+        def remember_page(tab):
+            opened.append(tab)
+
+        listening = False
         try:
             page = self._context.new_page()
+            self._context.on("page", remember_page)
+            listening = True
             page.set_default_timeout(5000)
-            page.goto(ENTRY, wait_until="domcontentloaded", timeout=30_000)
-            deadline = monotonic() + timeout
-            while monotonic() < deadline:
+            response = page.goto(ENTRY, wait_until="domcontentloaded", timeout=30_000)
+            if response and response.ok is False:
+                if cas.credentials is None:
+                    check_sso(page, response.status)
+                elif response.status == 401:
+                    raise SessionExpired("场馆需要重新验证，请在校园账号中登录。")
+                raise CampusAuthError("体育场馆暂时无法访问，请稍后重试。")
+            while cas.waiting(timeout):
                 self._check()
-                if page.is_closed():
+                tabs = [tab for tab in (page, *opened) if not tab.is_closed()]
+                if not tabs:
                     raise CampusAuthError("场馆登录页面已关闭。")
-                target = urlsplit(page.url)
-                if (target.scheme, target.netloc, target.path) == (
-                    "https",
-                    "ehall.szu.edu.cn",
-                    "/qljfwapp/sys/lwSzuCgyy/index.do",
-                ):
-                    # 仅在校方页面读取提交所需的身份字段。只保留在这个客户端内。
-                    identity = page.evaluate("""() => {
-                        if (location.origin !== 'https://ehall.szu.edu.cn' ||
-                            location.pathname !== '/qljfwapp/sys/lwSzuCgyy/index.do') return null
-                        const uid = typeof USERID === 'undefined' ? '' : String(USERID || '')
-                        const name = typeof USER_INFO === 'undefined' ? '' : String(USER_INFO?.userName || '')
-                        return uid || name ? [uid.trim(), name.trim()] : null
-                    }""")
-                    if identity:
-                        self.account, self._name = identity
-                        return cas.submitted if cas else False
-                elif cas is None:
-                    raise SessionExpired("场馆会话已失效，请手动登录。")
-                else:
+                matched = source = None
+                for tab in tabs:
+                    identity = self._stable_identity(tab, expected, submitted=cas.submitted)
+                    if identity and identity[0]:
+                        if matched and matched[0] != identity[0]:
+                            raise CampusAuthError("校方页面返回多个不同身份，已停止登录。")
+                        matched, source = identity, tab
+                if matched:
+                    cas.close()
+                    uid, name = matched
+                    if self.portal_check:
+                        self.portal_check(uid, name, cas.submitted)
+                    elif uid != expected:
+                        raise SessionExpired("办事大厅身份与校园账号不一致，未保存本次会话。")
+                    self._check()
+                    # 人工核对期间页面可能跳转。重新读取原页和同一次导航的新页，不发网络请求。
+                    if source.is_closed() or self._identity(source) != matched:
+                        raise CampusAuthError("核对期间校方身份发生变化，未保存本次会话。")
+                    for other in (page, *opened):
+                        if other is source or other.is_closed():
+                            continue
+                        current = self._identity(other)
+                        if current and current[0] != uid:
+                            raise CampusAuthError("校方页面返回多个不同身份，已停止登录。")
+                    self.account, self._name = matched
+                    return cas.submitted
+                # 附加页仅用于核对身份，密码表单只在初始页处理。
+                if page in tabs:
+                    submitted = cas.submitted
                     cas.handle(page)
-                page.wait_for_timeout(350)
+                    if not submitted and cas.submitted:
+                        continue  # 点击后可能已打开新页并关闭原页。
+                else:
+                    cas.close()
+                waiting = tabs[-1]
+                try:
+                    waiting.wait_for_timeout(25 if cas.verifying else 350)
+                except Error:
+                    # 校方脚本可能在这段等待中打开新标签并关闭原页。
+                    if not waiting.is_closed():
+                        raise
         except TimeoutError:
             raise CampusAuthError("连接体育场馆超时，请检查校园网后重试。") from None
         except Error:
             raise CampusAuthError("无法连接体育场馆，请检查网络并重试。") from None
-        raise CampusAuthError("未能确认场馆登录状态，请在「体育场馆」重新登录。")
+        finally:
+            if listening:
+                self._context.remove_listener("page", remember_page)
+            cas.close()
+        if cas.credentials is not None:
+            raise cas.timeout_error(page, "办事大厅返回的身份编号")
+        raise CampusAuthError("暂时无法确认场馆状态，请稍后重试。")
 
     def read(self, endpoint: Endpoint, **params):
         return self._post(BASE + endpoint.value, params)
@@ -118,11 +217,11 @@ class SportsClient:
             )
             try:
                 self._check()
-                if (
-                    300 <= response.status < 400
-                    or response.status in (401, 403)
-                    or response.url != url
-                ):
+                if 300 <= response.status < 400:
+                    if non_login_redirect(response, url):
+                        raise SportsError("校方场馆服务暂时未返回数据，请稍后重试。")
+                    raise SessionExpired("体育场馆登录已失效，请重新登录。")
+                if response.status in (401, 403) or response.url != url:
                     raise SessionExpired("体育场馆登录已失效，请重新登录。")
                 if not response.ok:
                     raise SportsError("校方场馆服务暂时不可用，请稍后重试。")
@@ -133,10 +232,17 @@ class SportsClient:
             raise SportsError("校方场馆查询超时，请稍后重试。") from None
         except Error:
             if not self._context.pages:
-                raise SessionExpired("体育场馆会话已结束。") from None
+                raise CampusAuthError("体育场馆连接已关闭，请重新连接。") from None
             raise SportsError("无法读取场馆数据，请检查网络后重试。") from None
         if body.startswith("<"):
-            raise SessionExpired("校方返回了网页，请重新登录体育场馆。")
+            doc = BeautifulSoup(body, "html.parser")
+            if (
+                doc.select_one('form#pwdFromId, input[type="password"]')
+                or doc.get_text(strip=True).casefold() == "login"
+                or (doc.title and "统一身份认证" in doc.title.get_text())
+            ):
+                raise SessionExpired("校方要求重新验证，请在校园账号中登录。")
+            raise SportsError("场馆暂时未返回有效数据，请稍后重试。")
         try:
             data = json.loads(body)
         except ValueError:
@@ -153,11 +259,17 @@ class SportsClient:
 
     def directory(self, *, refresh=False):
         # 仅短暂复用同一会话的目录、开放日。时段和场地余量从不缓存。
-        if refresh or not self._directory or monotonic() - self._directory[0] >= 60:
+        today = datetime.now(CHINA).date()
+        if (
+            refresh
+            or not self._directory
+            or today != self._directory[0]
+            or monotonic() - self._directory[1] >= 60
+        ):
             activities = parser.catalog(self.read(Endpoint.CATALOG))
             dates = parser.open_dates(self.read(Endpoint.DATES))
-            self._directory = (monotonic(), activities, dates)
-        return self._directory[1:]
+            self._directory = (today, monotonic(), activities, dates)
+        return self._directory[2:]
 
     def times(self, activity, day):
         return parser.time_slots(

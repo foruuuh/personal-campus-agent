@@ -9,7 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.db.history import ChatScope, History
 from app.memory import MemoryManager
 from app.services.contracts import Evidence, PortraitItem, StorageError, TaskConflict, Overview
-from app.task_tools import quick_list
+from app.tools.tasks import quick_list
 
 
 def storage(fn):
@@ -164,6 +164,8 @@ class SessionService:
 
     def __init__(self, app, scope: ChatScope, *, temporary=False, personal_mode=True):
         self._app = app
+        self._history = app._history
+        self._notices = app.notices
         self._chat_id = None
         self._memory = MemoryManager(
             app._sessions,
@@ -200,7 +202,7 @@ class SessionService:
             return (due[11:] or "全天") if t.id in due_today else due[5:10].replace("-", "/")
 
         upcoming = sorted(tasks, key=lambda t: (t.id not in due_today, t.data.due or "9999", t.id))
-        unread, titles, recommended = self._app.notices.headlines()
+        unread, titles, recommended = self._notices.headlines()
         return Overview(
             profile.name if profile else "同学",
             tuple((when(t), t.data.title) for t in upcoming[:2]),
@@ -213,7 +215,7 @@ class SessionService:
     def notice_previews(self, links):
         if self.temporary:
             return ()
-        return self._app.notices.previews(links)
+        return self._notices.previews(links)
 
     @property
     def scope(self):
@@ -232,7 +234,7 @@ class SessionService:
         if not self.scope.independent or self.temporary:
             raise ValueError("当前会话不可归入专题。")
         if self._chat_id:
-            self._app._history.assign_topic(self._chat_id, topic_id)
+            self._history.assign_topic(self._chat_id, topic_id)
         self._memory.bind_scope(ChatScope(topic_id=topic_id))
         self.board = TaskService(self._memory.board)
         return self.scope
@@ -286,10 +288,13 @@ class SessionService:
         stream: bool = True,
         task_cards: bool = True,
         live_services: bool = True,
+        read_only: bool = False,
     ):
         from app.services.chat import ChatRun
 
         question = question.strip()
+        if read_only and question.startswith("/"):
+            raise ValueError("本地命令无法自动续接。")
         if local and self.board and (period := quick_list(question)):
             question = "/tasks " + period
         if not question or (local and not question.startswith("/")):
@@ -303,4 +308,5 @@ class SessionService:
             stream=stream,
             task_cards=task_cards,
             live_services=live_services,
+            read_only=read_only,
         )

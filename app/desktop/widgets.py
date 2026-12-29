@@ -32,9 +32,9 @@ from PySide6.QtWidgets import (
 from app.desktop.menus import Menu, PlainEdit, TextBrowser, append_draft, selectable
 from app.desktop.overview import Welcome
 from app.desktop.activity import LiveActivity, fade
-from app.desktop.cards import TASK_OPERATIONS, result_cards, TaskToggle
-from app.desktop.reply_blocks import NoticeCard
-from app.services.contracts import TaskPreview, SportsPreview
+from app.desktop.cards import ReceiptCard, result_cards, TaskToggle
+from app.desktop.reply_blocks import NoticeCard, task_view
+from app.services.contracts import GuidePreview, Result, SportsPreview
 from app.desktop.reply_blocks import AnswerTable, ToolDisclosure, guide_footer, reply_blocks
 from app.desktop.schedule import ScheduleCard, parse_schedule, scheduled_sport
 from app.desktop.theme import (
@@ -323,6 +323,15 @@ def date_chip(when):
     return tag
 
 
+def _reply_parts(message: str | Result):
+    """完整原文用于复制和分享。只按运行时明确给出的分界展示正文与回执。"""
+    if isinstance(message, str):
+        return message, message, ()
+    if message.body is None or not message.receipts:
+        return message.answer, message.answer, ()
+    return message.answer, message.body, message.receipts
+
+
 class ReplyRow(QWidget):
     """正文、引用、操作和复制的内容都属于同一轮回答。"""
 
@@ -339,7 +348,7 @@ class ReplyRow(QWidget):
         lookup=None,
     ):
         super().__init__()
-        self.text = text
+        self.text, display, receipts = _reply_parts(text)
         self.sender = sender
         self.question = question
         self.steps = steps
@@ -413,14 +422,28 @@ class ReplyRow(QWidget):
         if not local or error:
             self.sync_steps()
         if local:
-            content, _, last = text.rpartition("\n\n")
+            content, _, last = display.rpartition("\n\n")
             footer = guide_footer(last) if content and not error else None
-            self.body = label(content if footer else text, CHAT_FONT_PX, DANGER if error else INK)
+            self.body = label(
+                content if footer else display, CHAT_FONT_PX, DANGER if error else INK
+            )
             self.body.setWordWrap(True)
+            if not display.strip():
+                self.body.hide()
             selectable(self.body)
             self.content.addWidget(self.body)
             if footer:
                 self.content.addWidget(footer)
+            if receipts:
+                self.content.addWidget(ReceiptCard(receipts))
+            if error:
+                # 网络超时或用户停止时保留本轮的公开候选页，绝不展示未核验草稿。
+                for step in reversed(self.steps):
+                    if isinstance(step.preview, GuidePreview):
+                        candidate = step.preview.candidate
+                        if candidate and (link := guide_footer(candidate, candidate=True)):
+                            self.content.addWidget(link)
+                        break
         else:
             self.body = RichAnswer("")
             self.content.addWidget(self.body)
@@ -544,20 +567,19 @@ class ReplyRow(QWidget):
         self.disclosure = ToolDisclosure(self.steps)
         self.content.insertWidget(0, self.disclosure)
 
-    def finish(self, text: str):
-        self.text = text
+    def finish(self, message: str | Result):
+        self.text, text, receipts = _reply_parts(message)
         self.sync_steps()
+        display_steps, tasks = task_view(text, self.steps)
         plan = parse_schedule(text)
         if plan:
             card = ScheduleCard(plan)
             parts = [plan.before, card, card.tail]
         else:
-            last = next((e for e in reversed(self.steps) if e.tool in TASK_OPERATIONS), None)
-            tasks = last.preview.items if last and isinstance(last.preview, TaskPreview) else ()
             parts = reply_blocks(text, self.lookup, tasks)
         first = parts.pop(0) if isinstance(parts[0], str) else ""
         self.body.render(first)
-        self.body.setVisible(bool(first))
+        self.body.setVisible(bool(first.strip()))
         sport = None
         # 日程表下的独立运动时段可直达场馆目录。只提供入口，不执行预约。
         if (
@@ -578,9 +600,10 @@ class ReplyRow(QWidget):
         if sport:
             self.sport_note(note, sport)
         for result in result_cards(
-            self.steps,
+            display_steps,
             table=bool(self.findChild(TaskToggle)),
             source=bool(self.findChild(NoticeCard)),
+            receipts=receipts,
         ):
             self.content.addWidget(result)
             fade(result)
@@ -660,6 +683,7 @@ class ChatPage(QStackedWidget):
         self.feed.setContentsMargins(9, 19, 12, 4)
         self.model = None
         self.last_question = ""
+        self.access_card = None
         self.day = None
         self.first_date = self.last_date = None
         self.feed.setSpacing(18)
@@ -746,7 +770,7 @@ class ChatPage(QStackedWidget):
                 lines.append("我 · " + row.question)
         return "\n\n".join(lines)
 
-    def add_text(self, text: str, *, sender: str, error=False):
+    def add_text(self, text: str | Result, *, sender: str, error=False):
         self.setCurrentIndex(1)
         now = datetime.now()
         if not self.day:
@@ -791,6 +815,14 @@ class ChatPage(QStackedWidget):
             self.feed.insertWidget(self.feed.count() - 1, self.activity)
             fade(self.activity)
         self.activity.display(self.steps, event)
+        if not event and self.steps and self.steps[-1].tool == "search_campus_guides":
+            preview = self.steps[-1].preview
+            footer = (
+                guide_footer(preview.candidate, candidate=True)
+                if isinstance(preview, GuidePreview) and preview.candidate
+                else None
+            )
+            self.activity.show_candidate(footer)
 
     def clear_progress(self):
         if self.activity is not None:
@@ -851,23 +883,30 @@ class ChatPage(QStackedWidget):
             self.live.deleteLater()
         self._reset_stream()
 
-    def finish_answer(self, text: str, on_shown: Callable[[], None]):
+    def finish_answer(self, message: str | Result, on_shown: Callable[[], None]):
         """后台已完成。只继续展示核对过的最终正文，丢弃未显示的原始分片。"""
+        _, text, receipts = _reply_parts(message)
         if not text.strip():
             self.discard_preview()
+            if receipts:
+                self.add_text(message, sender="校园助手")
             on_shown()
             return
+
+        def render():
+            self.live.finish(message)
+            self.latest = self.live
+            self._reset_stream()
+            on_shown()
+
         if self.live is None:
             self.receive(text)
         elif not text.startswith(self.buffer[: self.shown]):
             # 本机修正了已显示的内容，立即替换，避免重复播放或保留错误回执。
-            self.live.finish(text)
-            self.latest = self.live
-            self._reset_stream()
-            on_shown()
+            render()
             return
         self.buffer = text
-        self.on_shown = on_shown
+        self.on_shown = render
         remaining = len(text) - self.shown
         if not remaining:
             self.show_all()
@@ -878,10 +917,5 @@ class ChatPage(QStackedWidget):
             self.flush_timer.start()
 
     def show_all(self):
-        if self.on_shown is None:
-            return
-        complete = self.on_shown
-        self.live.finish(self.buffer)
-        self.latest = self.live
-        self._reset_stream()
-        complete()
+        if self.on_shown is not None:
+            self.on_shown()

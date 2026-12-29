@@ -207,10 +207,15 @@ class Portrait:
                 )
                 if changed:
                     db.execute(delete(PortraitEvidence).where(PortraitEvidence.entry_id == row.id))
+                # 画像的内容版本独立于会话访问权限。更正偏好后按新版本召回，
+                # 仅在撤回核心共享、改为仅本机或缩小原可见范围时使旧上下文失效。
+                if row.core_version is not None or (
+                    not row.local_only and (local_only or (scope and scope != row.scope))
+                ):
+                    invalidate_context(db, self.owner)
                 row.basis = "corrected" if changed else "confirmed"
                 row.core_version = None
                 row.version += 1
-                invalidate_context(db, self.owner)
             else:
                 row = PortraitEntry(
                     id=uuid4().hex, owner_id=self.owner, version=1, basis="confirmed"
@@ -273,7 +278,7 @@ class Portrait:
                 return []
         if batch.topic:
             topic_for_owner(db, self.owner, batch.topic)
-        corrected = False
+        revoked_core = False
         for signal in batch.signals:
             if signal.subject != "self" or signal.basis == "exception":
                 continue
@@ -305,7 +310,6 @@ class Portrait:
                         continue
                     db.execute(delete(PortraitEvidence).where(PortraitEvidence.entry_id == row.id))
                     row.value = signal.value
-                    corrected |= row.basis != "pending"
                     if automatic:
                         # 相反的单次观察不能帮新值凑够两份证据。
                         row.basis = "pending"
@@ -315,7 +319,7 @@ class Portrait:
                     row.basis = "explicit"
                 if row.core_version is not None:
                     row.core_version = None
-                    corrected = True
+                    revoked_core = True
                 row.version += 1
                 row.updated_at = utc_now()
             else:
@@ -342,7 +346,7 @@ class Portrait:
                 )
             )
             changed.append(BASIS[row.basis])
-        if corrected:
+        if revoked_core:
             invalidate_context(db, self.owner)
         return changed
 

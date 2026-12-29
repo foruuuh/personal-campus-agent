@@ -6,7 +6,7 @@ from pathlib import Path
 from string import Template
 
 import qtawesome as qta
-from PySide6.QtCore import QDir, QRect, QSettings, QSize, Qt
+from PySide6.QtCore import QByteArray, QDir, QEvent, QPoint, QRect, QSettings, QSize, Qt
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QPalette,
     QPixmap,
 )
+from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -28,10 +29,11 @@ from PySide6.QtWidgets import (
     QListWidget,
     QProxyStyle,
     QToolButton,
+    QToolTip,
     QWidget,
 )
 
-HERE = Path(__file__).parent
+HERE = Path(__file__).parent / "assets"
 LIGHT = {
     "ink": "#242125",
     "canvas": "#faf9f9",
@@ -56,6 +58,8 @@ LIGHT = {
     "favorite": "#80651e",
     "guide": "#f3ecd9",
     "shadow": "#3f2530",
+    "tip": "#49343e",
+    "tipText": "#fffafc",
     "reverse": "#3b6475",
     "success": "#337450",
     "fill": "#993854",
@@ -85,6 +89,8 @@ DARK = {
     "favorite": "#eac887",
     "guide": "#40352a",
     "shadow": "#09070a",
+    "tip": "#573b49",
+    "tipText": "#fff4f8",
     "reverse": "#92cadd",
     "success": "#89d2a9",
     "fill": "#973c5a",
@@ -99,9 +105,11 @@ THEMES = {"system": "跟随系统", "light": "浅色", "dark": "深色"}
 
 
 class CampusStyle(QProxyStyle):
-    """保留 Qt 原生悬停时序、定位与键盘操作，只让浮层圆角外透明。"""
+    """沿用 Qt 的悬停时序、自动收起和键盘操作。"""
 
     def polish(self, target):
+        if isinstance(target, QAbstractButton) and target.objectName() in ("nav", "newChat"):
+            target.installEventFilter(self)
         # 透明背景要在原生窗口创建前设置。不要改动地图或支付页的弹窗。
         if isinstance(target, QWidget) and not target.testAttribute(
             Qt.WidgetAttribute.WA_WState_Created
@@ -109,9 +117,52 @@ class CampusStyle(QProxyStyle):
             kind = target.windowType()
             tooltip = kind == Qt.WindowType.ToolTip and isinstance(target, QLabel)
             dropdown = kind == Qt.WindowType.Popup and isinstance(target.parentWidget(), QComboBox)
+            if tooltip:
+                # 系统按矩形窗口投影，圆角外会多出一圈灰框。
+                target.setWindowFlags(
+                    target.windowFlags()
+                    | Qt.WindowType.FramelessWindowHint
+                    | Qt.WindowType.NoDropShadowWindowHint
+                )
             if tooltip or dropdown:
                 target.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         return super().polish(target)
+
+    def eventFilter(self, target, event):
+        if (
+            event.type() == QEvent.Type.ToolTip
+            and isinstance(target, QAbstractButton)
+            and target.toolTip()
+        ):
+            _sidebar_tip(target)
+            return True
+        return super().eventFilter(target, event)
+
+
+def _sidebar_tip(button):
+    """让提示与当前行对齐，避免覆盖下一项。Qt 在连续悬停时会复用同一个提示窗。"""
+    row = QRect(button.mapToGlobal(QPoint()), button.size())
+    anchor = QPoint(row.right(), row.center().y())
+    screen = QApplication.screenAt(anchor) or button.screen()
+    area = screen.availableGeometry().adjusted(6, 6, -6, -6)
+    QToolTip.showText(anchor, button.toolTip(), button, button.rect())
+    for tip in QApplication.topLevelWidgets():
+        if not (
+            isinstance(tip, QLabel)
+            and tip.windowType() == Qt.WindowType.ToolTip
+            and tip.isVisible()
+            and tip.text() == button.toolTip()
+        ):
+            continue
+        x = row.right() + 24
+        if x + tip.width() > area.right():
+            x = row.left() - 12 - tip.width()
+        y = row.center().y() - tip.height() // 2
+        tip.move(
+            max(area.left(), min(x, area.right() - tip.width() + 1)),
+            max(area.top(), min(y, area.bottom() - tip.height() + 1)),
+        )
+        break
 
 
 def tip_text(text: str) -> str:
@@ -162,7 +213,24 @@ def style_calendar(calendar: QCalendarWidget):
             button.setIconSize(QSize(16, 16))
 
 
+class CampusArt(QSvgWidget):
+    """概览与登录共用同一份校园线稿，跟随窗口主题切换色板。"""
+
+    def __init__(self):
+        super().__init__()
+        self.recolor()
+
+    def recolor(self):
+        svg = (HERE / "welcome.svg").read_text(encoding="utf-8")
+        for role in ("accent", "focus", "selection", "soft", "guide", "canvas", "surface"):
+            svg = svg.replace(LIGHT[role], COLORS[role])
+        self.load(QByteArray(svg.encode()))
+        self.renderer().setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
+
+
 def _recolor(window):
+    for art in window.findChildren(CampusArt):
+        art.recolor()
     for item in window.findChildren(QLabel):
         if markup := item.property("linkMarkup"):
             tint_links(item, markup)
@@ -249,8 +317,8 @@ def apply_theme(window: QWidget, mode="light"):
         role.PlaceholderText: "placeholder",
         role.Highlight: "selection",
         role.HighlightedText: "ink",
-        role.ToolTipBase: "surface",
-        role.ToolTipText: "ink",
+        role.ToolTipBase: "tip",
+        role.ToolTipText: "tipText",
         role.Accent: "accent",
         role.Link: "accent",
         role.LinkVisited: "hover",

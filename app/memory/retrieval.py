@@ -41,13 +41,16 @@ def retrieve(items, question, plan, *, exclude=()):
     """无检索请求时只返回核心，主动检索可指定场景和相关维度。"""
     scene = plan.scene if plan else None
     wanted = set(plan.use) if plan else set()
+    styles = set(plan.style_slots) if plan else set()
     query = question[:1024]
     pool = []
     core = []
     for item in items:
         if item.slot in exclude or item.access == "local":
             continue
-        if item.category == "preference" and scene and item.scene != scene:
+        if item.category == "preference" and (
+            (scene and item.scene != scene) or (styles and item.slot not in styles)
+        ):
             continue
         if item.access == "core" and plan is not None and item.kind == "claim":
             # 身份与计时资料使用按字段查询工具，避免占用画像检索的返回预算。

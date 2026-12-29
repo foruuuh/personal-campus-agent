@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from hashlib import sha256
+from uuid import uuid4
 
 from .models import CHINA, MODES, Activity, Court, SportsError, clocks
 from .parser import _val, price
@@ -300,6 +301,8 @@ class Proposal:
     activity: Activity | None = None
     court: Court | None = None
     order: Order | None = None
+    operation_id: str = field(default_factory=lambda: uuid4().hex, repr=False, compare=False)
+    account_key: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True)
@@ -307,6 +310,7 @@ class Receipt:
     text: str
     status: str
     payment_ref: str | None = field(default=None, repr=False)
+    operation_id: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -368,16 +372,23 @@ def booking_proposal(client, activity: Activity, day: date, time: str, court: Co
         ),
         activity,
         court,
+        account_key=local_key(client.account),
     )
 
 
 def cancellation_proposal(client, orders, reference):
     found = [o for o in orders if o.ref == reference]
-    if len(found) != 1 or not found[0].cancellable:
+    if (
+        not client.account
+        or len(found) != 1
+        or not found[0].cancellable
+        or found[0].key != local_key(client.account, found[0].wid)
+    ):
         raise SportsError("未找到这条可申请取消的本人订单，请重新查询我的预约。")
     o = found[0]
     return Proposal(
         client.session_id,
         Review(True, o.campus, o.sport, o.venue, o.court, o.day, o.time, "", o.price, o.status),
         order=o,
+        account_key=local_key(client.account),
     )

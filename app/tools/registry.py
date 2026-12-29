@@ -1,12 +1,15 @@
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from uuid import uuid4
 
 from pydantic import BaseModel, ValidationError
 
-from app.events import Kind
-from app.permissions import Decision, PermissionManager
-from app.tool_result import Execution, Revision, ToolResult
+from app.runtime.events import Kind
+from app.runtime.output import OutputPolicy
+from app.runtime.permissions import Decision, PermissionManager
+from app.runtime.state import RunState
+from app.tools.result import Execution, ToolResult
 
 logger = logging.getLogger("campus.trace")
 
@@ -37,26 +40,32 @@ class Tool:
 
 
 class ToolRegistry:
-    def __init__(self, permissions: PermissionManager | None = None):
+    def __init__(
+        self, permissions: PermissionManager | None = None, *, run: RunState | None = None
+    ):
         self._tools: dict[str, Tool] = {}
         self.on_event: Callable | None = None
         self.permissions = permissions or PermissionManager()
         self._hide_details = False
-        self._terminal: ToolResult | None = None
         self._call_id = ""
-        self.executions: list[Execution] = []
-        # 审阅器只返回纠正建议，不持有工具权限。
-        self.hold_preview: Callable[[], bool] = lambda: False
-        self.check_draft: Callable[[str], Revision | None] | None = None
-        self.check_proposal: Callable[[Tool, BaseModel], ToolResult | None] | None = None
+        self.run = run or RunState()
+        self.operation_id = ""
+        self.output = OutputPolicy()
+
+    @property
+    def executions(self):
+        return self.run.executions
+
+    @property
+    def evidence(self):
+        return self.run.evidence
+
+    def changes_state(self, name: str) -> bool:
+        return self._tools[name].changes_state
 
     @property
     def local_reply(self) -> str | None:
-        return self._terminal.local_reply if self._terminal is not None else None
-
-    def finish_locally(self, reply: str, *, status: str = "cancelled") -> None:
-        """记忆预检可能在模型调用前直接结束本轮。工具处理函数可直接返回 ToolResult.local。"""
-        self._terminal = ToolResult.local(reply, status=status)
+        return self.run.render() or None
 
     def hide_details(self) -> None:
         """当前工具集后续仅记录工具名，避免输出从个人资料推导的参数。"""
@@ -66,6 +75,8 @@ class ToolRegistry:
         if tool.name in self._tools:
             raise ValueError(f"工具已注册：{tool.name}")
         self._tools[tool.name] = tool
+        if self.run.read_only and tool.changes_state:
+            self.disable(tool.name)
 
     def __contains__(self, name: str) -> bool:
         return name in self._tools
@@ -105,13 +116,21 @@ class ToolRegistry:
         tool.preview_batch(args)
 
     def is_available(self, name: str) -> bool:
-        return name in self._tools and self._terminal is None and self.permissions.visible(name)
+        return name in self._tools and self.permissions.visible(name)
 
     def schemas(self) -> list[dict]:
         return [tool.schema() for tool in self._tools.values() if self.is_available(tool.name)]
 
     def emit(self, kind: Kind, **data):
         if self.on_event:
+            if kind in (Kind.THINKING, Kind.REVIEW):
+                # 只在等待模型且之前没有写操作时提供停止入口，不能用停止来撤回提交。
+                data["can_stop"] = all(
+                    e.name in self._tools
+                    and not e.result.committed
+                    and not self._tools[e.name].changes_state
+                    for e in self.executions
+                )
             self.on_event(kind, **data)
 
     def dispatch(
@@ -130,12 +149,22 @@ class ToolRegistry:
 
     def _record(self, name, arguments, call_id, cached=None):
         """直接执行和模型调度共用事件与回执，不向客户端复制敏感参数。"""
-        info = dict(tool=name, call_id=call_id, cached=cached is not None)
+        # 模型可在两次请求中复用 call_id，业务操作编号始终由本机分配。
+        self.operation_id = (
+            uuid4().hex if call_id and self.changes_state(name) and cached is None else ""
+        )
+        info = dict(
+            tool=name, call_id=call_id, cached=cached is not None, operation_id=self.operation_id
+        )
         self.emit(Kind.TOOL_STARTED, **info)
         status = "error"
         try:
             result = cached if cached is not None else self._execute(name, arguments)
-            self.executions.append(Execution(call_id, name, result, cached is not None))
+            op = result.operation_id or self.operation_id
+            if not op and result.local_reply and cached is None:
+                op = self.run.run_id if not call_id else uuid4().hex
+            info["operation_id"] = op
+            self.executions.append(Execution(call_id, name, result, cached is not None, op))
             status = result.status
             if result.preview is not None:
                 info["preview"] = result.preview
@@ -146,13 +175,12 @@ class ToolRegistry:
             status = "cancelled"
             raise
         finally:
+            self.operation_id = ""
             self.emit(Kind.TOOL_FINISHED, status=status, **info)
 
     @property
     def receipt(self) -> str | None:
-        return next(
-            (e.result.local_reply for e in reversed(self.executions) if e.result.committed), None
-        )
+        return "\n\n".join(r.text for r in self.run.receipts if r.committed) or None
 
     def _execute(self, name: str, arguments: str) -> ToolResult:
         """执行前重新检查权限。同批较早的调用可能已经收窄工具范围。"""
@@ -161,10 +189,12 @@ class ToolRegistry:
             raise ValueError(f"未注册的工具：{name}")
 
         logger.info("\n[Tool Call] %s", name)
-        if not self.permissions.current() or self._terminal is not None:
+        if not self.permissions.current():
             return ToolResult.from_payload({"status": "cancelled"})
         if blocked := self.permissions.blocked(name):
             return ToolResult.from_payload({"status": blocked})
+        if tool.changes_state:
+            self.run.change_attempted = True
 
         try:
             args = tool.args_model.model_validate_json(arguments)
@@ -172,20 +202,14 @@ class ToolRegistry:
             logger.info("[Arguments] 参数校验失败，已跳过执行")
             return ToolResult.from_payload({"error": "工具参数无效，请核对参数。"})
 
-        if tool.changes_state and self.check_proposal:
-            conflict = self.check_proposal(tool, args)
-            if not self.permissions.current():
-                return ToolResult.from_payload({"status": "cancelled"})
-            if conflict is not None:
-                return conflict
         raw = tool.handler(args)
-        if self._terminal is not None:
-            # 字段授权检查也可能在执行过程中终止本轮。只保留本地回执。
-            return self._terminal
         result = raw if isinstance(raw, ToolResult) else ToolResult.from_payload(raw)
-        if result.terminate:
-            self._terminal = result
-        elif tool.trace_details and not self._hide_details and logger.isEnabledFor(logging.INFO):
+        if (
+            not result.local_reply
+            and tool.trace_details
+            and not self._hide_details
+            and logger.isEnabledFor(logging.INFO)
+        ):
             logger.info("[Arguments] %s", args.model_dump_json())
             logger.info("[Tool Result] %s", result.content)
         return result

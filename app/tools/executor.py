@@ -8,8 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-from app.tool_registry import ToolRegistry
-from app.tool_result import ToolResult
+from app.tools.registry import ToolRegistry
+from app.tools.result import ToolResult
 
 logger = logging.getLogger("campus.trace")
 MAX_CALLS_PER_ROUND = 4
@@ -66,7 +66,6 @@ class BatchResult:
     messages: list[dict]
     signature: tuple[tuple[str, str], ...]
     cached_only: bool
-    local_reply: str | None = None
 
 
 class ToolExecutor:
@@ -74,6 +73,8 @@ class ToolExecutor:
         self.tools = tools
         self.checkpoint = checkpoint
         self._cache: dict[tuple[str, str], ToolResult] = {}
+        # 只读缓存可失效，已受理的操作不可重放。二者生命周期不同。
+        self._effects: dict[tuple[str, str], ToolResult] = {}
 
     def execute_batch(self, raw_calls: list) -> BatchResult:
         calls = validate_calls(raw_calls, self.tools)
@@ -81,23 +82,32 @@ class ToolExecutor:
         if len(calls) > 1:
             self.checkpoint()
             self.tools.preview_batch(signature)
+        run = self.tools.run
+        run.scheduled.extend(c.function.name for c in calls)
         messages = []
         cached_only = True
         for call, key in zip(calls, signature, strict=True):
             self.checkpoint()
             fn = call.function
-            cached = self._cache.get(key) if self.tools.can_reuse(fn.name) else None
+            cached = None
+            if self.tools.is_available(fn.name):
+                cached = self._effects.get(key)
+                if cached is None and self.tools.can_reuse(fn.name):
+                    cached = self._cache.get(key)
             result = self.tools.dispatch(fn.name, fn.arguments, call_id=call.id, cached=cached)
+            run.scheduled.pop(0)
             if cached is not None:
                 logger.info("[Tool Cache] 复用本轮结果 %s", fn.name)
             else:
                 cached_only = False
-                if result.terminate:
-                    # 不再发模型请求，避免建立不完整的请求/结果对。
-                    return BatchResult([], signature, False, result.local_reply)
+                if self.tools.changes_state(fn.name) and (
+                    result.local_reply
+                    or result.status in {"saved", "cancelled", "declined", "unverified"}
+                ):
+                    self._effects[key] = result
                 if self.tools.can_reuse(fn.name) and result.status == "ok":
                     self._cache[key] = result
-                else:
+                elif self.tools.changes_state(fn.name):
                     self._cache.clear()
             messages.append({"role": "tool", "tool_call_id": call.id, "content": result.content})
         return BatchResult(messages, signature, cached_only)

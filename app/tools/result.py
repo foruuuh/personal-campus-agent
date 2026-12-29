@@ -2,25 +2,8 @@
 
 import json
 from dataclasses import dataclass, field
-from typing import NamedTuple
 
-from app.events import Preview
-
-
-@dataclass(frozen=True, slots=True)
-class PlanRequest:
-    """主模型重新选择一步操作。只包含可选工具名，不携带执行参数或权限。"""
-
-    names: tuple[str, ...]
-    today: str
-    instruction: str
-
-
-class Revision(NamedTuple):
-    correction: str
-    fallback: str
-    lookup: dict | None = None
-    plan: PlanRequest | None = None
+from app.runtime.events import Preview
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,9 +31,7 @@ class ToolResult:
 
     source: Source | None = field(default=None, repr=False)
     committed: bool = False
-    # 仅供补救流程使用。必要查询失败时直接说明原因，不让模型反复尝试同一操作。
-    recovery_error: str | None = field(default=None, repr=False)
-
+    operation_id: str = ""
     item_count: int | None = None
     preview: Preview | None = field(default=None, repr=False)
     # 依次降低明细粒度。保留完整结果，不能将 details 或本地 UI 数据当作摘要。
@@ -66,12 +47,7 @@ class ToolResult:
         if not isinstance(self.status, str) or not self.status.strip():
             raise ValueError("工具状态必须是非空文本")
         if self.local_reply is not None and not self.local_reply.strip():
-            raise ValueError("本机终止需要提供回复")
-
-    @property
-    def terminate(self) -> bool:
-        """本机已有最终答复时立即结束，连同批剩余的调用也不再执行。"""
-        return self.local_reply is not None
+            raise ValueError("本机回执不能为空")
 
     @property
     def is_error(self) -> bool:
@@ -84,7 +60,6 @@ class ToolResult:
         *,
         details: object | None = None,
         source: Source | None = None,
-        recovery_error: str | None = None,
         item_count: int | None = None,
         preview: Preview | None = None,
         compact: tuple[dict, ...] = (),
@@ -100,7 +75,6 @@ class ToolResult:
             details=details,
             source=source,
             references=references,
-            recovery_error=recovery_error,
             item_count=item_count,
             preview=preview,
             compact=tuple(
@@ -116,6 +90,7 @@ class ToolResult:
         status: str = "displayed_locally",
         details: object | None = None,
         committed: bool = False,
+        operation_id: str = "",
     ) -> "ToolResult":
         """本机回执或展示。对外只保留操作状态。"""
         return cls(
@@ -124,6 +99,7 @@ class ToolResult:
             details=details,
             local_reply=reply,
             committed=committed,
+            operation_id=operation_id,
         )
 
 
@@ -135,6 +111,7 @@ class Execution:
     name: str
     result: ToolResult = field(repr=False)
     cached: bool = False
+    operation_id: str = ""
 
 
 def evidence_views(records: list[Execution]) -> dict[int, tuple[str, ...]]:

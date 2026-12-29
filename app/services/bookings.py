@@ -1,26 +1,30 @@
 """校方订单先预览后提交。等待用户时不占用浏览器线程，写操作不会自动重发。"""
 
 from concurrent.futures import TimeoutError
+from dataclasses import replace
 from threading import Lock
 from time import monotonic, sleep
 from weakref import WeakValueDictionary
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.campus.identity import CampusAuthError
+from app.campus.identity import CampusAuthError, CampusSystem, SessionExpired
+from app.services.access import request_access
 from app.campus.szu.sports.cancel import CancellationResult
 from app.campus.szu.sports.models import SportsError, SportsQuery
 from app.campus.szu.sports.reservations import (
     CANCELLED,
+    FINISHED,
     PAID,
     UNPAID,
-    FINISHED,
     Decision,
     ExistingBooking,
     Receipt,
     booking_proposal,
     cancellation_proposal,
+    local_key,
 )
+from app.services.sports_operations import candidates
 from app.services.sports_plans import SportsPlans
 
 RECHECK_DELAYS = (0, 0.35, 0.9)
@@ -34,7 +38,7 @@ def _selection(client, query, venue, court, *, orders, start_time=None):
         raise SportsError("请选择校区、项目、日期及开始时间或完整时段。")
     result = query_schedule(client, query, refresh=True, start_time=start_time)
     if result.message:
-        raise SportsError(result.message)
+        raise SportsError(result.report)
     query = result.query
     entries = [a for a in result.catalog if a.matches(result.query)]
     matches = [
@@ -88,7 +92,7 @@ def _reject_duplicate(orders, proposal):
             _existing(order)
 
 
-def _verify_change(client, proposal, known, receipt_id, accepted, cancellation=None):
+def _verify_change(client, proposal, operation, accepted, cancellation=None):
     """写请求已结束。只重查订单列表，等待校方同步，不重发写请求。"""
     review = proposal.review
     reason = "暂未查到匹配的订单"
@@ -106,8 +110,11 @@ def _verify_change(client, proposal, known, receipt_id, accepted, cancellation=N
         except Exception:
             reason = "校方订单列表暂时无法读取"
             continue
+        if not client.account or local_key(client.account) != operation.account_key:
+            reason = "登录身份已变化，无法回查订单"
+            break
+        matching = candidates(operation, orders)
         if review.cancel:
-            matching = [o for o in orders if o.owned and o.key == proposal.order.key]
             if len(matching) == 1 and matching[0].status == CANCELLED:
                 return matching[0]
             if cancellation == CancellationResult.REJECTED:
@@ -121,14 +128,6 @@ def _verify_change(client, proposal, known, receipt_id, accepted, cancellation=N
                 else "订单列表中未能核对原订单"
             )
             continue
-        matching = [
-            o
-            for o in orders
-            if o.owned
-            and o.wid not in known
-            and _same_slot(o, proposal)
-            and (not receipt_id or o.wid == receipt_id)
-        ]
         if len(matching) == 1:
             order = matching[0]
             if order.status in (PAID, UNPAID):
@@ -136,7 +135,7 @@ def _verify_change(client, proposal, known, receipt_id, accepted, cancellation=N
             reason = f"已找到对应订单，校方状态为「{order.status}」"
         elif len(matching) > 1:
             reason = "同一场次有多笔新记录，无法唯一确认"
-        elif receipt_id and any(o.wid == receipt_id for o in orders):
+        elif operation.order_key and any(o.key == operation.order_key for o in orders):
             reason = "校方回执与订单的场地、时段或归属无法核对"
         else:
             reason = "订单列表尚未找到匹配的新记录"
@@ -160,8 +159,16 @@ class BookingService:
         self._tickets = WeakValueDictionary()
         self._lock = Lock()
         self._next_poll = 0
+        self._closed = False
+
+    def retire(self):
+        with self._lock:
+            self._closed = True
+            self._tickets.clear()
 
     def _read(self, fn):
+        if self._closed:
+            return None
         return self.session.request(fn, read_only=True)
 
     def history(self):
@@ -176,28 +183,33 @@ class BookingService:
         """每次打开或刷新都按当前身份查原订单。不创建支付交易。"""
 
         def fetch(client):
-            matches = [o for o in client.orders() if o.owned and o.ref == reference]
+            orders = client.orders()
+            matches = [o for o in orders if o.owned and o.ref == reference]
             if len(matches) != 1:
                 raise SportsError("当前账号无法核实这笔订单，请在「我的预约」中刷新。")
             order = matches[0]
-            if open_page and order.payable:
-                return client.payment_page(order)
             try:
-                self.plans.sync_one(order)
+                self.plans.sync(client.account, orders)
             except SQLAlchemyError:
                 pass  # 同步本机待办失败不影响校方订单状态。
+            if open_page and order.payable:
+                return client.payment_page(order)
             return order
 
         return self._read(fetch)
 
-    def _issue(self, proposal):
+    def _issue(self, proposal, operation_id):
+        if operation_id:
+            proposal = replace(proposal, operation_id=operation_id)
+        self.plans.operations.check(proposal)
         with self._lock:
             self._tickets[id(proposal)] = proposal
         return proposal
 
-    def book(self, query, venue, court, *, start_time=None):
+    def book(self, query, venue, court, *, start_time=None, operation_id=None):
         def prepare(client):
             orders = client.orders()
+            self.plans.sync(client.account, orders)
             # 已约场地可能已不在余量中，不能用“不可选”覆盖已有订单状态。
             existing = [
                 order
@@ -219,14 +231,19 @@ class BookingService:
                 raise SportsError("这个项目在同一时段已有多笔订单，请核对「我的预约」并指定场地。")
             proposal = _selection(client, query, venue, court, orders=orders, start_time=start_time)
             _reject_duplicate(orders, proposal)
-            return self._issue(proposal)
+            return self._issue(proposal, operation_id)
 
         return self._read(prepare)
 
-    def cancel(self, reference):
-        return self._read(lambda c: self._issue(cancellation_proposal(c, c.orders(), reference)))
+    def cancel(self, reference, *, operation_id=None):
+        def prepare(client):
+            orders = client.orders()
+            self.plans.sync(client.account, orders)
+            return self._issue(cancellation_proposal(client, orders, reference), operation_id)
 
-    def decide(self, proposal, choice):
+        return self._read(prepare)
+
+    def decide(self, proposal, choice, *, run_id=None):
         if proposal is None:
             raise SportsError("没有可确认的场馆操作。")
         with self._lock:
@@ -234,10 +251,16 @@ class BookingService:
                 raise SportsError("确认卡片已失效，请重新查询。")
         if not isinstance(choice, Decision):
             raise SportsError("没有有效的本人确认，未提交。")
-        return self.session.request(lambda c: self._commit(c, proposal, choice), read_only=False)
+        return self.session.request(
+            lambda c: self._commit(c, proposal, choice, run_id), read_only=False
+        )
 
-    def _commit(self, client, proposal, choice):
-        if client.session_id is not proposal.session:
+    def _commit(self, client, proposal, choice, run_id=None):
+        if (
+            client.session_id is not proposal.session
+            or not client.account
+            or local_key(client.account) != proposal.account_key
+        ):
             raise SportsError("登录会话已变化，请重新核对订单。")
         r = proposal.review
         before = client.orders()
@@ -251,6 +274,7 @@ class BookingService:
             fresh = _selection(client, q, r.venue, r.court, orders=before)
         if (
             fresh.review != proposal.review
+            or fresh.account_key != proposal.account_key
             or fresh.order != proposal.order
             or fresh.court != proposal.court
             or (
@@ -262,33 +286,49 @@ class BookingService:
             )
         ):
             raise SportsError("场地、报价或订单状态发生变化，未提交，请刷新后重新选择。")
-        known = {o.wid for o in before}
+        operation = self.plans.operations.reserve(proposal, choice, before, run_id)
+        self._next_poll = 0
+        receipt = self._submit_once(client, proposal, operation, before)
+        return replace(receipt, operation_id=operation.operation_id)
+
+    def _submit_once(self, client, proposal, operation, before):
+        r = proposal.review
         receipt_id = None
         accepted = False
         cancellation = None
+        rejected = False
         try:
             if r.cancel:
-                cancellation = client.cancel_order(fresh.order, before)
+                cancellation = client.cancel_order(proposal.order, before)
             else:
                 response = client.place(proposal)
-                if isinstance(response, dict) and response.get("code") is not None:
-                    if str(response["code"]) != "0" or response.get("success") is False:
-                        return Receipt("校方未接受本次预约，请检查预约规则和场地状态。", "failed")
-                    accepted = True
+                if isinstance(response, dict):
+                    code = response.get("code")
+                    # 乱码或缺失的回执不能当作拒绝，否则会提前放开重复提交。
+                    if type(code) in (str, int) and str(code).strip():
+                        rejected = str(code).strip() != "0" or response.get("success") is False
+                        accepted = not rejected
                     inner = response.get("data")
                     receipt_id = (
                         inner.get("WID") if isinstance(inner, dict) else None
                     ) or response.get("WID")
-        except SportsError as exc:
-            if r.cancel:
-                return Receipt(str(exc), "unavailable")
-            # 超时也可能已下单。只回查订单，绝不重发。
         except Exception:
+            # 无法确定异常发生在校方处理前还是处理后。只回查订单，不重发。
             pass
-        order = _verify_change(
-            client, proposal, known, str(receipt_id or ""), accepted, cancellation
-        )
+        if rejected:
+            self.plans.operations.record(operation, "failed")
+            return Receipt("校方未接受本次预约，请检查预约规则和场地状态。", "failed")
+        if receipt_id and client.account and local_key(client.account) == operation.account_key:
+            key = local_key(client.account, str(receipt_id))
+            try:
+                self.plans.operations.record(operation, "unverified", key)
+            except SQLAlchemyError:
+                # 本机临时写入失败也要按已知校方回执核查。
+                operation.order_key = key
+        order = _verify_change(client, proposal, operation, accepted, cancellation)
         if isinstance(order, Receipt):
+            if order.status == "failed":
+                self.plans.operations.record(operation, "failed")
             return order
         if r.cancel:
             text, status = "校方已确认取消预约。退款情况以校方记录为准。", "cancelled_order"
@@ -302,12 +342,7 @@ class BookingService:
         else:
             text, status = "校方已确认预约生效。", "booked"
         try:
-            note = (
-                self.plans.sync_one(order)
-                if r.cancel
-                else self.plans.track(client.account, order, choice)
-            )
-            self._next_poll = 0
+            note = self.plans.settle(client.account, operation, order)
         except Exception:
             note = "本机待办或提醒未能同步，请手动核对。"
         price = (
@@ -321,13 +356,16 @@ class BookingService:
 
     def poll(self):
         """桌面运行时检查待支付订单和临近开场的提醒，不对空账号进行登录。"""
-        if self.session.busy or self.session.paused or monotonic() < self._next_poll:
+        if (
+            self._closed
+            or self.session.busy
+            or self.session.paused
+            or monotonic() < self._next_poll
+        ):
             return None
         self._next_poll = monotonic() + 30
         try:
-            if not self.plans.needs_refresh() or not (
-                self.session.ready or self.session.remembered
-            ):
+            if not self.plans.needs_refresh() or not self.session.automatic:
                 return None
         except SQLAlchemyError:
             return None
@@ -352,8 +390,11 @@ class BookingService:
                 if not future.done():
                     continue
                 raise SportsError(UNCERTAIN if writing else "查询超时。") from None
+            except SessionExpired:
+                request_access(CampusSystem.SPORTS)
+                raise SportsError("请连接校园账号后在「体育场馆」核对订单。") from None
             except CampusAuthError:
-                raise SportsError("请在桌面「体育场馆」重新登录并核对订单。") from None
+                raise SportsError(UNCERTAIN if writing else "暂时无法连接体育场馆。") from None
             except SportsError:
                 raise
             except Exception:

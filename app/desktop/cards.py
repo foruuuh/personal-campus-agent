@@ -11,11 +11,12 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 from app.desktop.menus import selectable
-from app.desktop.activity import fade
-from app.desktop.theme import ACCENT, MUTED, glyph, icon, label
+from app.desktop.activity import FAILED, NAMES, SPORTS_AVAILABILITY, STATUS, fade
+from app.desktop.theme import ACCENT, CHAT_FONT_PX, MUTED, glyph, icon, label
 from app.services import StorageError
 from app.services.contracts import (
     CAMPUSES,
+    TASK_PREVIEW_LIMIT,
     TaskConflict,
     TaskPreview,
     SportsPreview,
@@ -72,6 +73,50 @@ class Card(QFrame):
         self.column.addLayout(row)
 
 
+class ReceiptCard(Card):
+    """只展示运行时发给本机的回执。正文、工具预览和历史文本均不能生成回执。"""
+
+    def __init__(self, receipts, links=None):
+        super().__init__("receipt", "本机操作结果")
+        if len(receipts) > 1:
+            self.head.addWidget(
+                label(f"{len(receipts)} 项", 12, role="counter"), 0, Qt.AlignmentFlag.AlignVCenter
+            )
+        for index, receipt in enumerate(receipts):
+            if index:
+                self.column.addWidget(QFrame(objectName="line"))
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            name = label(NAMES.get(receipt.tool, "本机操作"), 13, bold=True)
+            name.setWordWrap(True)
+            row.addWidget(name)
+            status = receipt.status
+            if status in FAILED:
+                tone, fallback = "error", "未完成"
+            elif status in {"pending_payment", "unverified", "partial"}:
+                tone, fallback = "pending", "待核对"
+            elif receipt.committed:
+                tone, fallback = "success", "已完成"
+            else:
+                tone, fallback = "neutral", "本机显示"
+            badge = label(STATUS.get(status, fallback), 12, role="receiptStatus")
+            badge.setProperty("tone", tone)
+            row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+            row.addStretch()
+            if links and (target := links.get((receipt.tool, receipt.operation_id))):
+                title, method = target
+                row.addWidget(
+                    action("", title + "  ↗", lambda _, m=method: getattr(self.window(), m)())
+                )
+            self.column.addLayout(row)
+            if receipt.text:
+                text = label(receipt.text, CHAT_FONT_PX, role="receiptText")
+                text.setWordWrap(True)
+                text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                selectable(text)
+                self.column.addWidget(text)
+
+
 class TaskToggle(QPushButton):
     def __init__(self, item):
         super().__init__(objectName="taskToggle")
@@ -118,7 +163,7 @@ class TaskList(QFrame):
         column = QVBoxLayout(self)
         column.setContentsMargins(13, 1, 16, 1)
         column.setSpacing(0)
-        for index, item in enumerate(items[:5]):
+        for index, item in enumerate(items[:TASK_PREVIEW_LIMIT]):
             if index:
                 column.addWidget(QFrame(objectName="line"))
             row = QHBoxLayout()
@@ -144,7 +189,7 @@ class TaskList(QFrame):
                 Qt.AlignmentFlag.AlignVCenter,
             )
             column.addLayout(row)
-        if len(items) > 5:
+        if len(items) > TASK_PREVIEW_LIMIT:
             column.addWidget(
                 action(
                     "check-square", f"查看全部 {len(items)} 项", lambda: self.window().show_tasks()
@@ -165,6 +210,8 @@ class SportsCard(Card):
         self.head.addWidget(self.badge)
         self.group = QButtonGroup(self)
         self.slots = preview.slots
+        if preview.message:
+            self.column.addWidget(caption(preview.message))
         self.buttons = []
         self.lines = []
         selected = next((i for i, s in enumerate(self.slots) if s.state == "可预约"), None)
@@ -183,8 +230,9 @@ class SportsCard(Card):
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setEnabled(slot.state in ("可预约", "查余量"))
-            button.setAccessibleName(f"{slot.time} {slot.state}")
-            button.setToolTip(f"{slot.time} · {slot.state}")
+            detail = " · ".join(filter(None, (slot.time, slot.state, slot.quote)))
+            button.setAccessibleName(detail)
+            button.setToolTip(detail)
             button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             self.group.addButton(button, i)
             self.buttons.append(button)
@@ -210,20 +258,24 @@ class SportsCard(Card):
 
     def update_selection(self, *_):
         i = self.group.checkedId()
-        state = self.slots[i].state if i >= 0 else "未选时段"
-        self.badge.setText(("●  " if state == "可预约" else "") + state)
+        if i >= 0:
+            state, quote = self.slots[i].state, self.slots[i].quote
+        else:
+            state = SPORTS_AVAILABILITY.get(self.preview.availability, "未选时段")
+            quote = ""
+        prefix = "●  " if state == "可预约" else ""
+        self.badge.setText(prefix + " · ".join(filter(None, (state, quote))))
         self.badge.setProperty("available", state == "可预约")
         self.badge.style().unpolish(self.badge)
         self.badge.style().polish(self.badge)
-        self.go.setText(
-            "查看预约详情  →"
-            if state == "可预约"
-            else "核对场地余量  →"
-            if i >= 0
-            else "查看其他时段  →"
-        )
         if i >= 0:
+            action_text = "查看预约详情" if state == "可预约" else "核对场地余量"
             self.initial = i // 3
+        elif self.preview.availability == "unknown":
+            action_text = "查看体育场馆"
+        else:
+            action_text = "查看其他时段" if self.preview.time_range else "查看其他日期"
+        self.go.setText(action_text + "  →")
         self.resize_labels()
 
     def resize_labels(self):
@@ -248,7 +300,7 @@ class SportsCard(Card):
             campus=preview.campus,
             sport=preview.sport,
             mode=preview.mode,
-            day=preview.day,
+            day=None if i < 0 and not preview.time_range else preview.day,
             time_range=self.slots[i].time if i >= 0 else None,
         )
         self.window().open_sports(query=query)
@@ -294,7 +346,7 @@ TASK_OPERATIONS = frozenset(
 )
 
 
-def result_cards(events, *, table=False, source=False):
+def result_cards(events, *, table=False, source=False, receipts=()):
     """每个领域取最后一次有效的快照，操作后不复用之前的余量或清单。"""
     latest = {}
     for e in events:
@@ -330,6 +382,8 @@ def result_cards(events, *, table=False, source=False):
         "sports": ("basketball", "体育场馆", "查看场馆", "open_sports"),
         "tasks": ("check-circle", "正在做", "管理待办", "show_tasks"),
     }
+    receipt_keys = {(item.tool, item.operation_id) for item in receipts}
+    receipt_links = {}
     for kind, e in latest.items():
         p = e.preview
         if e.status not in (
@@ -357,8 +411,14 @@ def result_cards(events, *, table=False, source=False):
             yield ShuttleCard(p)
         elif not ((kind == "notice" and source) or (kind == "tasks" and table)):
             symbol, name, title, method = links[kind]
+            if receipt_keys and (e.tool, e.operation_id) in receipt_keys:
+                # 保留页面入口，但不在回执旁再放一张只有入口的卡片。
+                receipt_links[e.tool, e.operation_id] = (title, method)
+                continue
             card = Card(symbol, name)
             card.head.addWidget(
                 action("", title + "  ↗", lambda _, c=card, m=method: getattr(c.window(), m)())
             )
             yield card
+    if receipts:
+        yield ReceiptCard(receipts, receipt_links)

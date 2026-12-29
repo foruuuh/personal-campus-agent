@@ -9,7 +9,9 @@ from urllib.parse import quote, urlsplit
 
 from playwright.sync_api import BrowserContext, Error, TimeoutError
 
-from .auth import CASLogin, CaptchaPrompt, Credentials
+from app.campus.identity import SiteSession
+
+from .auth import AUTH_URL, CASLogin, CaptchaPrompt, Credentials, check_sso, non_login_redirect
 from .browser import campus_browser
 from .session import restore_cookies, site_cookies
 from .parser import decode_html, parse_detail, parse_list
@@ -73,7 +75,16 @@ class SZUNoticeClient:
     def session_cookies(self):
         return site_cookies(self._browser.cookies([BOARD_HOME]), BOARD_HOME)
 
-    def restore(self, session):
+    def sso_cookies(self) -> tuple[dict, ...]:
+        return site_cookies(self._browser.cookies([AUTH_URL]), AUTH_URL)
+
+    def restore_sso(self, session: SiteSession, *, verification=None) -> None:
+        """只访问业务入口，让官方页面使用已有 CAS 会话，不填表、不提交密码。"""
+        self._check_active()
+        restore_cookies(self._browser, AUTH_URL, session)
+        self._enter(None, timeout=10, verification=verification)
+
+    def restore(self, session, *, verification=None):
         self._check_active()
         restore_cookies(self._browser, BOARD_HOME, session)
         # 不跟随登录跳转，直接校验首页是否为可用的公文列表。
@@ -88,20 +99,33 @@ class SZUNoticeClient:
         captcha: CaptchaPrompt | None = None,
     ) -> bool:
         """每次最多提交一次。仅在确认已进入公文通后返回是否使用了指定凭据。"""
+        return self._enter(CASLogin(credentials, captcha, self._check_active), timeout=timeout)
+
+    def _enter(self, cas: CASLogin | None, *, timeout: int, verification=None) -> bool:
         self._check_active()
         context = self._browser
-        cas = CASLogin(credentials, captcha, self._check_active)
+        flow = cas or CASLogin(None, verification, self._check_active)
         selected = False
         try:
             page = context.new_page()
             page.set_default_timeout(5000)
-            page.goto(BOARD_HOME, wait_until="domcontentloaded", timeout=30_000)
+            response = page.goto(BOARD_HOME, wait_until="domcontentloaded", timeout=30_000)
+            if response and response.ok is False:
+                if cas is None:
+                    # 站点拒绝访问不表示整个校园账号已过期。
+                    check_sso(page, response.status)
+                elif response.status == 401:
+                    raise LoginRequired("公文通需要重新验证，请在校园账号中登录。")
+                raise BoardError("公文通暂时无法访问，请稍后重试。")
             deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
+            automated = cas is None or cas.credentials is not None
+            while flow.waiting(timeout) if automated else time.monotonic() < deadline:
                 self._check_active()
                 pages = context.pages
                 if not pages:
-                    raise LoginRequired("登录窗口已关闭。")
+                    raise BoardError("登录窗口已关闭。")
+                if page not in pages:
+                    flow.close()
                 # 学校门户可能在新标签页打开公文通。不轮询学校服务器。
                 for tab in pages:
                     url = urlsplit(tab.url)
@@ -111,10 +135,12 @@ class SZUNoticeClient:
                         and url.path.lower().startswith("/board/")
                         and tab.locator('a[href*="view.asp" i]').count()
                     ):
-                        return cas.submitted
-                    if not credentials:
+                        return bool(cas and cas.submitted)
+                    if cas is None and tab != page:
+                        check_sso(tab)
+                    elif not automated:
                         continue
-                    if tab == page and cas.handle(tab):
+                    elif tab == page and flow.handle(tab):
                         continue
                     if (
                         not selected
@@ -125,13 +151,17 @@ class SZUNoticeClient:
                         if reader.is_visible():
                             reader.click(timeout=5000)
                             selected = True
-                pages[-1].wait_for_timeout(400)
+                pages[-1].wait_for_timeout(25 if flow.verifying else 400)
         except TimeoutError:
             raise BoardError("连接公文通超时，请检查网络或稍后重试。") from None
         except Error:
             raise BoardError("学校登录流程中断，请检查网络或重新登录。") from None
-        if credentials:
-            raise LoginRequired("后台登录超时，学校可能要求额外验证。请稍后手动重试。")
+        finally:
+            flow.close()
+        if cas is None:
+            raise BoardError("暂时无法确认公文通状态，请稍后重试。")
+        if cas.credentials:
+            raise cas.timeout_error(page, "公文通列表")
         raise LoginRequired("等待登录超时，请登录后选择「阅览用户」并进入公文通列表。")
 
     def _get(self, url: str) -> str:
@@ -145,6 +175,8 @@ class SZUNoticeClient:
                     status = response.status
                     if status == 200:
                         return decode_html(response.body())
+                    if url == BOARD_HOME and non_login_redirect(response, url):
+                        raise BoardError("公文通暂时未返回列表，请稍后重试。")
                 finally:
                     response.dispose()
             except Error:

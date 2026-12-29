@@ -5,10 +5,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.tool_registry import Tool, ToolRegistry
-from app.events import ShuttlePreview
-from app.tool_result import ToolResult
-from app.working_memory import ShuttleFocus, WorkingMemory
+from app.tools.registry import Tool, ToolRegistry
+from app.runtime.events import ShuttlePreview
+from app.tools.result import ToolResult
+from app.runtime.working_memory import ShuttleFocus, WorkingMemory
 
 from .route import CAMPUSES, ShuttleError
 from .service import CHINA, ShuttleService

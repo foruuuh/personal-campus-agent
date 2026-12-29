@@ -26,25 +26,29 @@ def model_dir(index: Path) -> Path:
     return index.parent / "models" / REVISION
 
 
-def _verify(folder: Path):
-    for name, digest in FILES.items():
+def _verify(folder: Path, files=FILES):
+    for name, digest in files.items():
         with (folder / Path(name).name).open("rb") as f:
             if hashlib.file_digest(f, "sha256").hexdigest() != digest:
                 raise VectorUnavailable(f"{Path(name).name} 文件校验失败")
 
 
 def install_model(index: Path, source: Path | None = None):
+    install_files(index, source, REPO, REVISION, FILES)
+
+
+def install_files(index: Path, source: Path | None, repo: str, revision: str, files: dict):
     """从指定目录导入，或显式从固定 HF 仓库下载。先验完全部文件，再替换。"""
-    folder = model_dir(index)
+    folder = index.parent / "models" / revision
     folder.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=folder) as work:
         staging = Path(work)
-        for name in FILES:
+        for name in files:
             if source is None:
                 try:
                     from huggingface_hub import hf_hub_download
 
-                    src = Path(hf_hub_download(REPO, name, revision=REVISION, token=False))
+                    src = Path(hf_hub_download(repo, name, revision=revision, token=False))
                 except Exception as exc:
                     raise VectorUnavailable("模型下载失败，可改用 --from-dir 导入本地模型") from exc
             else:
@@ -52,7 +56,7 @@ def install_model(index: Path, source: Path | None = None):
                 if not src.is_file():
                     src = source / Path(name).name
             shutil.copyfile(src, staging / Path(name).name)
-        _verify(staging)
+        _verify(staging, files)
         for file in staging.iterdir():
             file.replace(folder / file.name)
 
@@ -108,14 +112,16 @@ def _load(folder: Path, fingerprint: tuple) -> BGE:
     return BGE(folder)
 
 
+def fingerprint(folder: Path, files: dict) -> tuple:
+    stats = [(folder / Path(name).name).stat() for name in files]
+    return tuple((s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_ino) for s in stats)
+
+
 def encoder(index: Path) -> BGE:
     folder = model_dir(index)
     try:
         # 会话复用。文件被替换后必须重新校验，再创建新的 ONNX 会话。
-        stats = [(folder / Path(name).name).stat() for name in FILES]
-        return _load(
-            folder, tuple((s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_ino) for s in stats)
-        )
+        return _load(folder, fingerprint(folder, FILES))
     except FileNotFoundError as exc:
         raise VectorUnavailable("本机尚未安装检索模型") from exc
     except ImportError as exc:

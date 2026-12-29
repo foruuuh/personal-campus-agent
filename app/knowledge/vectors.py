@@ -59,10 +59,18 @@ def build(db: sqlite3.Connection, path: Path, rows: list[Segment]) -> VectorBuil
         "CREATE TABLE IF NOT EXISTS guide_vectors ("
         "fingerprint TEXT PRIMARY KEY, data BLOB NOT NULL, digest BLOB NOT NULL)"
     )
-    db.execute("DELETE FROM guide_vectors")
+    # 只淘汰失效内容。未变化的来源保留向量和行标识。
+    obsolete = {
+        key for (key,) in db.execute("SELECT fingerprint FROM guide_vectors")
+    } - vectors.keys()
+    db.executemany("DELETE FROM guide_vectors WHERE fingerprint=?", ((k,) for k in obsolete))
     db.executemany(
-        "INSERT INTO guide_vectors VALUES (?, ?, ?)",
-        ((key, data, hashlib.sha256(data).digest()) for key, data in vectors.items()),
+        "INSERT OR REPLACE INTO guide_vectors VALUES (?, ?, ?)",
+        (
+            (key, data, hashlib.sha256(data).digest())
+            for key, data in vectors.items()
+            if key not in cached
+        ),
     )
     return VectorBuild(len(rows), encoded)
 

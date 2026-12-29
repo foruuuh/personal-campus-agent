@@ -3,7 +3,16 @@
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, Enum, ForeignKey, Index, UniqueConstraint, text
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    Enum,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -384,6 +393,67 @@ class CampusIdentity(Base):
     login_ref: Mapped[str]
 
 
+class CampusSessionRef(Base):
+    """站点与 SSO 会话的凭据库槽位。可以只保存会话，不保存密码。"""
+
+    __tablename__ = "campus_session_refs"
+
+    owner_id: Mapped[int] = mapped_column(primary_key=True)
+    realm: Mapped[str] = mapped_column(primary_key=True)
+    session_ref: Mapped[str]
+    account_key: Mapped[str | None]  # 旧版槽位在下次显式认证后补齐。
+    sites: Mapped[list[str]] = mapped_column(JSON)
+    active: Mapped[bool]
+
+
+class WorkspaceDevice(Base):
+    """旧库升级时为游客分配新空间，原记录保留在原 owner 下等待认领。"""
+
+    __tablename__ = "workspace_devices"
+
+    device: Mapped[int] = mapped_column(primary_key=True)
+    salt: Mapped[str]
+    active_owner: Mapped[int | None]
+    guest_owner: Mapped[int]
+    legacy_pending: Mapped[bool]
+    legacy_candidate: Mapped[int | None]
+
+
+class CampusWorkspace(Base):
+    """仅绑定已验证的校园身份，不保存明文学号。"""
+
+    __tablename__ = "campus_workspaces"
+    __table_args__ = (
+        UniqueConstraint("device", "account_key"),
+        Index("uq_workspace_portal", "device", "portal_key", unique=True),
+        Index("uq_workspace_device_owner", "device", "owner_id", unique=True),
+    )
+
+    owner_id: Mapped[int] = mapped_column(primary_key=True)
+    device: Mapped[int] = mapped_column(ForeignKey("workspace_devices.device"))
+    account_key: Mapped[str]
+    mask: Mapped[str]
+    portal_key: Mapped[str | None]  # 仅在办事大厅验证身份后绑定。
+
+
+class CampusWorkspaceAlias(Base):
+    """经核验的其他登录名。联合外键保证别名与工作区属于同一设备。"""
+
+    __tablename__ = "campus_workspace_aliases"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["device", "owner_id"],
+            ["campus_workspaces.device", "campus_workspaces.owner_id"],
+            onupdate="CASCADE",
+            ondelete="CASCADE",
+        ),
+    )
+
+    device: Mapped[int] = mapped_column(primary_key=True)
+    account_key: Mapped[str] = mapped_column(primary_key=True)
+    owner_id: Mapped[int]
+
+
 class SportsPlan(Base):
     """只有用户在预约卡片勾选的联动保存在本机。校方订单号和认证信息不落盘。"""
 
@@ -396,3 +466,38 @@ class SportsPlan(Base):
     add_task: Mapped[bool]
     task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"))
     remind_at: Mapped[int | None]
+
+
+class SportsOperation(Base):
+    """提交前的本地操作日志。只存核对所需的摘要、用户的联动选择及状态。"""
+
+    __tablename__ = "sports_operations"
+    __table_args__ = (
+        Index(
+            "uq_sports_active_operation",
+            "owner_id",
+            "account_key",
+            "action",
+            "target_key",
+            unique=True,
+            sqlite_where=text(
+                "status IN ('unverified', 'pending_payment', 'booked', 'cancelled_order')"
+            ),
+        ),
+        Index("ix_sports_operation_status", "owner_id", "status", "account_key"),
+    )
+    owner_id: Mapped[int] = mapped_column(primary_key=True)
+    operation_id: Mapped[str] = mapped_column(primary_key=True)
+    run_id: Mapped[str | None]
+    account_key: Mapped[str]
+    action: Mapped[str]
+    target_key: Mapped[str]
+    location_key: Mapped[str | None]
+    order_key: Mapped[str | None]
+    previous_keys: Mapped[list[str]] = mapped_column(JSON)
+    starts: Mapped[int]
+    add_task: Mapped[bool]
+    minutes: Mapped[int | None]
+    status: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)

@@ -1,7 +1,7 @@
 """体育场馆查询。对话只记录筛选条件，场地余量必须重新查询。"""
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
@@ -98,6 +98,39 @@ class Slot:
     time: str
     enabled: bool | None
     courts: tuple[Court, ...] | None = None  # None 未查询，空元组是校方返回空列表。
+    elapsed: bool = False  # 已到开场时刻，保留校方原始 enabled 供核对。
+    ended: bool = False
+
+    @property
+    def state(self) -> str:
+        if self.ended:
+            return "已结束"
+        if self.elapsed:
+            return "已开始"
+        if self.enabled is False:
+            return "不可选"
+        if self.enabled is not True:
+            return "未知"
+        if self.courts is None:
+            return "查余量"
+        if any(c.available is True for c in self.courts):
+            return "可预约"
+        if self.courts and all(c.available is False for c in self.courts):
+            return "不可用"
+        return "未知"
+
+    @property
+    def quote(self) -> str:
+        """只汇总这个时段已确认可预约的报价，不用旧订单、不可用场地或缺失值估价。"""
+        if self.elapsed or self.enabled is not True or not self.courts:
+            return ""
+        prices = {c.price for c in self.courts if c.available is True}
+        missing = None in prices
+        prices.discard(None)
+        if not prices:
+            return "校方未报价" if missing else ""
+        summary = next(iter(prices)) if len(prices) == 1 else "多种报价"
+        return summary + ("，部分未报价" if missing else "")
 
 
 @dataclass(frozen=True)
@@ -108,3 +141,68 @@ class Schedule:
     slots: tuple[Slot, ...] = ()
     message: str = ""
     checked_at: datetime = field(default_factory=lambda: datetime.now(CHINA))
+    availability: Literal["unchecked", "available", "unavailable", "unknown"] = "unchecked"
+
+    @property
+    def scoped_slots(self) -> tuple[Slot, ...]:
+        """只判断筛选范围内完整落入的场次。桌面选时列表仍可展示全天。"""
+        if not self.query.time_range:
+            return self.slots
+        start, end = clocks(self.query.time_range)
+        selected = []
+        for slot in self.slots:
+            left, right = clocks(slot.time)
+            if start <= left and right <= end:
+                selected.append(slot)
+        return tuple(selected)
+
+    @property
+    def report(self):
+        """独立回执带上筛选条件。页面和聊天卡片已展示这些字段，只显示解释。"""
+        if self.availability != "unavailable":
+            return self.message
+        q = self.query
+        scope = " · ".join(filter(None, (str(q.day), q.campus, q.sport, q.mode, q.time_range)))
+        return f"{scope} 暂无可预约。{self.message}"
+
+    def unavailable(self, reason: str):
+        return replace(self, availability="unavailable", message=reason)
+
+    def assess(self):
+        """空响应、未查询和不可用分别处理。找到一个可用场地就足以证明有余量。"""
+        if not self.slots:
+            return replace(self, availability="unknown", message="校方未返回当天时段，余量未知。")
+        slots = self.scoped_slots
+        if not slots:
+            return self.unavailable("校方时段表中没有完整落在指定范围内的场次。")
+        upcoming = [s for s in slots if not s.elapsed]
+        if not upcoming:
+            if all(s.ended for s in slots):
+                latest = max(clocks(s.time)[1] for s in slots)
+                return self.unavailable(
+                    f"所选范围内的末场已于 {latest} 结束（深圳时间 {self.checked_at:%H:%M} 查询）。"
+                )
+            latest = max(clocks(s.time)[0] for s in slots)
+            return self.unavailable(
+                f"所选范围内的末场已于 {latest} 开始（深圳时间 {self.checked_at:%H:%M} 查询）。"
+            )
+        candidates = [s for s in upcoming if s.enabled is not False]
+        if not candidates:
+            return self.unavailable("校方将尚未开始的时段全部标为不可选，未说明原因。")
+        if any(c.available is True for s in candidates for c in s.courts or ()):
+            return replace(self, availability="available")
+        if any(s.enabled is True and s.courts is None for s in candidates):
+            return self  # 只查了时段表，仍可按需查询场地。
+        if any(s.enabled is not True for s in candidates):
+            return replace(
+                self, availability="unknown", message="时段可选状态不完整，无法核实余量。"
+            )
+        if any(not s.courts for s in candidates):
+            return replace(
+                self, availability="unknown", message="校方返回的场地列表不完整，余量未知。"
+            )
+        if any(c.available is not False for s in candidates for c in s.courts):
+            return replace(self, availability="unknown", message="部分场地状态未知，无法核实余量。")
+        return self.unavailable(
+            f"已核对 {len(candidates)} 个可选时段，校方返回的场地均不可用，未说明原因。"
+        )

@@ -3,13 +3,10 @@
 from collections.abc import Callable
 from datetime import date
 
-from app.agent import CampusAgent
-from app.answer_review import AnswerReview
 from app.campus.szu.query import register_notice_tool
 from app.campus.szu.schemas import DetailFetch
 from app.campus.szu.shuttle import ShuttleService, ShuttleWatch, register_shuttle_tools
 from app.campus.szu.sports.tools import register_booking_tools, register_sports_tool
-from app.context_manager import ContextManager
 from app.knowledge.catalog import source_line
 from app.knowledge.tools import guide_evidence, register_knowledge_tool
 from app.memory import Extraction, MemoryAgent, MemoryManager
@@ -17,7 +14,12 @@ from app.memory.agent import SemanticRequest
 from app.memory.background import LearningJob, LearningSource
 from app.memory.intent import skip_extraction
 from app.memory.tools import MemoryTurn
-from app.task_tools import ReviewTasks, TaskTurn
+from app.runtime.agent import CampusAgent
+from app.runtime.context import ContextManager
+from app.runtime.output import OUTPUT_GUIDE, OutputPolicy
+from app.runtime.review.checks import AnswerReview
+from app.runtime.state import RunState
+from app.tools.tasks import ReviewTasks, TaskTurn
 
 
 def request_memory(instruction: str, question: str) -> Extraction:
@@ -39,6 +41,7 @@ def create_agent(
     request_confirmation: Callable[[str, str], bool] | None = None,
     check_cancelled: Callable[[], None] | None = None,
     interaction_id: str | None = None,
+    run: RunState | None = None,
     archive: bool = False,
     review_tasks: ReviewTasks | None = None,
     refresh_notices: Callable[[], str] | None = None,
@@ -59,16 +62,18 @@ def create_agent(
         turn = MemoryTurn(
             memory,
             interaction_id=interaction_id,
+            run=run,
             today=date.today(),
             confirm=confirm,
             notify=notices.append,
             check_cancelled=check_cancelled,
         )
 
+        state = turn.tools.run
         turn.tools.on_event = on_event
         turn.permissions.request_confirmation = request_confirmation
         context = ContextManager(turn, auto_recall=auto_recall)
-        tasks = TaskTurn(turn, question, review_tasks) if memory.board else None
+        tasks = TaskTurn(turn, review_tasks) if memory.board else None
         notice_tools = register_notice_tool(turn, refresh_notices, fetch_notice_detail)
         if not memory.temporary:
             register_knowledge_tool(turn.tools, turn.working)
@@ -83,8 +88,6 @@ def create_agent(
                     turn.working,
                 )
         register_shuttle_tools(turn.tools, shuttle, shuttle_watch, working=turn.working)
-        if tasks and memory.pending_choice and (reply := tasks.resolve_choice()):
-            return context.finish(reply)
         prepared = context.prepare(messages)
 
         review = None
@@ -108,7 +111,12 @@ def create_agent(
                     and turn.permissions.current()
                 ):
                     extra.extend(
-                        guide_evidence(context.previous_guides, draft, turn.tools.executions)
+                        guide_evidence(
+                            context.previous_guides,
+                            draft,
+                            turn.tools.evidence.visible(turn.tools.executions),
+                            question=question,
+                        )
                     )
                 return extra
 
@@ -122,14 +130,11 @@ def create_agent(
                 default_notice_position=notice_tools.default_position if notice_tools else None,
             )
 
-            def needs_review():
-                # 逐次确认模式下，公开指南也需核对出处。不打开个人数据权限。
-                return review.enabled and (
-                    personal or bool(context.previous_guides) or "guides" in turn.working.touched
+            if not memory.temporary:
+                prompt[0] = {**prompt[0], "content": prompt[0]["content"] + OUTPUT_GUIDE}
+                turn.tools.output = OutputPolicy(
+                    review=review, allow_chat=not bool(context.previous_guides), brief=review.brief
                 )
-
-            turn.tools.check_draft = lambda text: review(text) if needs_review() else None
-            turn.tools.hold_preview = needs_review
 
             if on_delta is None:
                 return generate_reply(prompt, tools=turn.tools)
@@ -145,25 +150,27 @@ def create_agent(
         try:
             if check_cancelled:
                 check_cancelled()
-            if turn.tools.local_reply is not None:
-                return context.finish(turn.tools.local_reply)
-            answer = turn.respond(chat_reply)
+            answer = chat_reply()
+            state.complete()
+            if not state.successful:
+                memory.allow_context = False
+                return answer
             if check_cancelled:
                 check_cancelled()
-            if tasks:
-                tasks.remember_options(answer)
-            if notice_tools and turn.tools.local_reply is None:
-                answer = notice_tools.render(answer, review.citations if review else None)
-            if review and review.guide_codes and turn.tools.local_reply is None:
-                answer += "\n\n" + source_line(review.guide_codes)
-                turn.working.touched.add("guides")
-            if turn.tools.receipt:
-                answer = turn.tools.receipt + (
-                    "\n" + turn.write_summary if turn.write_summary else ""
+            body = state.body if state.body is not None else answer
+            if notice_tools and body:
+                body = notice_tools.render(
+                    body,
+                    review.citations if review else None,
+                    cited_guide=bool(review and review.guide_codes),
                 )
-            if turn.write_summary:
-                notices.clear()
-            answer = context.finish(answer)
+            footer = ""
+            if review and review.guide_codes and body:
+                footer = "\n\n" + source_line(review.guide_codes)
+                turn.working.touched.add("guides")
+            # 归档的来源尾注置于最后，下一轮可以重新查证。实时客户端单独排版本机回执。
+            state.body = body + footer
+            answer = context.finish(state.render(body) + footer, displayed=body)
             if check_cancelled:
                 check_cancelled()
             if (
@@ -191,12 +198,10 @@ def create_agent(
                 else:
                     memory.background.submit(job)
             return answer
-        except Exception:
-            if turn.tools.receipt:
-                notify(turn.tools.receipt)
-            raise
         finally:
-            # 如果保存之后聊天失败，仍要让用户看到已经提交的回执。
+            # 服务层统一呈现真实回执。其余本机提示不写入模型上下文。
+            if turn.write_summary and state.receipts:
+                notices.clear()
             for notice in notices:
                 notify(notice)
 

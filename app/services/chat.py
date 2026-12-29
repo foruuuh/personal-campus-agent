@@ -1,6 +1,7 @@
 """单轮执行与事件收发。可由命令行同步驱动，或由任意客户端在工作线程中驱动。"""
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date
 from threading import Condition
 from threading import Event as StopFlag
@@ -9,13 +10,17 @@ from uuid import uuid4
 from openai import APIConnectionError, APIStatusError
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.conversation import create_agent
 from app.campus.szu.sports.reservations import Decision as BookingDecision
 from app.core.budget import ContextOverflow
-from app.events import Event, Kind, Result
-from app.profile_commands import local_command
+from app.knowledge.evidence import candidate_links
+from app.llm.transport import ModelTimeout
+from app.runtime.conversation import create_agent
+from app.runtime.events import Event, Kind, Result, RunStatus
+from app.runtime.state import Confirmation, RunState
+from app.services.commands import local_command
+from app.services.access import collect_access
 from app.services.contracts import PausedTasks, TaskDraft
-from app.tool_calling import AgentLoopError
+from app.tools.executor import AgentLoopError
 
 
 def model_name() -> str | None:
@@ -33,6 +38,8 @@ def failure_message(exc, local):
         return "已停止生成，本轮没有加入对话历史。"
     if isinstance(exc, ContextOverflow):
         return str(exc)
+    if isinstance(exc, ModelTimeout):
+        return "模型响应超时，已停止等待。本轮未生成完整回答。"
     if isinstance(exc, AgentLoopError):
         return "未能获得完整回复，本轮没有加入对话历史。请重试。"
     if isinstance(exc, APIStatusError):
@@ -60,14 +67,16 @@ class ChatRun:
         stream=True,
         task_cards=True,
         live_services=True,
+        read_only=False,
     ):
         self._session = session
         self._app = session._app
         self._question = question
         self.local = question.startswith("/")
-        self.id = uuid4().hex
+        self.state = RunState(read_only=read_only)
+        self.id = self.state.run_id
         self._recall = recall
-        self._extract = extract
+        self._extract = extract and not read_only
         self._archive = archive and not session.temporary
         self._stream = stream
         self._task_cards = task_cards
@@ -115,7 +124,9 @@ class ChatRun:
 
     def _send(self, kind, **data):
         if kind == Kind.TOOL_STARTED:
-            self._active_tool = {"tool": data["tool"], "call_id": data["call_id"]}
+            self._active_tool = {
+                k: data[k] for k in ("tool", "call_id", "operation_id") if k in data
+            }
         elif kind == Kind.TOOL_FINISHED:
             self._active_tool = {}
         self._sequence += 1
@@ -129,6 +140,7 @@ class ChatRun:
                 request_id,
                 "booking" if booking else "tasks" if review is not None else "simple",
             )
+        self.state.pending[request_id] = action
         self._send(
             Kind.CONFIRM,
             request_id=request_id,
@@ -144,12 +156,17 @@ class ChatRun:
             self._waiting = None
             result, self._answer = self._answer, None
         accepted = bool(result) and not isinstance(result, PausedTasks)
+        self.state.pending.pop(request_id, None)
+        status = "cancelled" if cancelled else "approved" if accepted else "declined"
+        self.state.confirmations[request_id] = Confirmation(
+            action, self._active_tool.get("operation_id", ""), status
+        )
         self._send(
             Kind.RESOLVED,
             request_id=request_id,
             action=action,
             **self._active_tool,
-            status="cancelled" if cancelled else "approved" if accepted else "declined",
+            status=status,
         )
         self._check()
         return result
@@ -173,6 +190,7 @@ class ChatRun:
         agent = create_agent(
             memory,
             interaction_id=self.id,
+            run=self.state,
             confirm=self._ask,
             notify=self._notify,
             request_confirmation=lambda action, text: self._ask(text, action=action),
@@ -206,8 +224,9 @@ class ChatRun:
             shuttle_watch=self._app.shuttle.watch if features else None,
         )
         answer = agent.chat(self._question)
-        if not self._archive:
-            return Result(answer)
+        self.state.complete()
+        if not self.state.successful or not self._archive:
+            return Result(answer, failed=not self.state.successful)
         try:
             saved = memory.archive_turn(
                 self._app._history,
@@ -215,6 +234,7 @@ class ChatRun:
                 self._question,
                 answer,
                 interaction_id=self.id,
+                operation_ids=self.state.operation_ids,
                 epoch=epoch,
                 notify=self._notify,
             )
@@ -235,17 +255,46 @@ class ChatRun:
             with self._app._active_turn(self._session, self) as error:
                 if error:
                     result = Result(error, self.local, failed=True)
-                    kind = Kind.FAILED
+                    self.state.fail()
                 else:
                     try:
-                        result = self._execute()
-                        kind = Kind.COMPLETED
+                        with collect_access() as access:
+                            result = self._execute()
+                        self.state.complete()
                     except Exception as exc:
-                        result = Result(failure_message(exc, self.local), self.local, failed=True)
-                        kind = Kind.CANCELLED if isinstance(exc, InterruptedError) else Kind.FAILED
+                        self.state.fail(cancelled=isinstance(exc, InterruptedError))
+                        error = failure_message(exc, self.local)
+                        if self.state.receipts:
+                            error = "其余步骤未完成。以下是本机已收到的结果，请勿重复提交。"
+                        if isinstance(exc, (ModelTimeout, APIConnectionError)):
+                            error += candidate_links(
+                                self.state.evidence.visible(self.state.executions)
+                            )
+                        self.state.body = error
+                        result = Result(self.state.render(error), self.local, failed=True)
                     finally:
                         self._session._memory.pending_learning = None
-            self._send(kind, result=result)
+                    if access and not self.state.read_only and not self._cancelled.is_set():
+                        result = replace(
+                            result,
+                            access=tuple(access),
+                            resume_query=not (
+                                self.state.change_attempted
+                                or self.state.receipts
+                                or self.state.confirmations
+                                or result.failed
+                            ),
+                        )
+            result = replace(
+                result, status=self.state.status, receipts=self.state.receipts, body=self.state.body
+            )
+            if self.state.status == RunStatus.CANCELLED:
+                kind = Kind.CANCELLED
+            elif result.failed:
+                kind = Kind.PARTIAL if result.receipts else Kind.FAILED
+            else:
+                kind = Kind.COMPLETED
+            self._send(kind, result=result, status=self.state.status)
             return result
         finally:
             self._sink = None

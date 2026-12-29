@@ -1,8 +1,9 @@
 """呈现当前回合的真实进度，不解析聊天文本或工具参数。"""
 
 from datetime import datetime
+from itertools import groupby
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, QTimer, Qt
+from PySide6.QtCore import QEasingCurve, QElapsedTimer, QPropertyAnimation, QSize, QTimer, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
@@ -15,10 +16,10 @@ from PySide6.QtWidgets import (
 
 from app.desktop.menus import selectable
 from app.desktop.theme import ACCENT, COLORS, MUTED, glyph, icon, label, school_badge, tip_text
-from app.services.contracts import ShuttlePreview, SportsPreview, TaskPreview
+from app.services.contracts import GuidePreview, ShuttlePreview, SportsPreview, TaskPreview
 
 NAMES = {
-    "search_campus_guides": "检索深大图书馆指南",
+    "search_campus_guides": "检索深大办事指南",
     "list_tasks": "查看待办",
     "task_history": "查看任务历史",
     "read_task_source": "读取任务来源",
@@ -91,6 +92,14 @@ STATUS = {
 }
 
 
+SPORTS_AVAILABILITY = {
+    "available": "有可约场地",
+    "unavailable": "暂无可预约",
+    "unknown": "余量未知",
+    "unchecked": "已查时段",
+}
+
+
 def fade(widget):
     if not getattr(widget.window(), "motion", False) or widget.graphicsEffect():
         return
@@ -108,8 +117,24 @@ def fade(widget):
 def summary(events):
     if all(e.status in ("ok", "empty") for e in events):
         if events and all(e.tool == "search_campus_guides" for e in events):
+            codes = {
+                code
+                for e in events
+                if isinstance(e.preview, GuidePreview)
+                for code in e.preview.codes
+            }
+            if codes:
+                extra = sum(
+                    len(e.preview.aspects) for e in events if isinstance(e.preview, GuidePreview)
+                )
+                if extra:
+                    return (
+                        f"办事指南 · {len(events)} 批检索 · {len(events) + extra} 个子问题 · {len(codes)} 份候选",
+                        "book-open",
+                    )
+                return f"办事指南 · {len(events)} 次检索 · {len(codes)} 份候选", "book-open"
             found = any(e.item_count for e in events)
-            return ("已查阅图书馆指南" if found else "未找到相关指南"), "book-open"
+            return ("已查阅办事指南" if found else "未找到相关指南"), "book-open"
         if all(e.tool in ("search_szu_notices", "get_notice_detail") for e in events):
             return "已查阅公文通", "check-circle"
         if len(events) == 1 and events[0].tool == "list_tasks":
@@ -165,13 +190,88 @@ class Spinner(QWidget):
                 p.drawArc(3, 3, 15, 15, self.angle * 16, span * 16)
 
 
+def _timeline_groups(events):
+    """仅合并连续的成功检索。跨工具去重，但不打乱实际调用顺序。"""
+    groups = []
+    seen = set()
+    searched = False
+    for step in events:
+        preview = step.preview
+        if (
+            not isinstance(preview, GuidePreview)
+            or step.status not in ("ok", "empty")
+            or not (preview.topic or preview.codes)
+        ):
+            groups.append((step, []))
+            continue
+        if not groups or not groups[-1][1]:
+            groups.append((step, []))
+        topic = " ".join(preview.topic.split()) or "深大办事指南"
+        if preview.aspects:
+            topic = "\n".join([topic, *(" ".join(q.split()) for q in preview.aspects)])
+        new = set(preview.new_codes or preview.codes) - seen
+        if not preview.codes:
+            result = "未匹配"
+        elif new:
+            result = f"新增 {len(new)} 份" if searched else f"{len(new)} 份候选"
+        elif step.cached:
+            result = "缓存 · 无新增"
+        elif step.item_count:
+            result = f"新增 {step.item_count} 段"
+        else:
+            result = "无新增"
+        groups[-1][1].append(("补查" if searched else "检索", topic, result))
+        seen.update(preview.codes)
+        searched = True
+    return groups
+
+
+def _guide_rows(words, queries):
+    """较长的检索过程先展示首查和最近两次补查，其他主题可就地展开。"""
+    runs = [(query, len(list(group))) for query, group in groupby(queries)]
+    middle = []
+    for index, ((kind, topic, result), times) in enumerate(runs):
+        item = QWidget()
+        row = QHBoxLayout(item)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(9)
+        row.addWidget(label(kind, 12, MUTED))
+        name = label("", 13)
+        title, *aspects = topic.splitlines()
+        short = name.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, 238)
+        name.setText(f"{short} 等 {1 + len(aspects)} 项" if aspects else short)
+        name.setToolTip(tip_text(topic))
+        row.addWidget(name)
+        row.addWidget(label(result if times == 1 else f"{result} × {times}", 12, role="counter"))
+        row.addStretch()
+        if len(runs) > 4 and 0 < index < len(runs) - 2:
+            item.hide()
+            middle.append(item)
+        words.addWidget(item)
+    if middle:
+        more = QPushButton(objectName="toolSummary")
+        more.setCheckable(True)
+        more.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def expand(opened):
+            more.setText("收起补查" if opened else f"展开另外 {len(middle)} 项补查")
+            for item in middle:
+                item.setVisible(opened)
+
+        more.toggled.connect(expand)
+        expand(False)
+        words.insertWidget(1, more, 0, Qt.AlignmentFlag.AlignLeft)
+
+
 def timeline(events, running=None):
     body = QWidget()
     column = QVBoxLayout(body)
     column.setSpacing(0)
     column.setContentsMargins(1, 4, 0, 0)
-    items = [*events, *([running] if running else [])]
-    for index, step in enumerate(items):
+    items = _timeline_groups(events)
+    if running:
+        items.append((running, []))
+    for index, (step, queries) in enumerate(items):
         active = step is running
         row = QHBoxLayout()
         row.setSpacing(11)
@@ -199,11 +299,27 @@ def timeline(events, running=None):
         words = QVBoxLayout()
         words.setSpacing(9)
         words.setContentsMargins(0, 0, 0, 12 if index + 1 < len(items) else 0)
+        row.addLayout(words, 1)
+        column.addLayout(row)
+        if queries:
+            _guide_rows(words, queries)
+            continue
         title = NAMES.get(step.tool, "调用工具")
         if active:
             text = f"正在{title}…"
+        elif step.tool == "search_szu_notices" and step.status == "empty":
+            text = "本地公文通 · 本次没有匹配项"
         elif step.status == "ok" and step.tool == "list_tasks" and step.item_count is not None:
             text = f"已查看 {step.item_count} 项待办"
+        elif step.status == "ok" and isinstance(step.preview, SportsPreview):
+            result = SPORTS_AVAILABILITY.get(step.preview.availability, "已完成")
+            text = f"{title}  ·  {result}"
+        elif (
+            step.status == "ok"
+            and step.tool == "query_sports_venues"
+            and step.item_count is not None
+        ):
+            text = f"场馆目录匹配 {step.item_count} 项  ·  未核实场次余量"
         else:
             result = STATUS.get(
                 step.status,
@@ -216,7 +332,7 @@ def timeline(events, running=None):
             ACCENT if active else COLORS["ink"],
             bold=active,
         )
-        caption.setToolTip(step.tool)
+        caption.setToolTip(title)
         words.addWidget(caption)
         preview = step.preview
         if active and isinstance(preview, SportsPreview):
@@ -256,21 +372,29 @@ def timeline(events, running=None):
                 tags.addWidget(chip)
             tags.addStretch()
             words.addLayout(tags)
-        elif isinstance(preview, (SportsPreview, ShuttlePreview)):
-            hint = (
-                f"{preview.campus} · {preview.sport} · {preview.day:%m 月 %d 日}"
-                if isinstance(preview, SportsPreview)
-                else " → ".join(filter(None, [preview.origin, preview.destination]))
+        elif isinstance(preview, SportsPreview):
+            scope = (
+                preview.campus,
+                preview.sport,
+                preview.mode,
+                f"{preview.day:%m/%d}",
+                preview.time_range,
             )
+            detail = " · ".join(filter(None, scope))
+            if preview.message:
+                detail += "\n" + preview.message
+            note = label(detail, 13, MUTED)
+            note.setWordWrap(True)
+            words.addWidget(note)
+        elif isinstance(preview, ShuttlePreview):
+            hint = " → ".join(filter(None, [preview.origin, preview.destination]))
             if hint:
                 words.addWidget(label(hint, 13, MUTED))
-        row.addLayout(words, 1)
-        column.addLayout(row)
     return body
 
 
 class ToolDisclosure(QWidget):
-    def __init__(self, events, running=None, *, expanded=False):
+    def __init__(self, events, running=None, *, expanded=False, live=False):
         super().__init__()
         stack = QVBoxLayout(self)
         stack.setContentsMargins(0, 0, 0, 0)
@@ -295,7 +419,7 @@ class ToolDisclosure(QWidget):
         inner = QVBoxLayout(detail)
         inner.setContentsMargins(1, 0, 0, 0)
         inner.addWidget(timeline(events, running))
-        if not running:
+        if not running and not live and not any(e.tool == "search_campus_guides" for e in events):
             trace = label(
                 "\n".join(
                     f"{e.tool} · {e.status}" + (" · 缓存" if e.cached else "") for e in events
@@ -337,6 +461,45 @@ class LiveActivity(QWidget):
         head.addStretch()
         self.column.addLayout(head)
         self.panel = None
+        self.candidate = None
+        self.waiting = QWidget()
+        row = QHBoxLayout(self.waiting)
+        row.setContentsMargins(46, 3, 0, 0)
+        row.setSpacing(8)
+        row.addWidget(Spinner(self.waiting))
+        self.phase = label("", 13, ACCENT)
+        row.addWidget(self.phase)
+        self.elapsed = label("", 13, MUTED)
+        row.addWidget(self.elapsed)
+        row.addStretch()
+        self.column.addWidget(self.waiting)
+        self.waiting.hide()
+        self.clock = QElapsedTimer()
+        self.clock.start()
+        self.timer = QTimer(self, interval=1000)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.timeout.connect(self.tick)
+
+    def tick(self):
+        seconds = self.clock.elapsed() // 1000
+        self.elapsed.setText(f"·  {seconds} 秒" if seconds else "")
+
+    def wait_for(self, phase):
+        self.phase.setText(phase)
+        self.tick()
+        self.waiting.show()
+        if not self.timer.isActive():
+            self.timer.start()
+
+    def show_candidate(self, footer):
+        if self.candidate:
+            self.column.removeWidget(self.candidate)
+            self.candidate.hide()
+            self.candidate.deleteLater()
+        self.candidate = footer
+        if footer:
+            footer.layout().setContentsMargins(46, 2, 0, 2)
+            self.column.insertWidget(2, footer)
 
     def display(self, steps, running):
         expanded = True
@@ -345,6 +508,11 @@ class LiveActivity(QWidget):
             self.column.removeWidget(self.panel)
             self.panel.hide()
             self.panel.deleteLater()
-        self.panel = ToolDisclosure(steps, running, expanded=expanded)
+        self.panel = ToolDisclosure(steps, running, expanded=expanded, live=True)
         self.panel.layout().setContentsMargins(46, 5, 0, 3)
-        self.column.addWidget(self.panel)
+        self.column.insertWidget(1, self.panel)
+        if running:
+            self.timer.stop()
+            self.waiting.hide()
+        else:
+            self.wait_for("正在整理结果…")

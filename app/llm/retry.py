@@ -5,6 +5,7 @@ import math
 import time
 from collections.abc import Callable
 from email.utils import parsedate_to_datetime
+from time import monotonic
 
 from openai import APIConnectionError, APIStatusError
 
@@ -26,7 +27,12 @@ def _retry_after(header: str | None) -> float | None:
     return seconds if math.isfinite(seconds) and seconds >= 0 else None
 
 
-def request_with_retry[T](send: Callable[[], T]) -> T:
+def request_with_retry[T](
+    send: Callable[[], T],
+    *,
+    deadline: float | None = None,
+    check_cancelled: Callable[[], None] | None = None,
+) -> T:
     retries = 0
     while True:
         try:
@@ -46,6 +52,8 @@ def request_with_retry[T](send: Callable[[], T]) -> T:
                     raise  # 服务端要求等待较久，交给用户稍后再试。
                 if wait is not None:
                     delay = wait
+            if deadline is not None and monotonic() + delay >= deadline:
+                raise
             retries += 1
             logger.info(
                 "[Retry] %s，%g 秒后重试当前模型请求（%d/%d）",
@@ -54,4 +62,14 @@ def request_with_retry[T](send: Callable[[], T]) -> T:
                 retries,
                 MAX_RETRIES,
             )
-            time.sleep(delay)
+            if check_cancelled is None:
+                time.sleep(delay)
+            else:
+                # 服务端要求等待时也要能关闭窗口，不能等下一次请求才检查取消。
+                remaining = delay
+                while remaining > 0:
+                    check_cancelled()
+                    interval = min(0.1, remaining)
+                    time.sleep(interval)
+                    remaining -= interval
+                check_cancelled()

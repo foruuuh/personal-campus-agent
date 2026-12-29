@@ -49,10 +49,23 @@ class Digest:
 
 
 def priority(notes):
-    """保留开头和最近对话。旧版摘要中已存的类别仍可读，不再按措辞打标签。"""
-    if notes:
-        yield 0
-        yield from range(len(notes) - 1, 0, -1)
+    """优先保留开头、最近摘录和提供新信息的用户发言，不按措辞猜测重要性。"""
+    if not notes:
+        return
+    yield 0
+    if len(notes) < 2:
+        return
+    last = len(notes) - 1
+    yield last
+    # 相邻重复话题很容易挤掉较早的更正。按新增字符的覆盖量为摘要选材，
+    # 同分优先新的摘录。原文顺序仍由调用端按下标还原。
+    remaining = {i: set(notes[i][1]) for i in range(1, last) if notes[i][0] == "用户"}
+    seen = set(notes[0][1]) | set(notes[last][1])
+    while remaining:
+        index = max(remaining, key=lambda i: (len(remaining[i] - seen), i))
+        seen.update(remaining.pop(index))
+        yield index
+    yield from (i for i in range(last - 1, 0, -1) if notes[i][0] != "用户")
 
 
 def summarize(old: Digest, removed: list[Exchange]) -> Digest:

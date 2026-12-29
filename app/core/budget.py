@@ -94,7 +94,7 @@ def next_history_index(messages, start, stop):
     return end
 
 
-def fit_request(messages, schemas, budget, *, executions=()):
+def fit_request(messages, schemas, budget, *, executions=(), evidence=None):
     """只更换工具自己提供的公开结果版本，保留当前问题及完整调用链。"""
     last = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
     first = int(bool(messages) and messages[0]["role"] == "system")
@@ -122,4 +122,8 @@ def fit_request(messages, schemas, budget, *, executions=()):
         start = end
     if cost > budget.available:
         raise ContextOverflow("本轮输入和工具结果已超过上下文预算，请拆分问题或缩小查询范围。")
+    if evidence is not None:
+        # 只有预算已满足时，才让本轮实际携带的结果参与后续去重和引用。
+        delivered = evidence.deliver(executions, messages[last + 1 :])
+        return messages[:first] + messages[start : last + 1] + delivered
     return messages[:first] + messages[start:] if start > first else messages

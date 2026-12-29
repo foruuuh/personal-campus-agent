@@ -5,10 +5,12 @@ from dataclasses import replace
 from time import monotonic
 from threading import Event
 
-from app.campus.identity import CampusAuthError, CampusSystem
+from app.campus.identity import CampusAuthError, CampusSystem, SessionExpired
+from app.services.access import request_access
 from app.campus.szu.sports.models import Schedule, SportsError, SportsQuery, VenueSearch, clocks
 from app.services.auth import AuthKind, CampusAuthService
 from app.services.contracts import StorageError
+from app.services.records import storage
 
 
 def _open(cancelled):
@@ -22,6 +24,8 @@ def _open(cancelled):
 def query_schedule(
     client, query: SportsQuery, *, refresh=False, cancelled=None, start_time=None
 ) -> Schedule:
+    from app.campus.szu.sports.models import CHINA
+
     def check():
         if cancelled is not None and cancelled.is_set():
             raise SportsError("已取消后续场馆查询。")
@@ -29,15 +33,19 @@ def query_schedule(
     check()
     catalog, dates = client.directory(refresh=refresh)
     result = Schedule(catalog, dates, query)
+    now = result.checked_at.astimezone(CHINA)
+    result = replace(result, checked_at=now)
+    if not dates:
+        return replace(
+            result, availability="unknown", message="校方未返回开放日期，暂时无法核实可预约情况。"
+        )
+    if query.day and query.day not in dates:
+        return result.unavailable("该日期不在校方当前开放的预约日期内。")
     matches = [entry for entry in catalog if entry.matches(query)]
     if not matches:
         return replace(result, message="校方目录中没有匹配的校区、项目或预约方式，请参考可选目录。")
     if not query.day:
-        return replace(
-            result, message="请选择开放日期后查看当天时段。" if dates else "校方暂未列出开放日期。"
-        )
-    if query.day not in dates:
-        return replace(result, message=f"{query.day} 不在校方当前开放的预约日期内。")
+        return replace(result, message="请选择开放日期后查看当天时段。")
     if not query.campus or not query.sport:
         return replace(result, message="请选择校区和运动项目后查询时段。")
     if not query.mode and any(entry.mode == "包场" for entry in matches):
@@ -48,60 +56,69 @@ def query_schedule(
     query = query.model_copy(update={"mode": activity.mode})
     check()
     slots = client.times(activity, query.day)
-    if start_time:
+    current = now.strftime("%H:%M") if query.day == now.date() else None
+
+    def at_query_time(slot):
+        start, end = clocks(slot.time)
+        if current is None or start > current:
+            return slot
+        return replace(slot, elapsed=True, ended=end <= current)
+
+    try:
+        slots = tuple(at_query_time(s) for s in slots)
+    except ValueError:
+        raise SportsError("无法识别学校返回的时段。") from None
+    if start_time and slots:
         # 由学校时段确定结束时间，不能假设每场都是一小时。
+        # 不可选的场次也保留，用同一份时段表解释「已结束」或「不可选」。
         choices = [
             s.time
             for s in slots
-            if s.enabled is True
-            and clocks(s.time)[0] == start_time.zfill(5)
+            if clocks(s.time)[0] == start_time.zfill(5)
             and (not query.time_range or s.time == query.time_range)
         ]
-        if len(choices) != 1:
-            raise SportsError("无法匹配唯一的可选开始时刻，请查询当天时段并指定完整时间。")
+        if not choices:
+            return replace(result, query=query).unavailable(
+                f"校方时段表中没有与 {start_time.zfill(5)} 开场要求匹配的场次。"
+            )
+        if len(choices) > 1:
+            raise SportsError("有多个场次在同一时刻开始，请指定完整时段。")
         query = query.model_copy(update={"time_range": choices[0]})
     sample = isinstance(query, VenueSearch) and query.first_available
-    message = ""
-    if not slots:
-        message = "学校未列出这一天的时段。"
-    elif query.time_range or sample:
-        bounds = clocks(query.time_range) if query.time_range else None
-        earliest = (
-            result.checked_at.strftime("%H:%M")
-            if sample and not bounds and query.day == result.checked_at.date()
-            else None
-        )
+    result = replace(result, query=query, slots=slots)
+    if query.time_range or sample:
         remaining = set(activity.names)
-        results = list(slots)
-        for index, slot in enumerate(slots):
-            left, right = clocks(slot.time)
-            if slot.enabled is not True or (earliest and left < earliest):
-                continue
-            if bounds and not (bounds[0] <= left and right <= bounds[1]):
+        checked = {}
+        for slot in result.scoped_slots:
+            if slot.enabled is not True or slot.elapsed:
                 continue
             check()
             courts = client.courts(activity, query.day, slot.time)
-            results[index] = replace(slot, courts=courts)
+            checked[slot.time] = replace(slot, courts=courts)
             if sample:
                 available = {court.venue for court in courts if court.available is True}
                 remaining.difference_update(available)
                 if available and not remaining:
                     break
-        slots = tuple(results)
-        if all(slot.courts is None for slot in slots):
-            message = "指定范围内没有完整且可选的时段，未查询场地。"
-    return Schedule(catalog, dates, query, slots, message)
+        result = replace(result, slots=tuple(checked.get(s.time, s) for s in slots))
+    return result.assess()
 
 
 class SportsService:
     def __init__(self, auth: CampusAuthService, sessions, owner):
         self._auth = auth
-        self._session = auth.register(CampusSystem.SPORTS, _open, recoverable=(SportsError,))
+        self._session = auth.channel(CampusSystem.SPORTS, _open, recoverable=(SportsError,))
         from app.services.bookings import BookingService
 
         self.bookings = BookingService(self._session, sessions, owner)
         self.listener = None
         self._session.listener = self._event
+        self._closed = False
+
+    def retire(self):
+        self.listener = None
+        self._closed = True
+        self.bookings.retire()
 
     def status(self):
         return self._auth.status(CampusSystem.SPORTS)
@@ -116,24 +133,26 @@ class SportsService:
         return self._session.respond(request_id, code)
 
     def stop(self, *, clear_session=True):
-        self._session.stop(clear_session=clear_session)
+        if not self._closed:
+            self._session.stop(clear_session=clear_session)
 
+    @storage
     def needs_login(self):
-        return self._session.needs_credentials(self.status().remembered)
+        return self._session.needs_credentials()
 
     def submit(
         self,
         query: SportsQuery,
         *,
-        credentials=None,
         interactive=False,
         refresh=False,
         cancelled=None,
     ):
+        if self._closed:
+            return None
         return self._session.request(
             lambda client: query_schedule(client, query, refresh=refresh, cancelled=cancelled),
             interactive=interactive,
-            credentials=credentials,
             read_only=True,
         )
 
@@ -141,14 +160,18 @@ class SportsService:
         """聊天查询不弹出登录框。缺少凭据或需要验证码时，交给桌面窗口。"""
         check()
         try:
-            login = not self._session.ready and (
-                self._session.paused or not self.status().remembered
+            status = self.status()
+            login = not status.connected and (
+                not status.label or not status.recoverable or status.paused
             )
         except StorageError:
             raise SportsError("暂时无法读取校园账号状态。") from None
         if login:
+            request_access(CampusSystem.SPORTS)
+            if status.recoverable:
+                raise SportsError("体育场馆连接已暂停，可以手动恢复会话。")
             raise SportsError(
-                "请先在桌面侧栏「体育场馆」登录并完成校方验证，无需在聊天中提供账号密码。"
+                "体育场馆需要连接校园账号，请使用本机账号入口，无需在聊天中提供账号密码。"
             )
         cancelled = Event()
         future = self.submit(query, cancelled=cancelled)
@@ -169,10 +192,11 @@ class SportsService:
             except TimeoutError:
                 if future.done() or monotonic() >= deadline:
                     raise SportsError("本次查询超时，未能核实场地余量。") from None
+            except SessionExpired:
+                request_access(CampusSystem.SPORTS)
+                raise SportsError("体育场馆需要重新连接校园账号。") from None
             except CampusAuthError:
-                raise SportsError(
-                    "场馆登录未完成，请前往桌面侧栏「体育场馆」检查登录和验证码。"
-                ) from None
+                raise SportsError("体育场馆暂时无法连接，请稍后重试。") from None
             except SportsError:
                 raise
             except Exception:

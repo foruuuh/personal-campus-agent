@@ -3,10 +3,9 @@
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
-from app.desktop.theme import ACCENT, HERE, MUTED, glyph, label, tip_text
+from app.desktop.theme import ACCENT, MUTED, CampusArt, glyph, label, tip_text
 from app.services import StorageError
 
 
@@ -73,10 +72,9 @@ class Welcome(QWidget):
         column.setSpacing(6)
         center = Qt.AlignmentFlag.AlignHCenter
         column.addStretch(3)
-        self.art = QSvgWidget(str(HERE / "welcome.svg"))
+        self.art = CampusArt()
         self.art.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.art.setMaximumHeight(110)
-        self.art.renderer().setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
         column.addWidget(self.art, 4)
         self.greeting = label("", 26, bold=True)
         column.addWidget(self.greeting, 0, center)

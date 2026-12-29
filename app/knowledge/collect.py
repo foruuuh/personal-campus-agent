@@ -1,17 +1,25 @@
-"""仅由显式同步命令使用。只读公开 HTML，不沿链接访问个人借阅系统。"""
+"""按清单增量同步公开 HTML 和 PDF，不跟随跳转，不访问个人系统。"""
 
 import re
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from http.client import HTTPException
+from pathlib import Path
 from time import sleep
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from bs4 import BeautifulSoup, Tag
 
 from app.knowledge.catalog import CATALOG, Document, Guide
+from app.knowledge.index import apply_changes, index_path, source_cache
 from app.knowledge.library_access import ACCESS_PARSERS
 from app.knowledge.library_access import text as _text
+from app.knowledge.public_pages import parse_public
+from app.knowledge.public_pdf import MAX_PDF_BYTES, parse_pdf
 
-MAX_BYTES = 1_000_000
+MAX_BYTES = 4_000_000
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -19,15 +27,48 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def download(guide: Guide) -> str:
-    request = Request(guide.url, headers={"User-Agent": "PersonalCampusAgent/1.0 (public guides)"})
-    with build_opener(_NoRedirect()).open(request, timeout=12) as response:
-        if response.status != 200 or response.headers.get_content_type() != "text/html":
-            raise ValueError("没有返回公开网页")
-        data = response.read(MAX_BYTES + 1)
-        if len(data) > MAX_BYTES:
+def decode_html(data: bytes) -> str:
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # www1 仍有 GBK 旧页。只接受可无损解码的正文。
+        return data.decode("gb18030")
+
+
+def _fetch(guide: Guide, etag=None, modified=None):
+    if CATALOG.get(guide.code) != guide or guide.parser not in {"library", "public", "pdf"}:
+        raise ValueError("只允许更新清单中已配置的公开正文")
+    headers = {"User-Agent": "PersonalCampusAgent/1.0 (public guides)"}
+    if etag:
+        headers["If-None-Match"] = etag
+    if modified:
+        headers["If-Modified-Since"] = modified
+    request = Request(guide.url, headers=headers)
+    try:
+        response = build_opener(_NoRedirect()).open(request, timeout=15)
+    except HTTPError as exc:
+        exc.close()
+        if exc.code == 304 and (etag or modified):
+            return None
+        raise
+    with response:
+        pdf = guide.parser == "pdf"
+        supported = ("application/pdf", "application/octet-stream") if pdf else ("text/html",)
+        if response.status != 200 or response.headers.get_content_type() not in supported:
+            raise ValueError("没有返回公开正文")
+        limit = MAX_PDF_BYTES if pdf else MAX_BYTES
+        data = response.read(limit + 1)
+        if len(data) > limit:
             raise ValueError("页面过大")
-        return data.decode("utf-8")
+        return (
+            data if pdf else decode_html(data),
+            response.headers.get("ETag"),
+            response.headers.get("Last-Modified"),
+        )
+
+
+def download(guide: Guide) -> str | bytes:
+    return _fetch(guide)[0]
 
 
 def _limits(body: Tag) -> str:
@@ -106,7 +147,15 @@ def _sections(guide: Guide, body: Tag) -> tuple[str, ...]:
     raise ValueError("尚未配置该来源的正文范围")
 
 
-def parse(guide: Guide, html: str) -> Document:
+def parse(guide: Guide, html: str | bytes) -> Document:
+    if guide.parser == "pdf" and isinstance(html, bytes):
+        return parse_pdf(guide, html)
+    if not isinstance(html, str):
+        raise ValueError("网页类型不匹配")
+    if guide.parser == "public":
+        return parse_public(guide, html)
+    if guide.parser != "library":
+        raise ValueError("该来源没有自动采集正文")
     soup = BeautifulSoup(html, "html.parser")
     title = soup.select_one("h1.page-title")
     body = soup.select_one("main article .field--name-body")
@@ -146,6 +195,9 @@ def parse(guide: Guide, html: str) -> Document:
 def collect() -> tuple[Document, ...]:
     documents = []
     for guide in CATALOG.values():
+        if guide.parser in {"reviewed", "none"}:
+            documents.append(Document(guide.code, guide.updated, (guide.summary,)))
+            continue
         if documents:
             sleep(0.5)
         try:
@@ -155,3 +207,54 @@ def collect() -> tuple[Document, ...]:
                 f"未能核对《{guide.title}》{type(exc).__name__}，保留原索引。"
             ) from exc
     return tuple(documents)
+
+
+@dataclass(frozen=True)
+class SyncReport:
+    changed: int
+    unchanged: int
+    failed: dict[str, str]
+
+
+def sync(selection: str = "", path: Path | None = None) -> SyncReport:
+    """只抓正文，按站点限速。所有网络操作都在获得 SQLite 写锁之前完成。"""
+    path = path or index_path()
+    groups = defaultdict(list)
+    for g in CATALOG.values():
+        if selection and selection not in (g.code, g.topic, g.topic.split(".")[0], g.host):
+            continue
+        if g.parser in {"library", "public", "pdf"}:
+            groups[g.host].append(g)
+    if not groups:
+        raise ValueError("没有匹配的可自动更新来源，请用 sources 查看清单")
+    cache = source_cache(path)
+
+    def site(batch):
+        results = {}
+        failures = {}
+        for pos, guide in enumerate(batch):
+            if pos:
+                sleep(0.6)
+            code = guide.code
+            try:
+                response = _fetch(guide, *cache.get(code, (None, None)))
+                if response is None:
+                    results[code] = None
+                    continue
+                raw, etag, modified = response
+                results[code] = (parse(guide, raw), etag, modified)
+            except (OSError, HTTPException, ValueError, KeyError) as exc:
+                failures[code] = (
+                    f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
+                )
+        return results, failures
+
+    updates = {}
+    errors = {}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for results, failures in pool.map(site, groups.values()):
+            updates.update(results)
+            errors.update(failures)
+    rejected = {}
+    changed = apply_changes(updates, path, rejected=rejected) if updates else 0
+    return SyncReport(changed, len(updates) - changed - len(rejected), errors | rejected)

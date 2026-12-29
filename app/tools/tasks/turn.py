@@ -1,22 +1,13 @@
-"""主聊天与专题的任务工具。模型只能提议，授权、范围、版本和回执都由本机决定。"""
+"""当前会话内的待办查询、消歧、授权与执行。"""
 
 import logging
-import re
-from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import date, timedelta
-from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from pydantic.json_schema import SkipJsonSchema
+from pydantic import ValidationError
 
 from app.db.history import History
 from app.db.tasks import (
     PRIORITY,
-    Priority,
-    Status,
     Task,
-    TaskBoard,
     TaskConflict,
     TaskDraft,
     deadline,
@@ -24,239 +15,43 @@ from app.db.tasks import (
     title_key,
 )
 from app.memory.tools import MemoryTurn
-from app.tool_registry import Tool
-from app.events import TaskLine, TaskPreview
-from app.tool_result import ToolResult
-from app.working_memory import (
+from app.runtime.events import TaskLine, TaskPreview
+from app.runtime.view_snapshot import TaskRef, ViewSnapshot
+from app.runtime.working_memory import (
     PausedTasks,
     PendingAction,
     PendingDelete,
     PendingSave,
     PendingSelection,
-    QueryReference,
     ReferenceUnavailable,
     TaskFilters,
     TaskFocus,
-    TaskRef,
-    WorkingMemory,
-    numbered_order,
+)
+from app.tools.registry import Tool
+from app.tools.result import ToolResult
+
+from .lists import _due_label, _find_tasks, _ref, _short_title_match, _task_focus
+from .schemas import (
+    Change,
+    DeleteTasks,
+    Input,
+    Lookup,
+    Query,
+    ReviewTasks,
+    Source,
+    TaskProposal,
+    TaskReview,
+    TaskTarget,
 )
 
 logger = logging.getLogger("campus.trace")
 
 
-def _find_tasks(board: TaskBoard, today: date, filters: TaskFilters) -> list[Task]:
-    tasks = [
-        t
-        for t in board.tasks(include_closed=filters.include_closed)
-        if (not filters.topic or t.topic == filters.topic)
-        and filters.title.casefold() in t.data.title.casefold()
-    ]
-    if filters.period in ("今天", "本周"):
-        end = today if filters.period == "今天" else today + timedelta(days=6 - today.weekday())
-        tasks = [t for t in tasks if t.data.due and t.data.due[:10] <= end.isoformat()]
-    elif filters.period == "逾期":
-        tasks = [t for t in tasks if t.overdue(today)]
-    return tasks
-
-
-def _task_focus(filters: TaskFilters, tasks: list[Task]) -> TaskFocus:
-    return TaskFocus(filters=filters, items=tuple(_ref(t) for t in tasks))
-
-
-def _ref(task: Task) -> TaskRef:
-    return task.id, task.version
-
-
-def _due_label(task: Task, today: date) -> str:
-    """按本次查询的本地日期标注截止时间，保留原有的日期或分钟精度。"""
-    due = task.data.due
-    if not due:
-        return "未设置"
-    day = date.fromisoformat(due[:10])
-    relative = {-1: "昨天", 0: "今天", 1: "明天"}.get((day - today).days)
-    weekday = "周" + "一二三四五六日"[day.weekday()]
-    label = f"{relative or weekday} {due}"
-    return label + " · 已逾期" if task.overdue(today) else label
-
-
-def _short_title_match(short: str, title: str) -> bool:
-    # 允许省略标题中间一段（如「还书」和「还图书馆的书」）。仍须唯一匹配和预览。
-    return any(
-        title.startswith(short[:i]) and title.endswith(short[i:]) for i in range(1, len(short))
-    )
-
-
-def task_list(
-    board: TaskBoard, today: date, period: str = "全部", *, working: WorkingMemory | None = None
-) -> str:
-    filters = (
-        TaskFilters(include_closed=True) if period == "含已完成" else TaskFilters(period=period)
-    )
-    tasks = _find_tasks(board, today, filters)
-    if working is not None:
-        working.record(_task_focus(filters, tasks))
-    heading = {
-        "逾期": "已逾期任务",
-        "今天": "今天到期及逾期",
-        "本周": "本周内到期及逾期",
-        "全部": "未完成任务",
-        "含已完成": "全部任务",
-    }[period]
-    lines = [f"{heading} · {len(tasks)} 项 · 截至 {today}"]
-    for t in tasks:
-        detail = describe(t.data, t.topic, due_label=_due_label(t, today))
-        lines.append(f"#{t.id} · 版本 {t.version}\n{detail}")
-    if not tasks:
-        lines.append("当前范围内没有符合条件的已确认任务。")
-    return "\n\n".join(lines)
-
-
-def quick_list(question: str) -> str | None:
-    # 仅为常用清单提供无网络的快捷入口。开放式规划和变更仍交给模型判断。
-    text = "".join(question.split()).rstrip("？?。")
-    if text in (
-        "我的任务",
-        "我有哪些任务",
-        "我的待办",
-        "我有哪些待办",
-        "查看任务",
-        "我还有什么任务",
-    ):
-        return "全部"
-    for prefix in ("本周", "这周", "今天"):
-        if text.removeprefix("我") in {
-            prefix + suffix
-            for suffix in (
-                "有什么任务",
-                "有哪些任务",
-                "有什么待办",
-                "有哪些待办",
-                "待办",
-            )
-        }:
-            return "今天" if prefix == "今天" else "本周"
-    return None
-
-
-class Input(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
-
-
-class Query(TaskFilters, QueryReference):
-    # 新模型请求显式描述查询目的，旧工具调用和离线回放仍可省略。
-    model_config = ConfigDict(json_schema_extra={"required": ["purpose"]})
-
-    purpose: Literal["read", "locate", "delete", "update"] = Field(
-        default="read",
-        description="填写用户最终目标。先看清单、等用户回复再删也填 delete，准备修改填 update，"
-        "单纯查看或分析用 read。仅定位用 locate，优先直接用变更工具。",
-    )
-
-
-class Lookup(Input):
-    task_id: int = Field(gt=0, le=2**63 - 1)
-
-
-class Source(Lookup):
-    version: int = Field(gt=0, le=2**63 - 1, description="本轮已查询的版本号")
-
-
-class NewTodo(Input):
-    title: str = Field(
-        min_length=1, max_length=100, description="简明的单项待办标题，不含日期和优先级"
-    )
-    due: str | None = Field(
-        default=None,
-        description="YYYY-MM-DD、明天、周五等，可加 HH:MM。仅日期为全天，没说日期留空，勿猜具体时间。",
-    )
-    priority: Priority = Field(
-        default="medium", description="高 high、中 medium、低 low。未指定时用 medium。"
-    )
-
-
-class TaskWrite(Input):
-    # 兼容旧调用方。工具不再向模型索取引文，任务来源由本机归档关联。
-    evidence: SkipJsonSchema[str | None] = Field(default=None, exclude=True)
-
-
-class TaskProposal(TaskWrite):
-    tasks: list[NewTodo] = Field(
-        min_length=1, max_length=20, description="按用户提及顺序一次列出所有要新建的待办"
-    )
-    topic: str | None = Field(default=None, max_length=40, description="仅在用户指定已有专题时填写")
-
-
-@dataclass(frozen=True)
-class TaskReview:
-    drafts: tuple[TaskDraft, ...]
-    topic: str | None
-    existing: frozenset[str]
-    paused: PausedTasks | None = None
-
-
-type ReviewTasks = Callable[[TaskReview], tuple[TaskDraft, ...] | PausedTasks | None]
-
-
-class TaskTarget(Input):
-    target_title: str | None = Field(
-        default=None,
-        min_length=1,
-        max_length=100,
-        description="优先逐字使用用户提到的完整原任务标题，勿缩短成多项共有的词",
-    )
-    task_id: int | None = Field(
-        default=None,
-        gt=0,
-        le=2**63 - 1,
-        description="仅在已知真实任务编号时填写，列表序号用 position",
-    )
-    position: int | None = Field(
-        default=None, ge=1, description="仅用户说了序号时用，从 1 开始。点名时用 target_title"
-    )
-    recent: bool = Field(
-        default=False,
-        description="仅用代词指向刚改的那一项时用 true。若用户说了名称则用 target_title",
-    )
-    topic: str | None = Field(default=None, max_length=40, description="用户指定的已有专题名称")
-
-
-class DeleteTasks(Input):
-    targets: Annotated[list[TaskTarget], Field(min_length=1)] | Literal["overdue", "shown"] = Field(
-        description="按逾期条件删除传 overdue。承接刚才展示的整组传 shown，仅限原对象。"
-        "指定个别任务则传数组，逐项给标题、序号或已知编号。",
-    )
-    overdue_days: int | None = Field(
-        default=None,
-        ge=1,
-        description="仅配合 overdue。逾期 N 天传 N，按本地日历精确匹配。全部逾期省略。条数不填这里。",
-    )
-
-
-class Change(TaskWrite, TaskTarget):
-    title: str | None = Field(
-        default=None, min_length=1, max_length=100, description="新建或改名后的标题"
-    )
-    due: str | None = Field(
-        default=None,
-        description="YYYY-MM-DD、周五、下周一等，可加空格和 HH:MM。不猜时间，清除用空字符串",
-    )
-    status: Status | None = None
-    priority: Priority | None = None
-    progress: str | None = Field(
-        default=None, max_length=300, description="简短的已知进展，不含私下讨论和原话"
-    )
-    dependency: str | None = Field(
-        default=None, max_length=160, description="明确的前置事项或阻塞条件"
-    )
-
-
 class TaskTurn:
-    def __init__(self, turn: MemoryTurn, question: str, review_tasks: ReviewTasks | None = None):
+    def __init__(self, turn: MemoryTurn, review_tasks: ReviewTasks | None = None):
         self.review_tasks = review_tasks
         self.turn = turn
         self.board = turn.memory.board
-        self.question = question
         self.tools = turn.tools
         self.visible: dict[tuple[int, int], Task] = {}
         self.current: dict[int, Task] = {}
@@ -345,45 +140,6 @@ class TaskTurn:
                     changes_state=handler in (self.save, self.delete),
                 )
             )
-
-    def remember_options(self, answer):
-        """兼容旧版由模型列出完成候选的对话，和工具消歧共用同一个待处理操作。"""
-        if (
-            self.tools.local_reply
-            or self.raw_used
-            or len(self.current) < 2
-            or not self.turn.use_history
-        ):
-            return
-        if not re.search(r"标.{0,6}完成|设.{0,6}完成|勾掉|打勾|标.{0,4}已交", self.question):
-            return
-        tasks = [t for t in self.current.values() if t.active]
-        order = numbered_order(answer, tuple(t.data.title for t in tasks))
-        if order and len(order) > 1:
-            options = tuple(_ref(tasks[i]) for i in order)
-            self.turn.memory.pending_action = PendingSelection((options,), {"status": "done"})
-            self.turn.working.deferred = True
-
-    def resolve_choice(self):
-        """仅明确的纯序号回应可走离线快捷入口，其他表达交给模型。"""
-        if not self.turn.memory.pending_is_latest:
-            # 旧的待办候选不能抢先消费其他话题中的序号。
-            return None
-        match = re.fullmatch(
-            r"(?:选|选择|就是)?第?([一二两三四五六七八九]|[0-9]{1,2})(?:个|项|条)?[。！!]?",
-            "".join(self.question.split()),
-        )
-        if not match:
-            return None
-        self.turn.use_local_data()
-        number = match[1].replace("两", "二")
-        index = int(number) if number.isdigit() else " 一二三四五六七八九".index(number)
-        if index < 1:
-            return "编号不在上一轮的选项里，请重新指定任务。"
-        result = self.tools.dispatch(
-            "resolve_task_target", TaskTarget(position=index).model_dump_json(exclude_unset=True)
-        )
-        return result.local_reply or "未修改任务，请重新核对。"
 
     def _guard(self, handler):
         def call(args):
@@ -481,12 +237,11 @@ class TaskTurn:
         if has_older is not None:
             payload["has_older"] = has_older
         preview = None
-        if focus is not None and focus.purpose == "read":
+        if focus is not None and focus.purpose == "read" and all(t.active for t in items):
             preview = TaskPreview(
                 tuple(
                     TaskLine(t.id, t.version, t.data.title, t.data.due, t.data.priority)
                     for t in items
-                    if t.active
                 )
             )
         return ToolResult.from_payload(
@@ -503,14 +258,19 @@ class TaskTurn:
             args = args.model_copy(update={"purpose": "read"})
         if args.mode == "shown" and args.position is None:
             # 新的筛选条件不应被上一次选中项的 ID 覆盖。
-            previous = self.turn.working.current(TaskFocus)
+            previous = self.turn.working.shown_tasks()
             changes = args.model_dump(include=set(TaskFilters.model_fields), exclude_unset=True)
             if changes and (
                 not previous or any(getattr(previous.filters, k) != v for k, v in changes.items())
             ):
                 args = args.model_copy(update={"mode": "refine" if previous else "new"})
         try:
-            filters, shown = args.resolve(self.turn.working.current(TaskFocus), TaskFocus)
+            previous = (
+                self.turn.working.shown_tasks()
+                if args.position is not None or args.mode == "shown"
+                else self.turn.working.current(TaskFocus)
+            )
+            filters, shown = args.resolve(previous, TaskFocus)
         except ReferenceUnavailable as exc:
             if self.turn.memory.personal_mode and args.position is None:
                 # 让模型按用户当前目标重新查询，不把失效的引用当成空清单或删除范围。
@@ -535,10 +295,11 @@ class TaskTurn:
             changed = any(current[key].version != version for key, version in shown)
         if len(tasks) > 20:
             return {"status": "narrow_query", "message": "结果超过 20 项，请限定任务标题或专题。"}
-        focus = TaskFocus(filters=filters, items=tuple(map(_ref, tasks)), purpose=args.purpose)
+        focus = _task_focus(filters, tasks).model_copy(update={"purpose": args.purpose})
         result = self._share(tasks, focus=focus, changed=changed)
-        if not result.terminate:
+        if result.local_reply is None:
             self.current.update({t.id: t for t in tasks})
+            self.turn.working.task_preview = bool(self.review_tasks and result.preview)
             self.turn.working.record(focus, tuple(t.data.title for t in tasks), request=args)
         return result
 
@@ -706,12 +467,16 @@ class TaskTurn:
             return self._stop("待办信息已变化，请重新核对。")
         try:
             saved = self.board.add_confirmed(
-                selected, interaction_id=self.turn.interaction_id, epoch=self.turn.epoch
+                selected,
+                interaction_id=self.tools.operation_id or self.turn.interaction_id,
+                epoch=self.turn.epoch,
             )
         except TaskConflict as exc:
             return self._stop(f"本次未添加。{exc}")
         self.turn.memory.pending_action = None
-        focus = TaskFocus(filters=TaskFilters(), items=tuple(map(_ref, saved)), operation="add")
+        focus = TaskFocus(
+            filters=TaskFilters(), snapshot=ViewSnapshot(tuple(map(_ref, saved))), operation="add"
+        )
         self.turn.working.record(focus)
         lines = [f"本机已添加任务 {len(saved)} 项，已加入「正在做」。"]
         lines.extend(
@@ -734,11 +499,18 @@ class TaskTurn:
                 raise ReferenceUnavailable("当前没有可引用的上次修改，请指定待办标题。")
             candidates = [t for t in candidates if _ref(t) == focus.last_changed]
         if target.position is not None:
-            focus = self.turn.working.current(TaskFocus)
-            refs = tuple(map(_ref, tasks)) if choosing else (focus.items if focus else ())
-            if target.position > len(refs):
+            focus = self.turn.working.shown_tasks()
+            snapshot = (
+                ViewSnapshot(tuple(map(_ref, tasks)))
+                if choosing
+                else focus.snapshot
+                if focus
+                else None
+            )
+            ref = snapshot.at(target.position) if snapshot else None
+            if ref is None:
                 raise ReferenceUnavailable("找不到对应的清单序号，请指定待办标题。")
-            candidates = [t for t in candidates if _ref(t) == refs[target.position - 1]]
+            candidates = [t for t in candidates if _ref(t) == ref]
         if target.task_id is not None:
             candidates = [t for t in candidates if t.id == target.task_id]
         if target.target_title:
@@ -857,7 +629,9 @@ class TaskTurn:
             return self._defer(PendingDelete(tuple(map(_ref, items))), "已取消删除，待办没有变化。")
         try:
             saved = self.board.cancel_tasks(
-                items, interaction_id=self.turn.interaction_id, epoch=self.turn.epoch
+                items,
+                interaction_id=self.tools.operation_id or self.turn.interaction_id,
+                epoch=self.turn.epoch,
             )
         except TaskConflict:
             return self._stop("待办或授权已变化，本次未删除。")
@@ -867,7 +641,7 @@ class TaskTurn:
         self.turn.memory.pending_action = None
         focus = TaskFocus(
             filters=TaskFilters(include_closed=True),
-            items=tuple(map(_ref, saved)),
+            snapshot=ViewSnapshot(tuple(map(_ref, saved))),
             operation="delete",
         )
         self.turn.working.record(focus)
@@ -942,7 +716,7 @@ class TaskTurn:
             saved = self.board.save(
                 data,
                 previous=previous,
-                interaction_id=self.turn.interaction_id,
+                interaction_id=self.tools.operation_id or self.turn.interaction_id,
                 epoch=self.turn.epoch,
             )
         except TaskConflict:
@@ -952,7 +726,9 @@ class TaskTurn:
         if previous:
             focus = self.turn.working.record_change(_ref(saved))
         else:
-            focus = TaskFocus(filters=TaskFilters(), items=(_ref(saved),), operation="add")
+            focus = TaskFocus(
+                filters=TaskFilters(), snapshot=ViewSnapshot((_ref(saved),)), operation="add"
+            )
             self.turn.working.record(focus)
         logger.info("[Tasks] 已确认任务变更 · 版本 %d", saved.version)
         return ToolResult.local(receipt, status="saved", details=focus, committed=True)

@@ -4,10 +4,18 @@ from time import time
 
 from sqlalchemy import select, update
 
-from app.campus.szu.sports.reservations import CANCELLED, FINISHED, PAID, UNPAID, local_key
+from app.campus.szu.sports.reservations import (
+    CANCELLED,
+    FINISHED,
+    PAID,
+    UNPAID,
+    Decision,
+    local_key,
+)
 from app.db.history import MAIN
-from app.db.models import SportsPlan
+from app.db.models import SportsOperation, SportsPlan
 from app.db.tasks import TaskBoard, TaskConflict, TaskDraft
+from app.services.sports_operations import SportsOperations, candidates
 
 
 class SportsPlans:
@@ -15,6 +23,27 @@ class SportsPlans:
         self.sessions = sessions
         self.owner = owner
         self.board = TaskBoard(sessions, owner, MAIN)
+        self.operations = SportsOperations(sessions, owner)
+
+    def settle(self, account, op, order):
+        """先幂等落实用户勾选项，再完成操作。如果中途退出，下次仍可恢复。"""
+        if op.action == "cancel":
+            if order.status != CANCELLED:
+                return ""
+            note = self.sync_one(order)
+            status = "cancelled_order"
+        elif order.status in (CANCELLED, "已失效", FINISHED):
+            note = self.sync_one(order)
+            status = "closed"
+        elif order.status in (PAID, UNPAID):
+            if op.status == "booked" or (op.status == "pending_payment" and order.status == UNPAID):
+                return ""
+            note = self.track(account, order, Decision(op.add_task, op.minutes))
+            status = "booked" if order.status == PAID else "pending_payment"
+        else:
+            return ""
+        self.operations.record(op, status, order.key)
+        return note
 
     def track(self, account, order, decision):
         if not (decision.add_task or decision.minutes is not None):
@@ -84,6 +113,12 @@ class SportsPlans:
         return message
 
     def sync(self, account, orders):
+        # 只基于已读取的本人订单核对，不在恢复路径创建订单、取消或打开支付。
+        orders = tuple(o for o in orders if o.owned and o.key == local_key(account, o.wid))
+        for op in self.operations.outstanding(account):
+            found = candidates(op, orders)
+            if len(found) == 1:
+                self.settle(account, op, found[0])
         with self.sessions() as db:
             keys = set(
                 db.scalars(
@@ -104,10 +139,16 @@ class SportsPlans:
             SportsPlan.starts >= now - 60,
             (SportsPlan.pending | (SportsPlan.remind_at <= now)),
         )
+        outstanding = select(SportsOperation.operation_id).where(
+            SportsOperation.owner_id == self.owner,
+            SportsOperation.status == "unverified",
+            SportsOperation.starts >= now - 60,
+        )
         if account is not None:
             query = query.where(SportsPlan.account_key == local_key(account))
+            outstanding = outstanding.where(SportsOperation.account_key == local_key(account))
         with self.sessions() as db:
-            return db.scalar(query.limit(1)) is not None
+            return bool(db.scalar(query.limit(1)) or db.scalar(outstanding.limit(1)))
 
     def alerts(self, account, orders):
         self.sync(account, orders)

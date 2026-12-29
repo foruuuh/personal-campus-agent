@@ -6,9 +6,10 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from app.db.history import ChatSummary
-    from app.task_tools import TaskReview
+    from app.campus.identity import CampusSystem
     from app.campus.szu.sports.reservations import Review as BookingReview
+    from app.db.history import ChatSummary
+    from app.tools.tasks import TaskReview
 
 
 class Kind(StrEnum):
@@ -25,8 +26,27 @@ class Kind(StrEnum):
     PAYMENT = "sports.payment_requested"
     NOTICE = "notice"
     COMPLETED = "turn.completed"
+    PARTIAL = "turn.partial"
     FAILED = "turn.failed"
     CANCELLED = "turn.cancelled"
+
+
+class RunStatus(StrEnum):
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    PARTIAL = "partial"
+    UNVERIFIED = "unverified"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class Receipt:
+    operation_id: str
+    tool: str
+    status: str
+    text: str = field(repr=False)
+    committed: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +56,11 @@ class Result:
     failed: bool = False
     saved: "ChatSummary | None" = field(default=None, repr=False)
     save_failed: bool = False
+    status: RunStatus = RunStatus.SUCCEEDED
+    receipts: tuple[Receipt, ...] = field(default=(), repr=False)
+    body: str | None = field(default=None, repr=False)
+    access: tuple["CampusSystem", ...] = ()
+    resume_query: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -56,6 +81,7 @@ class TaskPreview:
 class SlotPreview:
     time: str
     state: str
+    quote: str = ""
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -67,6 +93,8 @@ class SportsPreview:
     checked: str
     slots: tuple[SlotPreview, ...]
     time_range: str = ""
+    availability: str = "unchecked"
+    message: str = ""
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -80,7 +108,18 @@ class ShuttlePreview:
 
 
 # 只供当前客户端展示，不进入聊天归档、模型输入或运行日志。
-Preview = TaskPreview | SportsPreview | ShuttlePreview
+@dataclass(frozen=True, slots=True, repr=False)
+class GuidePreview:
+    """本次查询与本轮新增来源，仅用于实时界面。最终引用由回答核验确定。"""
+
+    candidate: str
+    topic: str = ""
+    codes: tuple[str, ...] = ()
+    new_codes: tuple[str, ...] = ()
+    aspects: tuple[str, ...] = ()
+
+
+Preview = TaskPreview | SportsPreview | ShuttlePreview | GuidePreview
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,3 +140,5 @@ class Event:
     result: Result | None = field(default=None, repr=False)
     item_count: int | None = None
     preview: Preview | None = field(default=None, repr=False)
+    can_stop: bool = False
+    operation_id: str = ""

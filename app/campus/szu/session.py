@@ -1,9 +1,10 @@
-"""只持久化当前业务站点会话，不保存统一认证、支付站点、父域或本地存储。"""
+"""业务站点和 CAS 会话分开保存，均只在对应的 HTTPS 主机、路径恢复。"""
 
+from math import isfinite
 from time import time
 from urllib.parse import urlsplit
 
-from app.campus.identity import SessionExpired
+from app.campus.identity import CampusAuthError, SessionExpired
 
 _KEYS = ("name", "value", "path", "httpOnly", "sameSite", "expires")
 
@@ -15,6 +16,8 @@ def site_cookies(cookies, url):
     result = []
     now = time()
     for item in cookies:
+        if not isinstance(item, dict):
+            continue
         domain = item.get("domain")
         path = item.get("path")
         expires = item.get("expires", -1)
@@ -28,6 +31,7 @@ def site_cookies(cookies, url):
             or not item["name"]
             or not isinstance(item.get("value"), str)
             or not isinstance(expires, (int, float))
+            or not isfinite(expires)
             or (expires != -1 and expires <= now)
             or item.get("partitionKey")
         ):
@@ -42,4 +46,9 @@ def restore_cookies(context, url, session):
     cookies = site_cookies(session.cookies, url)
     if not cookies:
         raise SessionExpired("校园会话已过期，请手动登录。")
-    context.add_cookies(list(cookies))
+    from playwright.sync_api import Error
+
+    try:
+        context.add_cookies(list(cookies))
+    except Error:
+        raise CampusAuthError("暂时无法载入校园会话，请稍后重试。") from None

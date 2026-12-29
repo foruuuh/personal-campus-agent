@@ -30,6 +30,23 @@ class Credentials:
     account: str = field(repr=False)
     password: str = field(repr=False)
     remember: bool = False
+    keep_session: bool | None = None
+
+    @property
+    def persistent(self) -> bool:
+        return self.remember if self.keep_session is None else self.keep_session
+
+
+class AuthState(StrEnum):
+    GUEST = "guest"
+    SAVED = "saved"
+    RESTORING = "restoring"
+    SIGNING_IN = "signing_in"
+    VERIFYING = "verifying"
+    CONNECTED = "connected"
+    EXPIRED = "expired"
+    OFFLINE = "offline"
+    SIGNING_OUT = "signing_out"
 
 
 class SavedLogin(StrEnum):

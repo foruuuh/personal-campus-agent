@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from app.desktop.menus import LineEdit, Menu, PlainEdit
 from app.desktop import dialogs
 from app.desktop.campus_account import CampusAccountController
+from app.desktop.access_card import AccessCard
 from app.desktop.long_term import Organizer
 from app.desktop.memory_panel import MemoryPanel
 from app.desktop.notice_panel import NoticePanel
@@ -63,6 +64,25 @@ from app.desktop.widgets import (
 )
 from app.services import CampusService, Event, Kind, StorageError
 from app.services.contracts import INDEPENDENT, MAIN, ChatScope, PausedTasks
+from app.services.auth import AuthState, CampusAuthError
+
+
+def choose_legacy_workspace(auth, parent=None):
+    if not auth.legacy_pending:
+        return
+    label = auth.account_status().label
+    answer = QMessageBox.question(
+        parent,
+        "保留旧版资料",
+        f"将旧版的聊天、记忆、待办、公文和预约记录归入 {label} 吗？\n"
+        "选择「否」会将旧资料单独保留在本机，其他账号也无法查看。",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    try:
+        auth.resolve_legacy(accept=answer == QMessageBox.StandardButton.Yes)
+    except (ValueError, CampusAuthError, StorageError):
+        QMessageBox.warning(parent, "旧资料已保留", "当前无法归入旧资料，未覆盖任何记录。")
 
 
 def shadow(widget, radius, y, alpha):
@@ -79,7 +99,10 @@ class Window(QWidget):
     def __init__(self, service: CampusService, model=None, *, local=False):
         super().__init__()
         self.service = service
+        choose_legacy_workspace(service.auth)
         self.history = service.history
+        self.workspace = service.owner
+        self._drafts = {}
         self.topics = {topic.id: topic.name for topic in self.history.topics()}
         self.model = model
         self.local = local or not model
@@ -99,6 +122,7 @@ class Window(QWidget):
         self.pages = QStackedWidget()
         self.campus_account = CampusAccountController(self)
         self.rail = self.sidebar()
+        self.refresh_identity()
         self.body = QVBoxLayout()
         self.body.setSpacing(0)
         self.chat_header = self.header()
@@ -132,7 +156,7 @@ class Window(QWidget):
             )
         )
         self.body.addWidget(self.inbox_header)
-        self.body.addWidget(self.campus_account.message)
+        self.body.addWidget(self.campus_account.banner)
         self.tray = None
         self.alert = button(
             "bell",
@@ -183,6 +207,7 @@ class Window(QWidget):
         self.shuttle.alert.connect(self.show_shuttle_alert)
         self.body.addWidget(self.shuttle, 1)
         self.sports = SportsPanel(service.sports)
+        self.sports.identity_changed.connect(self.refresh_identity)
         self.sports.hide()
         self.sports.sidebar.connect(self.toggle_sidebar)
         self.sports.dismissed.connect(self.close_sports)
@@ -220,6 +245,7 @@ class Window(QWidget):
         middle.addWidget(self.content, 50)
         middle.addStretch()
         self.notices = NoticePanel(service.notices)
+        self.notices.identity_changed.connect(self.refresh_identity)
         self.notices.unread_changed.connect(self.update_unread)
         self.notices.alerts.connect(self.show_alert)
         self.notices.dismissed.connect(self.close_notices)
@@ -277,10 +303,89 @@ class Window(QWidget):
             ("Ctrl+F", self.search_history),
         ):
             QShortcut(QKeySequence(key), self, activated=slot)
+        # 旧资料归属已处理，桌面和两个业务面板都已就绪。
+        self.campus_account.startup.start(0)
 
     @property
     def page(self) -> ChatPage:
         return self.pages.currentWidget()
+
+    def refresh_identity(self):
+        try:
+            status = self.service.auth.account_status()
+        except StorageError:
+            self.identity_label.setText("账号状态未知")
+            return
+        text = status.label or "游客模式"
+        state = {
+            AuthState.SIGNING_IN: "正在登录",
+            AuthState.SIGNING_OUT: "正在退出",
+            AuthState.VERIFYING: "等待验证",
+            AuthState.RESTORING: "恢复中",
+            AuthState.EXPIRED: "需登录",
+            AuthState.OFFLINE: "离线",
+        }.get(status.state)
+        self.identity_label.setText(f"{text} · {state}" if state else text)
+        self.account_btn.setAccessibleName("校园账号 · " + self.identity_label.text())
+
+    def apply_workspace(self):
+        """切换时让视图、草稿、工作记忆、订阅和待确认卡片随旧工作区一起退场。"""
+        if self.history is self.service.history:
+            return self
+        self.closing = True
+        self.booking_timer.stop()
+        self.notices.timer.stop()
+        self.campus_account.shutdown()
+        self.organizer.close()
+        self.shuttle.shutdown()
+        if self.tray:
+            self.tray.hide()
+        self._remember_drafts()
+        window = Window(self.service, self.model, local=self.local)
+        window._restore_drafts(self._drafts)
+        window.restoreGeometry(self.saveGeometry())
+        window.recall, window.extract = self.recall, self.extract
+        QApplication.instance().campus_window = window
+        window.show()
+        self.hide()
+        self.deleteLater()
+        return window
+
+    def _remember_drafts(self):
+        """只在本次运行期间保留非临时草稿，按工作区和会话分别找回。"""
+        drafts = []
+        for i in range(self.pages.count()):
+            page = self.pages.widget(i)
+            if isinstance(page, ChatPage) and not page.temporary:
+                text = self.editor.toPlainText() if page is self.page else page.draft
+                if text:
+                    drafts.append((page.chat_id, page.session.scope, text))
+        self._drafts[self.workspace] = drafts
+
+    def _restore_drafts(self, drafts):
+        self._drafts = drafts
+        for chat_id, scope, text in drafts.pop(self.workspace, ()):
+            if chat_id:
+                index = next(
+                    (
+                        i
+                        for i in range(self.chats.count())
+                        if self.chats.item(i).data(Qt.ItemDataRole.UserRole) == chat_id
+                    ),
+                    -1,
+                )
+                if index < 0 or not self.load_page(index):
+                    continue
+                page = self.pages.widget(index)
+            elif scope.main:
+                page = self.page
+            else:
+                page = ChatPage(self._chat_session(scope))
+                self.pages.addWidget(page)
+                self.chats.addItem(self.new_item(False, scope))
+            page.draft = text
+            if page is self.page:
+                self.compose(text)
 
     def sidebar(self):
         rail = QFrame()
@@ -424,7 +529,8 @@ class Window(QWidget):
         identity.setContentsMargins(8, 0, 10, 0)
         identity.setSpacing(9)
         identity.addWidget(avatar("student", 28))
-        identity.addWidget(label("校园账号", 14, bold=True))
+        self.identity_label = label("游客模式", 13, bold=True)
+        identity.addWidget(self.identity_label)
         identity.addStretch()
         identity.addWidget(glyph("caret-down", MUTED, 14))
         account.addWidget(self.account_btn, 1)
@@ -508,14 +614,14 @@ class Window(QWidget):
         dialog.finished.connect(finished)
         dialog.open()
 
-    def open_sports(self, *, sport="", query=None):
+    def open_sports(self, *, sport="", query=None, orders=False):
         self.booking_alert.hide()
         if self.closing or not self.sports.isHidden():
             return
         self.close_search()
         self.close_notices()
         self.close_shuttle()
-        self.sports.open_page(sport=sport, query=query)
+        self.sports.open_page(sport=sport, query=query, orders=orders)
         self.fit_chrome()
         self.update_navigation()
 
@@ -579,7 +685,8 @@ class Window(QWidget):
         self.close_search()
         self.notices.show()
         self.fit_chrome()
-        self.notices.reload()
+        self.campus_account.ensure_services()
+        self.notices.open_inbox()
         self.update_navigation()
 
     def close_notices(self):
@@ -587,15 +694,14 @@ class Window(QWidget):
             return
         self.notices.hide()
         # 收起侧栏后，主聊天仍要复用本次登录。仅取消尚未完成的交互式登录。
-        if self.service.notices.interactive_login:
-            self.notices.stop()
+        self.campus_account.dismiss(self.notices)
         self.notices.return_to_list()
         self.fit_chrome()
         self.update_navigation()
         self.editor.setFocus()
 
     def notices_stopped(self):
-        if self.closing:
+        if self.closing and self.worker is None:
             self.close()
 
     def update_navigation(self):
@@ -1247,7 +1353,7 @@ class Window(QWidget):
     def command_menu(self):
         menu = Menu(self)
         for name, cmd, symbol in (
-            ("查图书馆指南", "/knowledge ", "book-open"),
+            ("查深大办事指南", "/knowledge ", "book-open"),
             ("查询公文通", "/notices ", "bell"),
             ("未完成任务", "/tasks", "check-square"),
             ("查看个人资料", "/profile", "user-circle"),
@@ -1439,11 +1545,19 @@ class Window(QWidget):
             self.worker.stop()
             self.page.discard_preview()
             self.stop.setEnabled(False)
-            self.status.setText("正在停止生成…")
+            self.show_phase("正在停止生成…")
 
-    def submit(self):
+    def show_phase(self, text):
+        if self.page.activity is not None:
+            self.page.activity.wait_for(text)
+            self.status.hide()
+        else:
+            self.status.setText(text)
+            self.status.show()
+
+    def submit(self, *, read_only=False):
         question = self.editor.toPlainText().strip()
-        if not question or self.worker:
+        if not question or self.worker or self.closing or self.campus_account.job:
             return
         if question == "/clear":
             self.clear_chat()
@@ -1457,6 +1571,7 @@ class Window(QWidget):
                 local=self.local,
                 recall=self.recall,
                 extract=self.extract,
+                read_only=read_only,
             )
         except ValueError as exc:
             self.status.setText(str(exc))
@@ -1472,6 +1587,10 @@ class Window(QWidget):
         self.starters.hide()
         self.fit_chrome()
         self.page.model = None if job.local else self.model
+        if self.page.access_card:
+            self.page.access_card.hide()
+            self.page.access_card.deleteLater()
+            self.page.access_card = None
         self.page.add_text(question, sender="我")
         self.status.setText("正在处理…")
         self.worker = TurnWorker(job)
@@ -1504,10 +1623,21 @@ class Window(QWidget):
                 self.page.progress()
             case Kind.PAYMENT:
                 self.open_payment(event.payment_ref)
-            case Kind.REVIEW:
-                self.status.setText("正在核对回答依据…")
-            case Kind.THINKING:
-                self.status.setText("正在思考…")
+            case Kind.REVIEW | Kind.THINKING:
+                if event.kind == Kind.THINKING:
+                    phase = "正在整理回答…" if self.page.steps else "正在思考…"
+                elif event.status:
+                    phase = (
+                        "正在整理核验结果…"
+                        if event.status in {"fallback", "evidence"}
+                        else "正在重新核对…"
+                    )
+                else:
+                    phase = "正在核对回答依据…"
+                self.show_phase(phase)
+                self.stop.setVisible(event.can_stop)
+                self.stop.setEnabled(event.can_stop)
+                self.send.setVisible(not event.can_stop)
             case Kind.CONFIRM:
                 if event.booking is not None:
                     self.review_booking(event.booking, event.request_id)
@@ -1596,7 +1726,7 @@ class Window(QWidget):
         for notice in task.notices:
             self.page.add_text(notice, sender="本机")
         if task.result.failed or task.result.local:
-            self.page.add_text(task.result.answer, sender="本机", error=task.result.failed)
+            self.page.add_text(task.result, sender="本机", error=task.result.failed)
             self.complete_turn()
             return
         # 生成与归档已经结束。剩余的是界面显示，不能再将其当作可取消的请求。
@@ -1605,7 +1735,7 @@ class Window(QWidget):
         self.skip.show()
         self.status.setText("正在显示回复…")
         self.model_state(False)
-        self.page.finish_answer(task.result.answer, self.complete_turn)
+        self.page.finish_answer(task.result, self.complete_turn)
 
     def complete_turn(self):
         task = self.worker
@@ -1625,7 +1755,11 @@ class Window(QWidget):
             )
         step = len(self.page.records) + 1
         self.page.records.append(f"第 {step} 条消息\n" + "\n".join(task.trace))
+        if task.result.access:
+            self.page.access_card = AccessCard(self, task.result)
+            self.page.feed.insertWidget(self.page.feed.count() - 1, self.page.access_card)
         self.busy(False)
+        self.refresh_identity()
         self.refresh()
         if self.notices.isVisible():
             self.notices.reload(keep_position=True)
@@ -1637,26 +1771,31 @@ class Window(QWidget):
         self.editor.setFocus()
 
     def closeEvent(self, event):
+        self.closing = True
+        self.campus_account.shutdown()
         self.booking_timer.stop()
         if self.payment_window:
             self.payment_window.reject()
-        self.notices.restore_timer.stop()
+        self.notices.timer.stop()
         self.sports.leave()
         self.shuttle.shutdown()
         if self.tray:
             self.tray.hide()
         if self.notices.active:
-            self.closing = True
             self.notices.stop(clear_session=False)
         if self.worker:
             self.page.show_all()
         if self.worker is not None:
-            self.closing = True
             self.worker.stop()
             self.page.discard_preview()
-            self.status.setText("正在结束本轮请求，完成后将关闭窗口…")
+            self.page.clear_progress()
+            self.stop.setEnabled(False)
+            self.status.setText("正在停止请求并关闭窗口…")
+            self.status.show()
             event.ignore()
         elif self.notices.active:
+            self.status.setText("正在结束公文通会话…")
+            self.status.show()
             event.ignore()
         else:
             self.organizer.close()

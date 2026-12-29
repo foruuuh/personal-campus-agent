@@ -155,6 +155,11 @@ class MemorySearch(MemorySchema):
     query: str = Field(min_length=1, max_length=240)
     scene: Scene | None = None
     use: list[Dimension] = Field(default_factory=list, max_length=5)
+    style_slots: list[Literal["order", "author", "length", "teaching"]] = Field(
+        default_factory=list,
+        max_length=4,
+        description="只需部分协作偏好时，按顺序、分工、篇幅、讲解方式取用。留空表示不限。",
+    )
 
 
 class PortraitPlan(MemorySchema):

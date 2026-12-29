@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from app.desktop.menus import Menu, PlainEdit
 from app.desktop.theme import ACCENT, MUTED, THEMES, glyph, label
-from app.services import StorageError
+from app.services import CampusSystem, StorageError
 
 
 class RecordTable(QTableWidget):
@@ -164,14 +164,53 @@ def confirm(parent, prompt, operation, *, local=False):
     return approved
 
 
+_SERVICE_TITLES = {
+    CampusSystem.NOTICES: ("公文通", "bell"),
+    CampusSystem.SPORTS: ("体育场馆", "basketball"),
+}
+_CONNECTION_TEXT = {
+    "guest": "未连接",
+    "saved": "待连接",
+    "restoring": "正在恢复",
+    "signing_in": "正在登录",
+    "verifying": "等待验证",
+    "connected": "已连接",
+    "expired": "已过期",
+    "offline": "连接失败",
+    "signing_out": "正在退出",
+}
+
+
 def fill_account_menu(menu, auth, choose):
-    """所有入口使用相同的账号状态与操作，展开菜单不触发校方请求。"""
+    """账号菜单只读本机状态，展开菜单不会触发连接。"""
     menu.clear()
+    menu.setMinimumWidth(258)
     try:
         state = auth.account_status()
+        services = {system: auth.status(system) for system in _SERVICE_TITLES}
     except StorageError:
         menu.addAction("无法读取账号状态").setEnabled(False)
         return
+    identity = state.label or "游客"
+    hint = _CONNECTION_TEXT[state.state.value] if state.label else ""
+    if state.connected:
+        hint = "保持登录" if state.persistent else "仅本次"
+    menu.item(identity, "user-circle", hint=hint).setEnabled(False)
+    menu.addSeparator()
+    for system, status in services.items():
+        title, symbol = _SERVICE_TITLES[system]
+        text = _CONNECTION_TEXT[status.state.value]
+        connect = not (state.busy or status.connected) and bool(
+            state.connected or state.label or status.recoverable
+        )
+        if connect and not status.recoverable:
+            text += " · 登录"
+        elif connect and status.state.value == "offline":
+            text += " · 重试连接"
+        entry = menu.item(title, symbol, hint=text)
+        entry.setEnabled(connect)
+        entry.triggered.connect(lambda _checked=False, target=system: choose(target))
+    menu.addSeparator()
     if state.busy:
         menu.addAction("校园服务处理中…").setEnabled(False)
         return
@@ -179,6 +218,7 @@ def fill_account_menu(menu, auth, choose):
     def item(title, action):
         symbols = {
             "login": "sign-in",
+            "restore": "arrow-clockwise",
             "switch": "arrows-clockwise",
             "logout": "sign-out",
             "forget": "user-minus",
@@ -188,11 +228,16 @@ def fill_account_menu(menu, auth, choose):
         entry.triggered.connect(lambda: choose(action))
 
     if not state.connected:
-        item("登录校园账号…", "login")
-    if state.connected or state.remembered:
+        if any(s.recoverable for s in services.values()):
+            item("恢复会话", "restore")
+            if any(s.state.value == "offline" for s in services.values()):
+                item("重新登录…", "login")
+        else:
+            item("登录校园账号…", "login")
+    if state.connected or state.label or state.remembered:
         item("切换账号…", "switch")
         menu.addSeparator()
-        if state.connected or not state.paused:
+        if state.connected or state.label:
             item("退出登录", "logout")
         item("退出并忘记账号…", "forget")
 

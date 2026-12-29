@@ -1,10 +1,10 @@
 """将独立的 Markdown 块排成桌面组件。原文始终归 ReplyRow 保存。"""
 
 import re
+from dataclasses import replace
 from datetime import datetime
+from html import escape
 
-from markdown_it import MarkdownIt
-from markdown_it.tree import SyntaxTreeNode
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.desktop.menus import selectable
-from app.desktop.cards import TaskToggle
+from app.desktop.cards import TASK_OPERATIONS, TaskToggle
 from app.desktop.activity import ToolDisclosure as ToolDisclosure
 from app.desktop.theme import (
     ACCENT,
@@ -32,9 +32,15 @@ from app.desktop.theme import (
     tip_text,
 )
 from app.services import StorageError
-from app.services.contracts import linked_guides
+from app.services.contracts import (
+    TASK_COLUMNS,
+    TaskPreview,
+    ViewSnapshot,
+    linked_guides,
+    parse_markdown,
+    table_rows,
+)
 
-_MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable("table")
 _LINK = re.compile(r"https://\S+")
 _ALIGN = Qt.AlignmentFlag
 
@@ -47,33 +53,32 @@ def _text(text, *, bold=False, color=INK, size=CHAT_FONT_PX):
     return item
 
 
-def _plain_cell(cell):
-    children = [c for c in cell.children[0].children if c.type != "text" or c.content]
-    if not children:
-        return "", False
-    if len(children) == 1:
-        value = children[0]
-        if value.type == "text":
-            return value.content, False
-        if value.type == "strong" and len(value.children) == 1 and value.children[0].type == "text":
-            return value.children[0].content, True
-    return None
-
-
-def _table(node, tasks):
-    # 复杂富文本和大型表格保留 Qt 原生 Markdown，不丢掉链接、代码或格式。
-    if len(node.children) != 2 or len(node.children[1].children) > 20:
-        return None
-    rows = []
-    for group in node.children:
-        for row in group.children:
-            if not 2 <= len(row.children) <= 5:
-                return None
-            cells = [_plain_cell(cell) for cell in row.children]
-            if None in cells:
-                return None
-            rows.append(cells)
-    return AnswerTable(rows, tasks)
+def task_view(text, steps):
+    """让表格勾选与下方卡片共用和后续序号操作相同的版本引用，不改变工具原始事件。"""
+    batches, by_ref = [], {}
+    latest = None
+    for i in range(len(steps) - 1, -1, -1):
+        event = steps[i]
+        if event.tool not in TASK_OPERATIONS:
+            continue
+        if event.tool != "list_tasks" or not isinstance(event.preview, TaskPreview):
+            break
+        if latest is None:
+            latest = i
+        batch = []
+        for item in event.preview.items:
+            ref = item.key, item.version
+            by_ref[ref] = item
+            batch.append((ref, item.title))
+        batches.append(batch)
+    if latest is None:
+        return steps, ()
+    # 单次查询的独立卡片自行截取可见行，多次查询只按展示的表格或列表定位。
+    view = ViewSnapshot.bind_queries(text, batches, preview_limit=len(by_ref))
+    ordered = tuple(by_ref[ref] for ref in view.items)
+    rendered = list(steps)
+    rendered[latest] = replace(steps[latest], preview=TaskPreview(ordered))
+    return rendered, ordered
 
 
 class AnswerTable(QFrame):
@@ -84,13 +89,7 @@ class AnswerTable(QFrame):
         grid.setSpacing(0)
         headers = [text for text, _ in rows[0]]
         for j, title in enumerate(headers):
-            units = (
-                1
-                if title in ("#", "序号", "优先级")
-                else 3
-                if title in ("待办", "待办事项", "任务", "任务名称")
-                else 2
-            )
+            units = 1 if title in ("#", "序号", "优先级") else 3 if title in TASK_COLUMNS else 2
             grid.setColumnStretch(j, units)
         for i, row in enumerate(rows):
             if i > 1:
@@ -112,10 +111,9 @@ class AnswerTable(QFrame):
                     pill.setAccessibleName("优先级" + value)
                     cell.addWidget(pill, 0, _ALIGN.AlignLeft | _ALIGN.AlignVCenter)
                 else:
-                    if title in ("待办", "待办事项", "任务", "任务名称"):
-                        matches = [t for t in tasks if t.title == value]
-                        if len(matches) == 1 and sum(row[j][0] == value for row in rows[1:]) == 1:
-                            cell.addWidget(TaskToggle(matches[0]))
+                    if title in TASK_COLUMNS:
+                        if i <= len(tasks) and tasks[i - 1].title == value:
+                            cell.addWidget(TaskToggle(tasks[i - 1]))
                         elif "优先级" in headers:
                             cell.addWidget(glyph("circle-fill", size=7))
                     cell.addWidget(_text(value, bold=bold or "时段" in title or title == "时间"), 1)
@@ -236,7 +234,7 @@ def _source(raw, items):
     return None
 
 
-def guide_footer(raw):
+def guide_footer(raw, *, candidate=False):
     guides = linked_guides(raw)
     if not guides:
         return None
@@ -245,6 +243,8 @@ def guide_footer(raw):
     layout.setContentsMargins(0, 2, 0, 2)
     layout.setSpacing(8)
     layout.addWidget(glyph("book-open", size=16), 0, _ALIGN.AlignTop)
+    if candidate:
+        layout.addWidget(label("候选资料", 13, MUTED), 0, _ALIGN.AlignTop)
     links = label("", size=13, color=MUTED)
     links.setTextFormat(Qt.TextFormat.RichText)
     links.setWordWrap(True)
@@ -252,9 +252,15 @@ def guide_footer(raw):
         Qt.TextInteractionFlag.LinksAccessibleByMouse
         | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
     )
-    tint_links(
-        links, "深大图书馆　" + "　".join(f'<a href="{g.url}">{g.title} ↗</a>' for g in guides)
-    )
+
+    def citation(guide):
+        note = "（入口）" if guide.kind == "entry" else ""
+        return (
+            f"{escape(guide.publisher)}　"
+            f'<a href="{escape(guide.url)}">{escape(guide.title)}{note} ↗</a>'
+        )
+
+    tint_links(links, "<br>".join(map(citation, guides)))
     links.linkActivated.connect(
         lambda url: QDesktopServices.openUrl(QUrl(url))
         if any(g.url == url for g in guides)
@@ -284,7 +290,7 @@ def reply_blocks(text, lookup=None, tasks=()):
             items = {i.url: i for i in lookup(_LINK.findall(text))}
         except (StorageError, ValueError):
             pass
-    root = SyntaxTreeNode(_MARKDOWN.parse(text))
+    root = parse_markdown(text)
     lines = text.split("\n")
     parts = []
     cursor = 0
@@ -295,7 +301,8 @@ def reply_blocks(text, lookup=None, tasks=()):
             raw = "\n".join(lines[start:end]).rstrip()
             component = None
             if child.type == "table":
-                component = _table(child, tasks)
+                if rows := table_rows(child):
+                    component = AnswerTable(rows, tasks)
             elif child.type == "paragraph" and (footer := guide_footer(raw)):
                 component = footer
             elif child.type == "blockquote" and len(child.children) == 1:

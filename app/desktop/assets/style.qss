@@ -62,6 +62,10 @@ QListWidget::item:enabled:selected { background:$selection; color:$accent; }
 QFrame#dateChip { background:transparent; }
 QFrame#quoteLine { background:$fill; min-width:3px; max-width:3px; border-radius:1px; }
 QFrame#answerTable, QFrame#noticeSource, QFrame#resultCard { background:$surface; border:1px solid $line; border-radius:14px; }
+QLabel#receiptStatus { background:$subtle; color:$muted; border-radius:8px; padding:2px 8px; }
+QLabel#receiptStatus[tone="success"] { background:$soft; color:$accent; }
+QLabel#receiptStatus[tone="pending"] { background:$guide; color:$warning; }
+QLabel#receiptStatus[tone="error"] { background:$danger_surface; color:$danger; }
 QFrame#answerHeader { background:$subtle; border-top-left-radius:11px; border-top-right-radius:11px; }
 QLabel#priorityHigh, QLabel#priorityMedium, QLabel#priorityLow { border-radius:9px; padding:2px 8px; }
 QLabel#priorityHigh { background:$soft; color:$accent; }
@@ -104,8 +108,8 @@ QMenu::icon { padding-left:7px; padding-right:4px; }
 QMenu::item:selected:enabled { background:$soft; color:$accent; }
 QMenu::item:disabled { color:$control; }
 QMenu::separator { height:1px; background:$line; margin:5px 7px; }
-/* Qt 自带提示框内边距，与菜单一起沿用浮层色和细描边。 */
-QToolTip { background:$surface; color:$ink; font-size:12px; padding:0 3px; border:1px solid $scroll; border-radius:8px; }
+/* Qt 自带文字边距，只补充提示框的左右留白。 */
+QToolTip { background:$tip; color:$tipText; font-size:12px; font-weight:400; padding:0 4px; border:none; border-radius:8px; }
 QDialog QPushButton { font-size:14px; padding:7px 12px; color:$ink; background:$surface; border:1px solid $line; }
 QDialog QPushButton:hover { color:$accent; background:$soft; }
 QDialog QPushButton:disabled { color:$control; background:$subtle; border-color:transparent; }
@@ -118,6 +122,22 @@ QDialog QPushButton#danger:hover { background:$danger_hover; }
 QDialog QPushButton#forget { border-color:transparent; background:transparent; color:$danger; }
 QDialog QPushButton#forget:hover { background:$danger_surface; }
 QDialog QPushButton#forget:disabled { color:$control; }
+QDialog#campusLogin { background:$surface; }
+QFrame#loginHeader {
+    background:qlineargradient(x1:0,y1:0,x2:1,y2:0.45,stop:0 $rail,stop:1 $soft);
+    border-bottom:1px solid $line;
+}
+QFrame#savedAccount { background:$rail; border:1px solid $line; border-radius:12px; }
+QFrame#loginOptions { background:$canvas; border-radius:10px; }
+QDialog#campusLogin QPushButton { min-height:40px; padding:0 12px; border-radius:10px; }
+QDialog#campusLogin QPushButton#primary { font-size:15px; font-weight:600; border:1px solid transparent; }
+QDialog#campusLogin QPushButton#primary:focus { border-color:$focus; }
+QDialog#campusLogin QPushButton#loginLink {
+    min-height:22px; font-size:13px; color:$accent; background:transparent;
+    border:1px solid transparent; border-radius:6px; padding:1px 6px;
+}
+QDialog#campusLogin QPushButton#loginLink:hover { background:$soft; }
+QDialog#campusLogin QPushButton#loginLink:focus { border-color:$focus; }
 QTableWidget#memories { border:1px solid $line; border-radius:14px; background:$surface; outline:none; font-size:14px; }
 QTableWidget#memories::item { padding:4px 10px; border-bottom:1px solid $line; }
 QTableWidget#memories::item:enabled:hover { background:$soft; color:$accent; }
@@ -178,7 +198,8 @@ QComboBox#shuttleChoice, QComboBox#noticeFilter { background:$subtle; border-col
 QComboBox#shuttleChoice:enabled:hover, QComboBox#noticeFilter:enabled:hover { background:$soft; border-color:$focus; }
 QComboBox#shuttleChoice:focus, QComboBox#noticeFilter:focus { border-color:$accent; }
 QComboBox#noticeFilter { font-size:13px; padding:6px 25px 6px 9px; }
-QLabel#accountStatus { background:$soft; color:$accent; font-size:13px; padding:8px; }
+QFrame#accountBanner { background:$soft; }
+QLabel#accountStatus { color:$accent; font-size:13px; padding:4px; }
 QPushButton#noticeAlert { background:$soft; border:0; border-radius:0; font-size:14px; color:$accent; padding:9px; }
 QPushButton#noticeAlert:hover { background:$selection; }
 QFrame#noticePanel { background:$surface; border:1px solid $line; border-radius:14px; }

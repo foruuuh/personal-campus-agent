@@ -2,17 +2,18 @@
 
 import re
 from concurrent.futures import Future, TimeoutError
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import StrEnum
 from threading import Lock
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.campus.identity import CampusAuthError, CampusSystem, Credentials, SavedLogin
+from app.campus.identity import CampusAuthError, CampusSystem, SessionExpired
 from app.campus.szu import BoardError, LoginRequired, NoticeInbox, SyncResult
 from app.campus.szu.recommend import new_alerts, recommendations
 from app.campus.szu.schemas import BOARD_HOME, DetailFetch
 from app.services.auth import AuthKind, CampusAuthService
+from app.services.access import request_access
 from app.services.contracts import InboxOptions
 from app.services.records import storage
 
@@ -25,7 +26,6 @@ class NoticeRequest:
     key: str | None = None
     refresh: bool = False
     reuse_only: bool = False
-    credentials: Credentials | SavedLogin | None = field(default=None, repr=False)
     forget: bool = False
     peek: bool = False
 
@@ -73,7 +73,7 @@ def _notice_client(cancelled):
 class NoticeService:
     def __init__(self, sessions, owner, auth: CampusAuthService):
         self._inbox = NoticeInbox(sessions, owner_id=owner)
-        self._session = auth.register(
+        self._session = auth.channel(
             CampusSystem.NOTICES, _notice_client, recoverable=(BoardError,)
         )
         self._session.listener = self._auth_event
@@ -93,6 +93,10 @@ class NoticeService:
         return self._session.paused
 
     @property
+    def connecting(self):
+        return self._session.connecting
+
+    @property
     def stopping(self):
         return self._session.stopping
 
@@ -107,11 +111,13 @@ class NoticeService:
             remembered=self._session.remembered,
         )
 
-    def should_restore(self, prefs):
-        return bool(prefs.interval and prefs.remembered and not self.active and not self.paused)
+    @storage
+    def should_restore(self, prefs=None):
+        return bool(not self.active and self._session.automatic)
 
+    @storage
     def needs_login(self, prefs):
-        return self._session.needs_credentials(prefs.remembered)
+        return self._session.needs_credentials()
 
     @property
     def interactive_login(self):
@@ -192,7 +198,7 @@ class NoticeService:
 
     @property
     def active(self):
-        return self.ready or self.busy or self.stopping
+        return self.ready or self.busy or self.stopping or self.connecting
 
     def _emit(self, kind, **kw):
         if listener := self.listener:
@@ -236,8 +242,10 @@ class NoticeService:
     def _result(self, req, future):
         try:
             result = future.result()
-        except CampusAuthError as exc:
+        except SessionExpired as exc:
             message, status = str(exc), DetailFetch.LOGIN_REQUIRED
+        except CampusAuthError as exc:
+            message, status = str(exc), DetailFetch.UNAVAILABLE
         except BoardError as exc:
             if self.ready:
                 self._emit(NoticeKind.RETRY, text=str(exc))
@@ -262,8 +270,6 @@ class NoticeService:
         return status
 
     def submit(self, req: NoticeRequest):
-        # 完成回调存活时间可能超过本次登录，避免让它捕获输入的账号密码。
-        credentials, req = req.credentials, replace(req, credentials=None)
         with self._lock:
             if self._closed or self.busy:
                 return None
@@ -274,7 +280,6 @@ class NoticeService:
             else:
                 pending = self._session.request(
                     lambda client: self._fetch(client, req),
-                    credentials=credentials,
                     interactive=self._interactive,
                     read_only=True,
                 )
@@ -306,7 +311,10 @@ class NoticeService:
                 future = None
         if future is None:
             try:
-                if not self.ready and (self.paused or not self._session.remembered):
+                if not self.ready and not self._session.automatic:
+                    if self.paused and self._session.recoverable:
+                        request_access(CampusSystem.NOTICES)
+                        return DetailFetch.UNAVAILABLE
                     return DetailFetch.LOGIN_REQUIRED
                 if key and not self._inbox.count(notice_ids=(key,)):
                     return DetailFetch.UNAVAILABLE
@@ -328,19 +336,30 @@ class NoticeService:
         if isinstance(result, SyncResult):
             return "部分栏目同步失败，结果可能不完整。" if result.failures else "已同步公文通。"
         if result == DetailFetch.LOGIN_REQUIRED:
-            return "当前没有有效登录，请在公文通中手动同步。以下为本地结果。"
+            request_access(CampusSystem.NOTICES)
+            return "公文通需要连接校园账号。以下为本地结果。"
         if result == DetailFetch.BUSY:
             return "公文通正在处理其他请求，以下为本地结果。"
         return "暂时未能同步，以下为已有的本地结果。"
 
     def fetch_detail(self, key, check):
-        return self._agent_request(key, check)
+        result = self._agent_request(key, check)
+        if result == DetailFetch.LOGIN_REQUIRED:
+            request_access(CampusSystem.NOTICES)
+        return result
 
     def stop(self, *, clear_session=True):
-        self._session.stop(clear_session=clear_session)
+        if not self._closed:
+            self._session.stop(clear_session=clear_session)
+
+    def retire(self):
+        self.listener = None
+        self._closed = True
 
     def close(self):
         with self._lock:
+            if self._closed:
+                return
             self.listener = None
             self._closed = True
         self._session.close()

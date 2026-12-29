@@ -9,9 +9,9 @@ from typing import Literal
 from pydantic import Field
 
 from app.core.budget import estimate
-from app.tool_registry import Tool
-from app.tool_result import Execution, Source, ToolResult
-from app.working_memory import (
+from app.tools.registry import Tool
+from app.tools.result import Execution, Source, ToolResult
+from app.runtime.working_memory import (
     Filters,
     NoticeFilters,
     NoticeFocus,
@@ -231,6 +231,7 @@ class NoticeTools:
         self.fetch_detail = fetch_detail
         self.sync_message = None
         self.local_list = ""
+        self.empty_lookup = False
         self.sources: dict[str, Source] = {}
         self.attempted: dict[str, DetailFetch] = {}
         self.shared_list: dict[str, InboxItem] = {}
@@ -285,14 +286,19 @@ class NoticeTools:
         self.turn.use_local_data()
         return {"message": self._refresh()}
 
-    def render(self, answer: str, citations: tuple[Source, ...] | None = None) -> str:
+    def render(
+        self, answer: str, citations: tuple[Source, ...] | None = None, *, cited_guide=False
+    ) -> str:
         for source in citations or ():
             if key := self.recalled.get(source.url):
                 self.turn.working.touched.add("notices")
                 self.turn.working.opened_notices.append(key)
         parts = [answer]
         if self.local_list:
-            parts.append(self.local_list)
+            # 公开指南足以回答时，附带查询的空收件箱不应让用户以为必须登录才能办事。
+            parts.append(
+                "本地公文通未找到匹配项。" if cited_guide and self.empty_lookup else self.local_list
+            )
         sources = self.sources.values() if citations is None else citations
         parts.extend(
             f"原文 · {source.title} {source.url}" for source in sources if source.url not in answer
@@ -309,6 +315,15 @@ class NoticeTools:
         self.turn.use_local_data()
         working = self.turn.working
         previous = working.current(NoticeFocus)
+        # 新工作区还没有同步过，直接查空表无法回答。一次提问只触发一次同步。
+        if (
+            self.refresh
+            and not args.refresh
+            and self.sync_message is None
+            and self.inbox.options().last_sync is None
+            and not self.inbox.count()
+        ):
+            args = args.model_copy(update={"refresh": True})
         result = search(self.inbox, args, self.turn.today, self._refresh, previous=previous)
         focus = result.focus
         if focus is None:
@@ -349,6 +364,7 @@ class NoticeTools:
             self.local_list += "\n\n" + result.text
         else:
             self.local_list = result.text
+            self.empty_lookup = not result.matched and not args.refresh
         if args.position and result.items:
             # 兼容直接打开某项。需要模型解释时仍须调用正文工具。
             body = self.inbox.cached_body(result.items[0].notice_id)

@@ -20,6 +20,7 @@ from app.services.notices import NoticeService
 from app.services.records import HistoryService, LongTermService, SessionService, storage
 from app.services.shuttle import CampusShuttle
 from app.services.sports import SportsService
+from app.services.workspaces import WorkspaceStore
 
 
 class LearningService:
@@ -29,6 +30,7 @@ class LearningService:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="memory")
         self._task = None
         self._last = 0
+        self._closed = False
 
     @property
     def pending_count(self):
@@ -49,7 +51,7 @@ class LearningService:
         self._background.cancel()
 
     def tick(self):
-        if self._task is None or self._task.done():
+        if not self._closed and (self._task is None or self._task.done()):
             self._task = self._pool.submit(self._consolidate)
 
     def _consolidate(self):
@@ -62,32 +64,59 @@ class LearningService:
             logging.getLogger("campus.trace").warning("本轮整理暂缓，下次自动重试。")
 
     def close(self):
+        self._closed = True
         self._background.cancel(close=True)
         self._pool.shutdown(wait=True, cancel_futures=True)
 
 
 class CampusService:
     def __init__(self, sessions, *, owner=1):
-        self.owner = owner
         self._sessions = sessions
+        self._closed = False
+        self._runs = {}
+        spaces = WorkspaceStore(sessions, owner)
+        self.auth = CampusAuthService(
+            sessions,
+            owner,
+            workspaces=spaces,
+            on_change=self._select_workspace,
+            idle=lambda: not self._closed and not self._runs,
+        )
+        # 账号变更和新一轮对话的启动共享一把锁。网络调用期间不持锁。
+        self._lifecycle = Condition(self.auth._lock)
+        self._select_workspace(spaces.current())
+
+    def _select_workspace(self, owner):
+        with self._lifecycle:
+            if self._closed or owner == getattr(self, "owner", None):
+                return
+            previous = getattr(self, "learning", None)
+            if previous:
+                self.notices.retire()
+                self.sports.retire()
+                self.shuttle.close()
+            self._bind(owner)
+        if previous:
+            previous.close()
+
+    def _bind(self, owner):
+        sessions = self._sessions
+        self.owner = owner
         self._history = History(sessions, owner_id=owner)
         self.history = HistoryService(self._history)
         self._background = BackgroundMemory(sessions, owner)
         store = MemoryStore(sessions, owner)
         self.learning = LearningService(self._background, store)
         self.long_term = LongTermService(store)
-        self.auth = CampusAuthService(sessions, owner)
         self.notices = NoticeService(sessions, owner, self.auth)
         self.shuttle = CampusShuttle()
         self.sports = SportsService(self.auth, sessions, owner)
-        self._closed = False
-        self._runs = {}
-        self._lifecycle = Condition()
 
     def session(self, scope=INDEPENDENT, *, temporary=False, personal_mode=True):
-        if self._closed:
-            raise RuntimeError("服务已关闭。")
-        return SessionService(self, scope, temporary=temporary, personal_mode=personal_mode)
+        with self._lifecycle:
+            if self._closed:
+                raise RuntimeError("服务已关闭。")
+            return SessionService(self, scope, temporary=temporary, personal_mode=personal_mode)
 
     @contextmanager
     def _active_turn(self, session, job):
@@ -95,6 +124,8 @@ class CampusService:
         with self._lifecycle:
             if self._closed:
                 error = "服务已关闭。"
+            elif self.auth.changing or session._history is not self._history:
+                error = "校园账号已变更或正在切换，请在当前工作区重新提问。"
             elif session in self._runs:
                 error = "当前会话还有一轮请求未结束。"
             else:

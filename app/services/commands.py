@@ -9,10 +9,10 @@ from app.db.portrait import BASIS, CATEGORIES, SCENES, display
 from app.knowledge.tools import local_search
 from app.memory import MemoryManager
 from app.memory.dates import parse_day
-from app.task_tools import task_list
+from app.tools.tasks import task_list
 
 HELP = """本地命令
-/knowledge 关键词               查图书馆入馆、读者证、咨询和借还书指南
+/knowledge 关键词               查深大办事指南，如校园卡、成绩复查、奖学金
 /notices [讲座] [本周] [未读] [推荐] [关键词]    在本机查询公文通
 /tasks [今天|本周|含已完成]      查看当前范围的已确认任务，默认列出未完成任务
 /portrait                       查看动态画像与依据数量

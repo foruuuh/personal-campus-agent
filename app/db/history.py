@@ -154,6 +154,7 @@ class History:
         answer: str,
         *,
         interaction_id: str | None = None,
+        operation_ids: tuple[str, ...] = (),
         epoch: int | None = None,
         scope: ChatScope | None = None,
         allow_context: bool | None = None,
@@ -233,10 +234,12 @@ class History:
                 ):
                     item.turn_id = turn.id
                     item.origin = "chat"
-                revisions = db.scalars(
-                    select(TaskRevision).where(TaskRevision.interaction_id == interaction_id)
-                )
-                for revision in revisions:
+                # 同轮可有多个已确认批次。按本机操作顺序给整轮分配唯一序号，
+                # 批内相对顺序保留，来源与重放仍按独立 operation_id 核对。
+                keys = (interaction_id, *operation_ids)
+                revisions = db.scalars(select(TaskRevision).where(TaskRevision.interaction_id.in_(keys)))
+                ordered = sorted(revisions, key=lambda rev: (keys.index(rev.interaction_id), rev.batch_index))
+                for index, revision in enumerate(ordered):
                     task = db.get(TaskRow, revision.task_id)
                     if (
                         task.owner_id != self.owner_id
@@ -247,6 +250,7 @@ class History:
                     ):
                         raise ValueError("任务变更与当前会话不符")
                     db.flush()
+                    revision.batch_index = index
                     revision.turn_id = turn.id
                     revision.archived_at = turn.created_at
                     # 归档必须尊重会话层的决定，否则重启后写入任务的那轮又会消失。

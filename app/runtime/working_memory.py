@@ -1,15 +1,14 @@
 """一次对话的查询上下文。筛选值和有序引用只在本机使用，绝不回放工具原文。"""
 
-import re
 from dataclasses import dataclass, field
-from itertools import pairwise
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
 from app.campus.szu.sports.models import SportsQuery
 from app.db.history import ChatScope
 from app.db.tasks import Priority, TaskDraft
+from app.runtime.view_snapshot import TASK_PREVIEW_LIMIT, TaskRef, ViewSnapshot, numbered_order
 
 
 @dataclass(frozen=True)
@@ -28,9 +27,6 @@ class PausedTasks:
 
     drafts: tuple[TaskDraft, ...]
     edits: tuple[TaskEdit, ...] = ()
-
-
-type TaskRef = tuple[int, int]  # 任务 ID 与预览时的版本
 
 
 @dataclass(frozen=True)
@@ -96,12 +92,17 @@ class QueryFocus(Filters):
 class TaskFocus(QueryFocus):
     tool: Literal["list_tasks"] = "list_tasks"
     filters: TaskFilters
-    items: tuple[TaskRef, ...]  # 按展示顺序保存任务编号及版本
+    # SavedQuery 旧格式使用 items，仍按原顺序恢复。
+    snapshot: ViewSnapshot = Field(validation_alias=AliasChoices("snapshot", "items"))
     operation: Literal["list", "add", "update", "delete"] = "list"
     last_changed: TaskRef | None = None  # 近期改动可能不在上次清单中
     # 查询目的由模型给出，只用于衔接对话，不表示已执行、已授权或已进入确认流程。
     purpose: Literal["read", "delete", "update"] | None = None  # 本机快捷清单无模型调用
     interrupted: bool = False
+
+    @property
+    def items(self) -> tuple[TaskRef, ...]:
+        return self.snapshot.items
 
     @property
     def displayed(self) -> tuple[TaskRef, ...]:
@@ -230,9 +231,9 @@ class TopicMemory(Filters):
         )
 
     def select(self, context, topics, terms, *, recent, standalone=False):
-        """按名称、同话题近邻和列表来源联合检索。领域预测只作提示，不决定可用工具。"""
+        """先按调用方选定的话题缩小范围，再检索同名对象和列表来源。"""
         last = context.digest.covered + len(context)
-        available = {k: ns for k, ns in self.turns.items() if ns}
+        available = {k: ns for k, ns in self.turns.items() if ns and k in topics}
         by_number = {i for ns in available.values() for i in ns}
         selected = set()
         for term in terms:
@@ -243,22 +244,19 @@ class TopicMemory(Filters):
                 if any(term.casefold() in text.casefold() for text in (pair.question, pair.answer)):
                     selected.add(n)
                     break
-        named = {k for k, ns in available.items() if selected.intersection(ns)}
         if standalone:
             # 独立问题只补同名对象和紧邻的同领域记录，避免把无关话题带回来。
             if any(last in available.get(k, ()) for k in topics):
                 selected.add(last)
-        else:
-            for k in topics:
-                if k not in named:
-                    selected.update(available.get(k, ())[-1 if recent else 0 :])
-            if recent and not selected and last:
-                selected.add(last)
+        elif not terms:
+            for ns in available.values():
+                selected.update(ns[-1:] if recent else ns)
         matched = {k for k, ns in available.items() if selected.intersection(ns)}
         if "notices" in matched and self.notice_list_turn and not standalone:
             # 序号的意义来自原列表，最近一次只打开过其中一条时仍保留列表。
             selected.add(self.notice_list_turn)
-        return tuple(dict.fromkeys((*topics, *sorted(matched)))), selected or None
+        # 空集合表示无匹配。None 在短期记忆中代表不筛选，不能用作未命中结果。
+        return tuple(dict.fromkeys(topics)), selected
 
 
 class SavedQuery(Filters):
@@ -319,20 +317,6 @@ class QueryReference(Filters):
         return previous.filters, items
 
 
-def numbered_order(answer: str, labels: tuple[str, ...]) -> tuple[int, ...] | None:
-    """编号优先于引言的提及顺序。None 表示没有编号，空元组表示无法可靠定位。"""
-    lines = re.findall(r"(?m)^\s*([0-9]{1,3})[.、)）]\s*(.+)$", answer.replace("**", ""))
-    if not lines:
-        return None
-    order = []
-    for number, line in lines:
-        matches = [i for i, label in enumerate(labels) if label in line]
-        if len(matches) != 1 or int(number) != len(order) + 1 or matches[0] in order:
-            return ()
-        order.append(matches[0])
-    return tuple(order)
-
-
 @dataclass
 class WorkingMemory:
     """每轮独立暂存，只有回复成功才提交。授权、正文和模型回答都不在快照中。"""
@@ -345,6 +329,9 @@ class WorkingMemory:
     secondary: Focus | None = None
     secondary_labels: tuple[str, ...] = ()
     labels: tuple[str, ...] = ()
+    task_preview: bool = False
+    # 只在此轮暂存实际授权展示的查询行。不能据此执行本轮的序号操作。
+    _task_queries: list[tuple[TaskFocus, tuple[str, ...]]] = field(default_factory=list, repr=False)
     recalled_notices: tuple[str, ...] = ()
     opened_notices: list[str] = field(default_factory=list)
     deferred: bool = False  # 本轮刚展示了待办选择或暂缓了操作
@@ -358,6 +345,10 @@ class WorkingMemory:
                 return focus
         return None
 
+    def shown_tasks(self) -> TaskFocus | None:
+        """用户的序号指向上次展示，不能被本轮内部重查改变。"""
+        return next((f for f in (self.previous, self.related) if isinstance(f, TaskFocus)), None)
+
     def clear(self):
         self.topics = TopicMemory()
         self.touched.clear()
@@ -365,6 +356,8 @@ class WorkingMemory:
         self.opened_notices.clear()
         self.previous = self.related = self.pending = self.secondary = None
         self.labels = self.secondary_labels = ()
+        self.task_preview = False
+        self._task_queries.clear()
 
     def record(
         self,
@@ -377,7 +370,20 @@ class WorkingMemory:
             self.clear()
             return
         self.touched.add("tasks" if isinstance(focus, TaskFocus) else "notices")
+        if isinstance(focus, TaskFocus):
+            if request and focus.operation == "list" and len(focus.items) == len(labels):
+                # 先保存本次查询真正返回的行。按旧序号点开一条时，下面会恢复旧表的其他行。
+                self._task_queries.append((focus, labels))
+            else:
+                # 写入回执或本机重选会取代此前的查询结果。
+                self._task_queries.clear()
         previous = self.current(type(focus))
+        if (
+            isinstance(focus, TaskFocus)
+            and request
+            and (request.position is not None or request.mode == "shown")
+        ):
+            previous = self.shown_tasks()
         if isinstance(focus, TaskFocus) and previous and focus.operation == "list":
             focus = focus.model_copy(update={"last_changed": previous.last_changed})
         if isinstance(focus, TaskFocus) and focus.operation == "add" and len(focus.items) == 1:
@@ -391,16 +397,20 @@ class WorkingMemory:
             if position and len(focus.items) == 1:
                 items = list(previous.items)
                 items[position - 1] = focus.items[0]
-                focus = focus.model_copy(update={"items": tuple(items), "selected": position})
+                replacement = (
+                    {"snapshot": ViewSnapshot(tuple(items))}
+                    if isinstance(focus, TaskFocus)
+                    else {"items": tuple(items)}
+                )
+                focus = focus.model_copy(update={**replacement, "selected": position})
                 labels = ()
         # 本地渲染的顺序已确定。模型编排的多项结果等最终答案返回后再核对。
         self.pending, self.labels = focus, labels
 
     def record_change(self, updated: TaskRef) -> TaskFocus:
         """更新已展示清单中的版本和选中项，不用一条写入回执替换整张清单。"""
-        previous = next(
-            (f for f in (self.previous, self.related) if isinstance(f, TaskFocus)), None
-        )
+        current = self.current(TaskFocus)
+        previous = current if current and current.operation == "update" else self.shown_tasks()
         items = list(previous.items) if previous and previous.items else [updated]
         selected = None
         for index, (key, _) in enumerate(items):
@@ -410,7 +420,7 @@ class WorkingMemory:
                 break
         changed = TaskFocus(
             filters=previous.filters if previous and previous.items else TaskFilters(),
-            items=tuple(items),
+            snapshot=ViewSnapshot(tuple(items)),
             selected=selected,
             last_changed=updated,
             operation="update",
@@ -422,19 +432,36 @@ class WorkingMemory:
         self.secondary = self._ordered(self.secondary, self.secondary_labels, answer)
         return self._ordered(self.pending, self.labels, answer)
 
-    @staticmethod
-    def _ordered(focus, labels, answer):
-        if focus is None or not labels or len(focus.items) <= 1:
+    def _ordered(self, focus, labels, answer):
+        if isinstance(focus, TaskFocus) and len(self._task_queries) > 1:
+            batches = [zip(f.items, names, strict=True) for f, names in self._task_queries]
+            view = ViewSnapshot.bind_queries(answer, batches)
+            # 分开查的几项不能继承最后一项的标题筛选、选中序号或独有的操作意图。
+            filters = {
+                key: value
+                for key, value in focus.filters.model_dump(exclude_defaults=True).items()
+                if all(getattr(f.filters, key) == value for f, _ in self._task_queries)
+            }
+            purposes = {f.purpose for f, _ in self._task_queries}
+            return focus.model_copy(
+                update={
+                    "snapshot": view,
+                    "selected": None,
+                    "filters": TaskFilters(**filters),
+                    "purpose": focus.purpose if len(purposes) == 1 else "read",
+                }
+            )
+        if focus is None or not labels:
             return focus
-        order = numbered_order(answer, labels)
-        if order is not None:
-            return focus.model_copy(update={"items": tuple(focus.items[i] for i in order)})
-        # 只接受可唯一对应到原对象的标题。无法核对时仍可按条件重查，禁止按序号猜。
-        hits = [(answer.find(label), i) for i, label in enumerate(labels) if label in answer]
-        hits.sort()
-        if any(a + len(labels[i]) > b for (a, i), (b, _) in pairwise(hits)):
-            hits = []
-        return focus.model_copy(update={"items": tuple(focus.items[i] for _, i in hits)})
+        if isinstance(focus, TaskFocus):
+            view = focus.snapshot.bind(
+                answer, labels, preview_limit=TASK_PREVIEW_LIMIT if self.task_preview else 0
+            )
+            return focus.model_copy(update={"snapshot": view})
+        if len(focus.items) <= 1:
+            return focus
+        order = numbered_order(answer, labels, offset=focus.offset)
+        return focus.model_copy(update={"items": tuple(focus.items[i] for i in order)})
 
     def instruction(self, tools, *, include_related=True, topics=()) -> str:
         hints = []

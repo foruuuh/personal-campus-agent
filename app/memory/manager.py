@@ -30,7 +30,7 @@ from app.memory.background import BackgroundMemory, LearningJob
 from app.memory.schemas import PROFILE_FIELDS, ProfileMemory, StudyPreferences
 from app.memory.short_term import Digest, ShortTermMemory
 from app.memory.store import MemoryItem, MemoryStore
-from app.working_memory import (
+from app.runtime.working_memory import (
     Focus,
     PausedTasks,
     PendingAction,
@@ -94,6 +94,7 @@ class MemoryManager:
         )
         self.pending_learning: LearningJob | None = None
         self.allow_context = True
+        self.scope = INDEPENDENT
         self.bind_scope(scope)
         self._epoch: int | None = None
         self._source = ContextVar[WriteSource | None]("confirmed_write", default=None)
@@ -107,9 +108,29 @@ class MemoryManager:
         self.pending_action: PendingAction | None = None
         self.pending_is_latest = False
 
+    def _owns_chat(self, db: Session, chat_id: str, scope: ChatScope) -> bool:
+        chat = db.get(ChatSession, chat_id)
+        return (
+            chat is not None
+            and chat.owner_id == self._user_id
+            and chat_scope(db, self._user_id, chat_id) == scope
+        )
+
     def bind_scope(self, scope: ChatScope) -> None:
         self._reset_references()
-        self.scope = INDEPENDENT if self.temporary else scope
+        self.pending_learning = None
+        target = INDEPENDENT if self.temporary else scope
+        if self.scope != target:
+            # 原会话在数据库中已归入该专题时可保留原问答。其余切换必须隔离。
+            chat_id = self.context.chat_id
+            if chat_id and self._sessions:
+                with self._transaction() as db:
+                    same_chat = self._owns_chat(db, chat_id, target)
+            else:
+                same_chat = False
+            if not same_chat:
+                self.context.clear()
+        self.scope = target
         self.board = (
             None
             if self.scope.independent or self._sessions is None
@@ -126,10 +147,10 @@ class MemoryManager:
         if self._sessions and not self.temporary:
             with self._transaction() as db:
                 epoch = claims.context_epoch(db, self._user_id)
-                if self.context.chat_id:
-                    chat = db.get(ChatSession, self.context.chat_id)
-                    if not chat or chat.owner_id != self._user_id:
-                        self.clear_short_term()
+                if self.context.chat_id and not self._owns_chat(
+                    db, self.context.chat_id, self.scope
+                ):
+                    self.clear_short_term()
         else:
             epoch = 0
         if self._epoch != epoch:
@@ -176,7 +197,9 @@ class MemoryManager:
             if saved.final_answer:
                 self.context.history[-1].answer = saved.final_answer
 
-    def archive_turn(self, history, chat_id, question, answer, *, interaction_id, epoch, notify):
+    def archive_turn(
+        self, history, chat_id, question, answer, *, interaction_id, epoch, notify, operation_ids=()
+    ):
         """只有已落库的问答可交给桌面后台学习，归档失败即丢弃。"""
         job, self.pending_learning = self.pending_learning, None
         saved = history.append(
@@ -184,6 +207,7 @@ class MemoryManager:
             question,
             answer,
             interaction_id=interaction_id,
+            operation_ids=operation_ids,
             epoch=epoch,
             scope=self.scope,
             allow_context=self.allow_context,

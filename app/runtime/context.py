@@ -2,12 +2,12 @@
 
 from pydantic import Field
 
-from app.knowledge.catalog import linked_guides, without_footer
+from app.knowledge.catalog import CATALOG, linked_guides, without_footer
 from app.memory import portrait
 from app.memory.schemas import MemorySchema, ProfileText
 from app.memory.tools import MemoryTurn
-from app.tool_registry import Tool
-from app.working_memory import HistoryTopic, NoticeFocus, TopicMemory
+from app.runtime.working_memory import HistoryTopic, NoticeFocus, TopicMemory
+from app.tools.registry import Tool
 
 
 class OperationQuery(MemorySchema):
@@ -77,10 +77,13 @@ class ContextManager:
         )
         if turn.tools.is_available("search_campus_guides"):
             instruction += (
-                "深大图书馆办事用 search_campus_guides 核对。结合上文查适用的身份、校区和事项。"
-                "只答所问，区分一般办理时限和个人实际状态。有差异看专项规定、日期和适用范围。"
-                "联系方式按对应岗位列出的号码、分机和邮箱原样给出。"
-                "本机会自动附上来源，正文无需列来源或编号。"
+                "\n深大办事实务用 search_campus_guides 核实。概览和对比用 overview=true，"
+                "按用户提出的主题或人群合为一批 query 和 aspects。用简短检索词，避免把猜测的手续加进问题。"
+                "先看 coverage 和原文，足以回答用户所问就综合作答。重要缺口才用 within 集中补读，避免换词反复查同一事。"
+                "按用户要做的事取舍。默认用约 200 字给出简短行动清单，先列必办步骤，再分对象说关键差异，要求详细时再展开。"
+                "材料紧跟适用条件和办理环节，任选写清‘或’。只在需要时展开分支细则、联系方式和例外。"
+                "以原文的学校、校区、学院、身份、学年为准，往期安排注明年份，entry 仅指路。"
+                "假设身份只用于本题。只回答查实的部分，未覆盖的要点说明缺口。公开指南不能证明个人记录。链接由本机附上。"
             )
         if turn.tools.is_available("book_sports_venue"):
             instruction += (
@@ -131,7 +134,7 @@ class ContextManager:
             before_last=before_last,
             today=today,
         )
-        # 仅给复核器重读紧邻一轮的引用，不把历史网页片段塞入每次聊天请求。
+        # 只有可见的紧邻一轮引用可用于定向补读。上一轮原文不作为本轮证据。
         if (
             include_history
             and turn.tools.is_available("search_campus_guides")
@@ -140,12 +143,24 @@ class ContextManager:
         ):
             footer = prompt[-2]["content"].rpartition("\n\n")[-1]
             self.previous_guides = tuple(g.code for g in linked_guides(footer))
+            if self.previous_guides:
+                turn.tools.evidence.previous_codes = self.previous_guides
+                references = "、".join(f"{c}《{CATALOG[c].title}》" for c in self.previous_guides)
+                prompt = list(prompt)
+                prompt[-2] = {
+                    **prompt[-2],
+                    "content": without_footer(prompt[-2]["content"])
+                    + "\n上轮引用清单（相关追问可用 within 重新查证）"
+                    + references,
+                }
         return [
             {**m, "content": without_footer(m["content"])} if m["role"] == "assistant" else m
             for m in prompt
         ]
 
-    def finish(self, answer: str) -> str:
+    def finish(self, answer: str, *, displayed: str | None = None) -> str:
+        # 回执内的编号只用于展示该操作，不能改变独立查询的列表顺序。
+        shown = answer if displayed is None else displayed
         turn = self.turn
         current = turn.permissions.current()
         previous = turn.working.previous
@@ -153,7 +168,7 @@ class ContextManager:
         if self.memory.personal_mode and current and turn.use_history and self.memory.allow_context:
             # 仅提交本轮真实操作，未触及的话题保留原引用，切换话题不等同于清空。
             if turn.working.pending:
-                self.memory.focus = turn.working.finish(answer)
+                self.memory.focus = turn.working.finish(shown)
                 self.memory.related = turn.working.secondary
             else:
                 self.memory.focus, self.memory.related = previous, turn.working.related
@@ -180,7 +195,7 @@ class ContextManager:
             return answer
         self.memory.topics = TopicMemory()
         if current and turn.use_history and turn.working.pending:
-            self.memory.focus = turn.working.finish(answer)
+            self.memory.focus = turn.working.finish(shown)
             self.memory.related = turn.working.secondary
         elif (
             current
