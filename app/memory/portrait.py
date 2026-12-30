@@ -11,15 +11,21 @@ from app.memory.retrieval import retrieve
 logger = logging.getLogger("campus.trace")
 
 
-def memory_rows(turn, query, plan, budget):
-    """核心注入与按需检索共用权限、作用域、预算和资料版本校验。"""
+def _eligible(turn):
+    """画像索引和实际内容使用同一份权限、作用域和版本快照。"""
     memory = turn.memory
     if not turn.can_personalize or not memory.long_term or not turn.permissions.current():
         return []
-
     eligible = memory.long_term.candidates(memory.scope.topic_id, turn.epoch)
     active = memory.long_term.core_fields(turn.today, turn.epoch)
-    eligible = [i for i in eligible if i.kind != "claim" or i.slot in active]
+    return [i for i in eligible if i.kind != "claim" or i.slot in active]
+
+
+def memory_rows(turn, query, plan, budget):
+    return _rows(turn, query, plan, budget, _eligible(turn))
+
+
+def _rows(turn, query, plan, budget, eligible):
     entries = retrieve(eligible, query, plan, exclude=turn.recall_exclusions())
     data, notes = [], []
     for item in entries:
@@ -53,19 +59,59 @@ def memory_rows(turn, query, plan, budget):
     return data
 
 
+def _catalog(turn, eligible):
+    """只提示有哪些维度可查。兴趣、习惯的具体内容由模型按本次任务决定是否读取。"""
+    if not (
+        turn.memory.personal_mode
+        and turn.memory.allow_context
+        and turn.use_history
+        and turn.tools.is_available("search_memories")
+    ):
+        return ""
+    fields = {
+        (item.category, item.scene)
+        for item in eligible
+        if item.kind == "portrait" and item.access in {"adapt", "ask"}
+    }
+    # 只用本机枚举名，用户输入与原话不进入系统提示。
+    hints = []
+    for category, name in CATEGORIES.items():
+        scenes = [scene for scene in SCENES if (category, scene) in fields]
+        if scenes:
+            hints.append(
+                f"{name}({category})" + ("·" + "/".join(scenes) if category == "preference" else "")
+            )
+    if not hints:
+        return ""
+    return (
+        "\n可检索的画像维度："
+        + "、".join(hints)
+        + "。若会影响选择或表达，可用 search_memories 按需查询。仅凭维度无法推断内容。"
+    )
+
+
 def personalize(turn, messages):
     budget = min(
         850,
         turn.memory.context.budget.available - request_cost(messages, turn.tools.schemas()) - 200,
     )
-    data = memory_rows(turn, turn.question, None, budget)
-    if not data:
+    eligible = _eligible(turn)
+    if not eligible:
+        return messages
+    data = _rows(turn, turn.question, None, budget, eligible)
+    catalog = _catalog(turn, eligible)
+    if estimate(catalog) + (estimate(data) if data else 0) > budget:
+        catalog = ""
+    if not (data or catalog) or not turn.permissions.current():
         return messages
     system = {
         **messages[0],
         "content": messages[0]["content"]
+        + catalog
         + "\n按相关性参考画像，以当前请求为准。标为推断的偏好可用于调整回答方式，不能当作已确认事实。",
     }
+    if not data:
+        return [system, *messages[1:]]
     user = {
         **messages[-1],
         "content": "核心记忆（仅在相关场景参考）\n"

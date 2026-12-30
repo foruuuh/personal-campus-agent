@@ -15,10 +15,12 @@ from app.memory.background import LearningJob, LearningSource
 from app.memory.intent import skip_extraction
 from app.memory.tools import MemoryTurn
 from app.runtime.agent import CampusAgent
-from app.runtime.context import ContextManager
+from app.runtime.context import ContextManager, campus_now
 from app.runtime.output import OUTPUT_GUIDE, OutputPolicy
+from app.runtime.presentation import with_overview
 from app.runtime.review.checks import AnswerReview
 from app.runtime.state import RunState
+from app.tools.executor import MAX_CALLS_PER_ROUND
 from app.tools.tasks import ReviewTasks, TaskTurn
 
 
@@ -72,7 +74,9 @@ def create_agent(
         state = turn.tools.run
         turn.tools.on_event = on_event
         turn.permissions.request_confirmation = request_confirmation
-        context = ContextManager(turn, auto_recall=auto_recall)
+        # 本机日期与待办和历史归档一致。校园服务按深圳时间运行，两次模型请求共享同一时刻。
+        now = campus_now()
+        context = ContextManager(turn, auto_recall=auto_recall, now=now)
         tasks = TaskTurn(turn, review_tasks) if memory.board else None
         notice_tools = register_notice_tool(turn, refresh_notices, fetch_notice_detail)
         if not memory.temporary:
@@ -120,20 +124,33 @@ def create_agent(
                     )
                 return extra
 
+            # 只读请求同样可能声称查到了实时数据。写权限与核验需求相互独立。
+            verify_context = (
+                state.read_only or context.follows_query or bool(context.previous_guides)
+            )
             review = AnswerReview(
                 turn.tools,
                 prompt,
                 turn.today,
-                required=(personal and turn.tools.has_change_tools)
-                or bool(context.previous_guides),
+                required=verify_context or (personal and turn.tools.has_change_tools),
+                now=now,
                 evidence=evidence,
                 default_notice_position=notice_tools.default_position if notice_tools else None,
             )
 
             if not memory.temporary:
-                prompt[0] = {**prompt[0], "content": prompt[0]["content"] + OUTPUT_GUIDE}
+                prompt[0] = {
+                    **prompt[0],
+                    "content": prompt[0]["content"]
+                    + OUTPUT_GUIDE
+                    + f"一次最多调用 {MAX_CALLS_PER_ROUND} 个工具，可以分批查询。",
+                }
                 turn.tools.output = OutputPolicy(
-                    review=review, allow_chat=not bool(context.previous_guides), brief=review.brief
+                    review=review,
+                    allow_chat=not verify_context,
+                    brief=review.brief,
+                    enrich=with_overview,
+                    on_overflow=review.observed_answer,
                 )
 
             if on_delta is None:

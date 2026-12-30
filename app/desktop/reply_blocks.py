@@ -4,7 +4,9 @@ import re
 from dataclasses import replace
 from datetime import datetime
 from html import escape
+from unicodedata import category, east_asian_width
 
+from markdown_it import MarkdownIt
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -43,6 +45,50 @@ from app.services.contracts import (
 
 _LINK = re.compile(r"https://\S+")
 _ALIGN = Qt.AlignmentFlag
+
+
+def _mark_boundary(state, silent):
+    """让 markdown-it 跳过代码、转义符和链接地址，只记录普通行内强调符的边界。"""
+    i, raw = state.pos, state.src
+    if silent or not i or not raw.startswith("**", i) or i + 2 >= len(raw):
+        return False
+    if raw != state.env["source"]:
+        return False  # 图片替代文本等嵌套片段有独立偏移
+    for side, outside in ((i - 1, i + 2), (i + 2, i - 1)):
+        if (
+            category(raw[side]).startswith("P")
+            and raw[side] != "*"
+            and raw[outside].isalnum()
+            and any(east_asian_width(raw[j]) in ("W", "F") for j in (side, outside))
+        ):
+            state.env["edges"].add(i if side < i else i + 2)
+    return False  # 仍由标准解析器消费标记
+
+
+_INLINE = MarkdownIt("commonmark", {"html": False})
+_INLINE.inline.ruler.before("emphasis", "cjk_boundary", _mark_boundary)
+
+
+def display_markdown(text):
+    """兼容「**理由：**你」等无空格边界，解析后移去临时分隔符，复制不带隐形字符。"""
+    if "**" not in text:
+        return text, ""
+    marker = "\u2060"
+    while marker in text:
+        marker += "\u2060"
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    spans = {n.map for n in parse_markdown(text).walk() if n.type == "inline" and n.map}
+    for start, end in spans:
+        raw = "\n".join(lines[start:end])
+        if "**" not in raw:
+            continue
+        edges = set()
+        _INLINE.parseInline(raw, {"source": raw, "edges": edges})
+        if edges:
+            visible = "".join((marker if i in edges else "") + c for i, c in enumerate(raw))
+            lines[start:end] = visible.split("\n")
+    visible = "\n".join(lines)
+    return visible, marker if visible != text else ""
 
 
 def _text(text, *, bold=False, color=INK, size=CHAT_FONT_PX):
@@ -290,7 +336,12 @@ def reply_blocks(text, lookup=None, tasks=()):
             items = {i.url: i for i in lookup(_LINK.findall(text))}
         except (StorageError, ValueError):
             pass
-    root = parse_markdown(text)
+    visible, marker = display_markdown(text)
+    root = parse_markdown(visible)
+    if marker:
+        for node in root.walk():
+            if node.type == "text" and marker in node.content:
+                node.token.content = node.content.replace(marker, "")
     lines = text.split("\n")
     parts = []
     cursor = 0

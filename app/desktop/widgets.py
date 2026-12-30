@@ -33,7 +33,8 @@ from app.desktop.menus import Menu, PlainEdit, TextBrowser, append_draft, select
 from app.desktop.overview import Welcome
 from app.desktop.activity import LiveActivity, fade
 from app.desktop.cards import ReceiptCard, result_cards, TaskToggle
-from app.desktop.reply_blocks import NoticeCard, task_view
+from app.desktop.choices import Followups
+from app.desktop.reply_blocks import NoticeCard, display_markdown, task_view
 from app.services.contracts import GuidePreview, Result, SportsPreview
 from app.desktop.reply_blocks import AnswerTable, ToolDisclosure, guide_footer, reply_blocks
 from app.desktop.schedule import ScheduleCard, parse_schedule, scheduled_sport
@@ -199,8 +200,9 @@ class RichAnswer(TextBrowser):
     def render(self, text):
         self.pulse.stop()
         self.streaming = False
+        visible, marker = display_markdown(text)
         self.document().setMarkdown(
-            text,
+            visible,
             QTextDocument.MarkdownFeature.MarkdownDialectGitHub
             | QTextDocument.MarkdownFeature.MarkdownNoHTML,
         )
@@ -209,6 +211,10 @@ class RichAnswer(TextBrowser):
         doc = self.document()
         cursor = QTextCursor(doc)
         cursor.beginEditBlock()
+        if marker:
+            hit = QTextCursor(doc)
+            while not (hit := doc.find(marker, hit)).isNull():
+                hit.removeSelectedText()
         block = doc.begin()
         first = text.split("\n\n", 1)[0]
         lead = (
@@ -381,6 +387,7 @@ class ReplyRow(QWidget):
         self.content.setContentsMargins(align, 0, 0, 0)
         self.box.addLayout(self.content)
         self.historical = False
+        self.followups = None
         self.toolbar = QFrame(objectName="replyActions")
         controls = QHBoxLayout(self.toolbar)
         controls.setContentsMargins(3, 3, 3, 3)
@@ -452,6 +459,8 @@ class ReplyRow(QWidget):
 
     def archive_controls(self):
         self.historical = True
+        if self.followups:
+            self.followups.hide()
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         policy = self.toolbar.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
@@ -570,8 +579,12 @@ class ReplyRow(QWidget):
     def finish(self, message: str | Result):
         self.text, text, receipts = _reply_parts(message)
         self.sync_steps()
-        display_steps, tasks = task_view(text, self.steps)
-        plan = parse_schedule(text)
+        presentation = message.presentation if isinstance(message, Result) else None
+        if presentation is None or any(b.kind == "tasks" for b in presentation.blocks):
+            display_steps, tasks = task_view(text, self.steps)
+        else:
+            display_steps, tasks = self.steps, ()
+        plan = parse_schedule(text) if presentation is None else None
         if plan:
             card = ScheduleCard(plan)
             parts = [plan.before, card, card.tail]
@@ -586,6 +599,7 @@ class ReplyRow(QWidget):
             len(parts) >= 2
             and isinstance(parts[-2], AnswerTable)
             and isinstance(parts[-1], str)
+            and presentation is None
             and not any(isinstance(e.preview, SportsPreview) for e in self.steps)
         ):
             sport = scheduled_sport(parts[-1])
@@ -604,9 +618,13 @@ class ReplyRow(QWidget):
             table=bool(self.findChild(TaskToggle)),
             source=bool(self.findChild(NoticeCard)),
             receipts=receipts,
+            presentation=presentation,
         ):
             self.content.addWidget(result)
             fade(result)
+        if presentation and presentation.followups and not self.historical:
+            self.followups = Followups(presentation.followups)
+            self.content.addWidget(self.followups)
         self.toolbar.setEnabled(True)
         self.toolbar.show()
 

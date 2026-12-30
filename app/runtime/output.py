@@ -63,6 +63,9 @@ class OutputPolicy:
     # 只在完全没有工具记录、无待核实的历史证据时允许普通解释走直出通道。
     allow_chat: bool = False
     brief: Callable[[], str] | None = None
+    enrich: Callable | None = None
+    # 即使不再带工具定义仍放不下时，只允许返回可直接展示的本轮事实。
+    on_overflow: Callable[[], ApprovedBody | None] | None = None
 
     def direct(self, has_tools: bool) -> bool:
         return self.allow_chat and not has_tools

@@ -147,6 +147,12 @@ def _fit_evidence(messages, views, limit):
             results[i]["data"] = content
         prompt = pack()
 
+    # 跨项目概览和可选行号只帮助阅读，预算紧时先移除重复信息。
+    if request_cost(prompt) > available and data.pop("venue_overview", None):
+        prompt = pack()
+    if request_cost(prompt) > available and not data.get("local_receipts"):
+        data.pop("draft_lines", None)
+        prompt = pack()
     history = data["history"]
     while request_cost(prompt) > available:
         if not history:
@@ -258,11 +264,14 @@ def _request(messages, tool_choice, tools: ToolRegistry, on_delta=None):
             },
             *messages[1:],
         ]
+    prepared = fit_request(
+        messages, schemas, budget, executions=tools.executions, evidence=tools.evidence
+    )
+    if tools.executions and tools.output.enrich:
+        prepared = tools.output.enrich(prepared, tools.executions, schemas, budget)
     options = {
         "model": settings.llm_model,
-        "messages": fit_request(
-            messages, schemas, budget, executions=tools.executions, evidence=tools.evidence
-        ),
+        "messages": prepared,
         "max_tokens": budget.reply_tokens,
         "extra_body": {"thinking": {"type": "disabled"}},
     }
@@ -335,6 +344,8 @@ def generate_reply(
         nonlocal buffered
         if on_delta is None or tools.output.review is None:
             return _request(context, tool_choice, tools, on_delta)
+        # 本地预算检查可能在产生任何分片之前转入工具事实展示。
+        buffered = True
         preview = Preview(on_delta) if tools.output.direct(bool(tools.executions)) else None
         reply = _request(
             context, tool_choice, tools, preview or (lambda _: tools.permissions.check_cancelled())

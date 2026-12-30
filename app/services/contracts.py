@@ -22,7 +22,19 @@ from app.db.history import INDEPENDENT, MAIN, ChatScope
 from app.db.models import EDUCATION_LABELS
 from app.db.portrait import BASIS, CATEGORIES, SCENES, STYLES, display
 from app.db.tasks import PRIORITY, STATUS, TaskConflict, TaskDraft, deadline, describe, title_key
-from app.runtime.events import Event, GuidePreview, Kind, Receipt, Result, RunStatus, TaskPreview, SportsPreview, ShuttlePreview
+from app.runtime.events import (
+    DisplayBlock,
+    Event,
+    GuidePreview,
+    Kind,
+    Presentation,
+    Receipt,
+    Result,
+    RunStatus,
+    ShuttlePreview,
+    SportsPreview,
+    TaskPreview,
+)
 from app.knowledge.catalog import linked_guides
 from app.memory.receipts import LABELS
 from app.memory.store import CORE_LIMIT, Options
@@ -91,6 +103,8 @@ __all__ = [
     "ReviewItem",
     "NOTICE_CATEGORIES",
     "TaskPreview",
+    "Presentation",
+    "DisplayBlock",
     "GuidePreview",
     "SportsPreview",
     "ShuttlePreview",

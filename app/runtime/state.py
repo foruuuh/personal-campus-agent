@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from uuid import uuid4
 
 from app.knowledge.store import EvidenceStore
-from app.runtime.events import Receipt, RunStatus
+from app.runtime.events import Presentation, Receipt, RunStatus
 from app.tools.result import Execution
 
 
@@ -28,6 +28,7 @@ class RunState:
     read_only: bool = False
     change_attempted: bool = False
     body: str | None = None
+    presentation: Presentation | None = None
     # 失败退出时可指出哪些已规划的步骤没有执行，绝不在这里保存调用参数或凭据。
     scheduled: list[str] = field(default_factory=list)
 

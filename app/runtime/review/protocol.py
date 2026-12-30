@@ -3,7 +3,9 @@
 from datetime import date
 from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from app.runtime.events import BlockKind
 
 type Operation = Literal["none", "not_requested", "clarify", "unavailable", "preview", "completed"]
 
@@ -38,6 +40,21 @@ class DateComparison(BaseModel):
         }[self.claim]
 
 
+class BlockChoice(BaseModel):
+    """选择组件和证据序号。没有执行函数、跳转地址、价格等参数。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    kind: BlockKind
+    refs: list[Annotated[int, Field(gt=0)]] = Field(min_length=1)
+    selected_time: str | None = None
+
+
+class LayoutChoice(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    blocks: list[BlockChoice]
+    followups: list[str] = Field(default_factory=list)
+
+
 class Verdict(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     verdict: Literal[
@@ -68,6 +85,16 @@ class Verdict(BaseModel):
     booking_request: Literal["book", "cancel", "none"] = "none"
     lookup_booking_day: date | None = None
     citations: list[Citation] = Field(default_factory=list, max_length=64)
+    presentation: LayoutChoice | None = None
+
+    @field_validator("presentation", mode="wrap")
+    @classmethod
+    def optional_layout(cls, value, handler):
+        # 展示建议出错只丢弃布局，操作声明和引文仍按严格契约校验。
+        try:
+            return handler(value)
+        except ValidationError:
+            return None
 
 
 def review_contract() -> str:

@@ -7,6 +7,7 @@ from time import monotonic
 
 from pydantic import ValidationError
 
+from app.core.budget import ContextOverflow
 from app.runtime.events import Kind, RunStatus
 from app.runtime.output import CHAT, DONE, INFO, RECEIPT_GUIDE, ApprovedBody
 from app.runtime.permissions import PermissionManager
@@ -84,7 +85,27 @@ class AgentLoop:
                     # 模型主动选择概览。只对本次生成替换指令，补证时仍能使用完整对话。
                     run.synthesizing = final_only = True
                     request_context = [{"role": "system", "content": brief}, *context[1:]]
-            reply = self.request(request_context, tool_choice="none" if final_only else "auto")
+            # 预算检查发生在发送前。先让模型用已查结果收尾，绝不重放已执行的工具。
+            closing_for_budget = False
+            while True:
+                try:
+                    reply = self.request(
+                        request_context, tool_choice="none" if final_only else "auto"
+                    )
+                    break
+                except ContextOverflow:
+                    checkpoint()
+                    if not run.executions:
+                        raise
+                    if not final_only:
+                        logger.info("[Agent Loop] 工具结果已接近预算，移除工具定义后综合作答")
+                        closing_for_budget = final_only = True
+                        continue
+                    if tools.output.on_overflow and (observed := tools.output.on_overflow()):
+                        checkpoint()
+                        tools.emit(Kind.REVIEW, status="evidence")
+                        return observed.text
+                    raise
             checkpoint()
             calls = reply.get("tool_calls")
             if calls is not None and not isinstance(calls, list):
@@ -150,7 +171,13 @@ class AgentLoop:
                 return issue.text
             if not issue:
                 return text
-            if not issue.correction or corrected or at_limit or not tools.has_available_tools:
+            if (
+                not issue.correction
+                or corrected
+                or at_limit
+                or closing_for_budget
+                or not tools.has_available_tools
+            ):
                 if issue.verified_alternative is not None:
                     # 丢弃未通过的草稿。可直接展示的工具事实仍进入本轮对话和历史。
                     tools.emit(Kind.REVIEW, status="evidence")
@@ -161,6 +188,8 @@ class AgentLoop:
 
             # 核验最多引导一次补充，复用同一执行器和防重记录。核验器无权发起写入。
             corrected = True
+            # 被退回的草稿不能在纠偏时用闲聊标记跳过核验或提前流出。
+            tools.output.allow_chat = False
             scope = issue.scope
             finish = scope == frozenset()
             if scope is not None:
@@ -173,7 +202,7 @@ class AgentLoop:
             instruction = issue.synthesis if run.synthesizing else context[0]["content"]
             system = {**context[0], "content": instruction + "\n" + issue.correction}
             context = [system, *context[1:]]
-            if issue.unsupported and finish:
+            if issue.unsupported:
                 # 保留原始用户问题，错误片段只以助手自己的草稿身份出现，不进入归档。
                 last = max(i for i, msg in enumerate(context) if msg["role"] == "user")
                 context.insert(

@@ -1,14 +1,19 @@
 """一次对话的查询上下文。筛选值和有序引用只在本机使用，绝不回放工具原文。"""
 
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
+from app.campus.szu.sports.evidence import venue_previews
 from app.campus.szu.sports.models import SportsQuery
 from app.db.history import ChatScope
 from app.db.tasks import Priority, TaskDraft
+from app.runtime.events import SportsPreview
 from app.runtime.view_snapshot import TASK_PREVIEW_LIMIT, TaskRef, ViewSnapshot, numbered_order
+
+if TYPE_CHECKING:
+    from app.runtime.state import RunState
 
 
 @dataclass(frozen=True)
@@ -205,6 +210,8 @@ class TopicMemory(Filters):
 
     turns: dict[HistoryTopic, tuple[int, ...]] = Field(default_factory=dict)
     sports: SportsQuery | None = None
+    # 已展示场馆卡片的筛选条件。序号与正文、工具调用顺序相互独立。
+    sports_cards: tuple[SportsQuery, ...] = ()
     shuttle: ShuttleFocus | None = None
     marked_notice: str | None = None
     notice_list_turn: int | None = Field(default=None, ge=1)
@@ -330,6 +337,7 @@ class WorkingMemory:
     secondary_labels: tuple[str, ...] = ()
     labels: tuple[str, ...] = ()
     task_preview: bool = False
+    _hidden_task_card: bool = False
     # 只在此轮暂存实际授权展示的查询行。不能据此执行本轮的序号操作。
     _task_queries: list[tuple[TaskFocus, tuple[str, ...]]] = field(default_factory=list, repr=False)
     recalled_notices: tuple[str, ...] = ()
@@ -349,6 +357,39 @@ class WorkingMemory:
         """用户的序号指向上次展示，不能被本轮内部重查改变。"""
         return next((f for f in (self.previous, self.related) if isinstance(f, TaskFocus)), None)
 
+    def bind_presentation(self, run: "RunState") -> None:
+        """在整轮成功后才替换上轮序号。只记查什么，不记价格、余量或任何操作授权。"""
+        if self.task_preview and run.presentation is not None:
+            self._hidden_task_card = not any(b.kind == "tasks" for b in run.presentation.blocks)
+            self.task_preview = not self._hidden_task_card
+        if "sports" not in self.touched:
+            return
+        previews = venue_previews(run.executions).values()
+        shown = [
+            preview
+            for block in (run.presentation.blocks if run.presentation else ())
+            for preview in block.previews
+            if isinstance(preview, SportsPreview)
+        ]
+        # 一项无法对应证据就不绑定序号，避免跳过它后错位。
+        self.topics.sports_cards = ()
+        if shown and all(p in previews for p in shown):
+            self.topics.sports_cards = tuple(
+                SportsQuery(
+                    campus=p.campus,
+                    sport=p.sport,
+                    day=p.day,
+                    mode=p.mode,
+                    time_range=p.time_range or None,
+                )
+                for p in shown
+            )
+        if len(self.topics.sports_cards) == 1:
+            self.topics.sports = self.topics.sports_cards[0]
+        elif len(previews) > 1:
+            # 单项可直接沿用；比较过多个项目时，最后一次调用并不代表用户选中了它。
+            self.topics.sports = None
+
     def clear(self):
         self.topics = TopicMemory()
         self.touched.clear()
@@ -357,6 +398,7 @@ class WorkingMemory:
         self.previous = self.related = self.pending = self.secondary = None
         self.labels = self.secondary_labels = ()
         self.task_preview = False
+        self._hidden_task_card = False
         self._task_queries.clear()
 
     def record(
@@ -455,7 +497,10 @@ class WorkingMemory:
             return focus
         if isinstance(focus, TaskFocus):
             view = focus.snapshot.bind(
-                answer, labels, preview_limit=TASK_PREVIEW_LIMIT if self.task_preview else 0
+                answer,
+                labels,
+                preview_limit=TASK_PREVIEW_LIMIT if self.task_preview else 0,
+                structured_only=self._hidden_task_card,
             )
             return focus.model_copy(update={"snapshot": view})
         if len(focus.items) <= 1:
@@ -465,12 +510,14 @@ class WorkingMemory:
 
     def instruction(self, tools, *, include_related=True, topics=()) -> str:
         hints = []
-        if (
-            (not topics or "sports" in topics)
-            and self.topics.sports
-            and tools.is_available("query_sports_venues")
-        ):
-            hints.append("场馆可用 query_sports_venues(previous=true) 沿用条件并重新核实余量。")
+        if (not topics or "sports" in topics) and tools.is_available("query_sports_venues"):
+            if self.topics.sports_cards:
+                hints.append(
+                    f"上次场馆卡片共 {len(self.topics.sports_cards)} 项，"
+                    "按卡片顺序用 query_sports_venues(position=序号) 重新核实。"
+                )
+            if self.topics.sports:
+                hints.append("场馆可用 query_sports_venues(previous=true) 沿用条件并重新核实余量。")
         if ("shuttle" in topics or (not topics and self.topics.shuttle)) and tools.is_available(
             "get_shuttle_location"
         ):

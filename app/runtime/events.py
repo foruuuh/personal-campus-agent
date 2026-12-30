@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from app.campus.identity import CampusSystem
@@ -61,6 +61,7 @@ class Result:
     body: str | None = field(default=None, repr=False)
     access: tuple["CampusSystem", ...] = ()
     resume_query: bool = False
+    presentation: "Presentation | None" = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -82,6 +83,7 @@ class SlotPreview:
     time: str
     state: str
     quote: str = ""
+    minutes_to_start: int | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -95,6 +97,7 @@ class SportsPreview:
     time_range: str = ""
     availability: str = "unchecked"
     message: str = ""
+    dates: tuple[date, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -120,6 +123,26 @@ class GuidePreview:
 
 
 Preview = TaskPreview | SportsPreview | ShuttlePreview | GuidePreview
+
+
+type BlockKind = Literal["compare", "slots", "dates", "tasks", "shuttle"]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class DisplayBlock:
+    """模型只做选择，传给客户端的是与本轮执行记录绑定的只读快照。"""
+
+    kind: BlockKind
+    previews: tuple[SportsPreview | TaskPreview | ShuttlePreview, ...]
+    selected_time: str | None = None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Presentation:
+    """空 blocks 表示只展示正文。操作确认与回执走独立通道。"""
+
+    blocks: tuple[DisplayBlock, ...] = ()
+    followups: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

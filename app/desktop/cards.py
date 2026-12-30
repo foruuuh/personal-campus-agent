@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 from app.desktop.menus import selectable
+from app.desktop.choices import Choices
 from app.desktop.activity import FAILED, NAMES, SPORTS_AVAILABILITY, STATUS, fade
 from app.desktop.theme import ACCENT, CHAT_FONT_PX, MUTED, glyph, icon, label
 from app.services import StorageError
@@ -198,7 +199,7 @@ class TaskList(QFrame):
 
 
 class SportsCard(Card):
-    def __init__(self, preview):
+    def __init__(self, preview, *, selected_time=None):
         super().__init__(
             "barbell" if "健身" in preview.sport else "basketball",
             preview.sport,
@@ -214,10 +215,14 @@ class SportsCard(Card):
             self.column.addWidget(caption(preview.message))
         self.buttons = []
         self.lines = []
-        selected = next((i for i, s in enumerate(self.slots) if s.state == "可预约"), None)
-        if selected is None:
-            selected = next((i for i, s in enumerate(self.slots) if s.state == "查余量"), None)
-        self.initial = (selected or 0) // 3
+        available = [i for i, s in enumerate(self.slots) if s.state == "可预约"]
+        choices = available or [i for i, s in enumerate(self.slots) if s.state == "查余量"]
+        # 多个时段且没有明确推荐时，保留选择权，不能用第一个时段冒充模型建议。
+        selected = next((i for i in available if self.slots[i].time == selected_time), None)
+        if selected is None and len(choices) == 1:
+            selected = choices[0]
+        first = selected if selected is not None else next(iter(choices), None)
+        self.initial = first // 3 if first is not None else None
         for i, slot in enumerate(self.slots):
             if not i % 3:
                 line = QFrame()
@@ -251,8 +256,12 @@ class SportsCard(Card):
         self.fold(False)
 
     def fold(self, opened):
+        single = len(self.lines) == 1
         for i, line in enumerate(self.lines):
-            line.setVisible(opened or i == self.initial)
+            # 收起时只露出当前可操作的时段，不把清晨的已结束场次当作推荐。
+            line.setVisible(opened or single or i == self.initial)
+        for button in self.buttons:
+            button.setVisible(opened or single or button.isEnabled())
         if len(self.lines) > 1:
             self.more.setText("收起时段" if opened else f"查看全部 {len(self.slots)} 个时段")
 
@@ -271,11 +280,14 @@ class SportsCard(Card):
         if i >= 0:
             action_text = "查看预约详情" if state == "可预约" else "核对场地余量"
             self.initial = i // 3
+        elif self.initial is not None:
+            action_text = "请先选择时段"
         elif self.preview.availability == "unknown":
             action_text = "查看体育场馆"
         else:
             action_text = "查看其他时段" if self.preview.time_range else "查看其他日期"
-        self.go.setText(action_text + "  →")
+        self.go.setEnabled(i >= 0 or self.initial is None)
+        self.go.setText(action_text + ("  →" if self.go.isEnabled() else ""))
         self.resize_labels()
 
     def resize_labels(self):
@@ -283,10 +295,8 @@ class SportsCard(Card):
             text = slot.time.replace(" ", "").replace("-", " – " if self.width() > 510 else "–")
             if b.isChecked():
                 text = "✓  " + text
-            if not b.isEnabled():
-                text += "  " + slot.state
-            if self.width() < 520 and not b.isEnabled():
-                text = text.replace("  ", "\n")
+            if slot.state != "可预约":
+                text += ("\n" if self.width() < 520 else "  ") + slot.state
             b.setText(text)
 
     def resizeEvent(self, event):
@@ -304,6 +314,102 @@ class SportsCard(Card):
             time_range=self.slots[i].time if i >= 0 else None,
         )
         self.window().open_sports(query=query)
+
+
+def _venue_query(preview, *, day=None, time=None):
+    return SportsQuery(
+        campus=preview.campus,
+        sport=preview.sport,
+        mode=preview.mode,
+        day=day or preview.day,
+        time_range=time,
+    )
+
+
+class VenueDates(Card):
+    """只展示校方已经列出的开放日期，打开场馆页后重新查余量。"""
+
+    def __init__(self, preview):
+        super().__init__(
+            "calendar-check",
+            "开放日期",
+            " · ".join(filter(None, (preview.campus, preview.sport, preview.mode))),
+        )
+        choices = Choices()
+        for day in sorted(set(preview.dates)):
+            query = _venue_query(preview, day=day)
+            choices.add(
+                f"{day:%m/%d}  周{'一二三四五六日'[day.weekday()]}",
+                lambda _, q=query: self.window().open_sports(query=q),
+                detail=f"查询 {preview.campus} {preview.sport} {day} 的时段",
+            )
+        self.column.addWidget(choices)
+
+
+class VenueComparison(Card):
+    """多个场馆在同一张卡内比较。用户选择时段仅打开对应校区和项目，不能代替预约。"""
+
+    def __init__(self, previews):
+        days = {p.day for p in previews}
+        same_day = len(days) == 1
+        super().__init__(
+            "calendar-check",
+            "场地对比",
+            f"{previews[0].day:%m 月 %d 日}" if same_day else "",
+        )
+        # 保持与对话所记录的卡片次序一致，便于按序号追问。
+        checks = {p.checked for p in previews}
+        if len(checks) == 1 and previews[0].checked:
+            self.head.addWidget(label(f"{previews[0].checked} 查询", 12, MUTED))
+        for preview in previews:
+            self.column.addWidget(QFrame(objectName="line"))
+            row = QHBoxLayout()
+            names = QVBoxLayout()
+            names.setSpacing(3)
+            title = label(preview.sport, 14, bold=True)
+            title.setWordWrap(True)
+            names.addWidget(title)
+            scope = (
+                preview.campus,
+                preview.mode,
+                "" if same_day else str(preview.day),
+                "筛选 " + preview.time_range if preview.time_range else "",
+                preview.checked if len(checks) > 1 else "",
+            )
+            names.addWidget(caption(" · ".join(filter(None, scope))))
+            row.addLayout(names, 1)
+            slots = [s for s in preview.slots if s.state == "可预约"]
+            if slots:
+                more = any(s.state in {"未知", "查余量"} for s in preview.slots)
+                summary = "已核实" if more else "查到"
+                state = label(f"{summary} {len(slots)} 个可约时段", 12, role="slotStatus")
+                state.setProperty("available", True)
+            else:
+                state = label(SPORTS_AVAILABILITY.get(preview.availability, "待核实"), 12, MUTED)
+            row.addWidget(state)
+            query = _venue_query(preview, time=preview.time_range or None)
+            link = action(
+                "arrow-up-right",
+                "详情",
+                lambda _, q=query: self.window().open_sports(query=q),
+            )
+            link.setAccessibleName(f"查看{preview.campus}{preview.sport}详情")
+            row.addWidget(link)
+            self.column.addLayout(row)
+            if slots:
+                choices = Choices()
+                for slot in slots:
+                    q = _venue_query(preview, time=slot.time)
+                    when = slot.time.replace("-", "–")
+                    text = "  ·  ".join(filter(None, (when, slot.quote)))
+                    choices.add(
+                        text,
+                        lambda _, q=q: self.window().open_sports(query=q),
+                        detail=f"查看 {q.campus} {q.sport} {q.day} {slot.time} 场地详情",
+                    )
+                self.column.addWidget(choices)
+            elif preview.message:
+                self.column.addWidget(caption(preview.message))
 
 
 class ShuttleCard(Card):
@@ -346,9 +452,32 @@ TASK_OPERATIONS = frozenset(
 )
 
 
-def result_cards(events, *, table=False, source=False, receipts=()):
-    """每个领域取最后一次有效的快照，操作后不复用之前的余量或清单。"""
+def _planned_cards(blocks, *, table, ordered_tasks):
+    """服务层已把引用解析为本轮快照。模型不能指定控件类型以外的代码或点击行为。"""
+    for block in blocks:
+        if not block.previews:
+            continue
+        preview = block.previews[0]
+        match block.kind:
+            case "compare":
+                yield VenueComparison(block.previews)
+            case "slots":
+                yield SportsCard(preview, selected_time=block.selected_time)
+            case "dates" if preview.dates:
+                yield VenueDates(preview)
+            case "tasks" if preview.items and not table:
+                # 回复中的清单顺序可能与查询顺序不同。使用与「第二条」相同的版本引用。
+                selected = {(t.key, t.version) for t in preview.items}
+                ordered = tuple(t for t in ordered_tasks if (t.key, t.version) in selected)
+                yield TaskList(ordered or preview.items)
+            case "shuttle":
+                yield ShuttleCard(preview)
+
+
+def result_cards(events, *, table=False, source=False, receipts=(), presentation=None):
+    """模型指定的展示与真实回执独立处理。旧事件按项目汇总，写入后清除旧余量。"""
     latest = {}
+    sports = {}
     for e in events:
         if e.tool in TASK_OPERATIONS:
             latest["tasks"] = e
@@ -360,6 +489,11 @@ def result_cards(events, *, table=False, source=False, receipts=()):
             "get_sports_rules",
         ):
             latest["sports"] = e
+            if e.tool in ("book_sports_venue", "cancel_sports_booking"):
+                sports.clear()
+            elif e.status == "ok" and not e.cached and isinstance(e.preview, SportsPreview):
+                p = e.preview
+                sports[p.campus, p.sport, p.mode, p.day, p.time_range] = p
         elif e.tool.startswith(
             ("get_shuttle_", "watch_shuttle", "stop_shuttle_", "update_shuttle_")
         ):
@@ -384,6 +518,13 @@ def result_cards(events, *, table=False, source=False, receipts=()):
     }
     receipt_keys = {(item.tool, item.operation_id) for item in receipts}
     receipt_links = {}
+    if presentation is not None:
+        ordered = latest["tasks"].preview if "tasks" in latest else None
+        yield from _planned_cards(
+            presentation.blocks,
+            table=table,
+            ordered_tasks=ordered.items if isinstance(ordered, TaskPreview) else (),
+        )
     for kind, e in latest.items():
         p = e.preview
         if e.status not in (
@@ -403,18 +544,20 @@ def result_cards(events, *, table=False, source=False, receipts=()):
             "unchanged",
         ):
             continue
-        if isinstance(p, TaskPreview) and p.items and not table:
+        symbol, name, title, method = links[kind]
+        if (e.tool, e.operation_id) in receipt_keys:
+            receipt_links[e.tool, e.operation_id] = (title, method)
+            continue
+        if presentation is not None:
+            continue
+        if kind == "sports" and sports and e.tool == "query_sports_venues":
+            options = sorted(sports.values(), key=lambda p: p.availability != "available")
+            yield VenueComparison(options) if len(options) > 1 else SportsCard(options[0])
+        elif isinstance(p, TaskPreview) and p.items and not table:
             yield TaskList(p.items)
-        elif isinstance(p, SportsPreview):
-            yield SportsCard(p)
         elif isinstance(p, ShuttlePreview):
             yield ShuttleCard(p)
         elif not ((kind == "notice" and source) or (kind == "tasks" and table)):
-            symbol, name, title, method = links[kind]
-            if receipt_keys and (e.tool, e.operation_id) in receipt_keys:
-                # 保留页面入口，但不在回执旁再放一张只有入口的卡片。
-                receipt_links[e.tool, e.operation_id] = (title, method)
-                continue
             card = Card(symbol, name)
             card.head.addWidget(
                 action("", title + "  ↗", lambda _, c=card, m=method: getattr(c.window(), m)())

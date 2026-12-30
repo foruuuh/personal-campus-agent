@@ -286,7 +286,11 @@ class ChatRun:
                             ),
                         )
             result = replace(
-                result, status=self.state.status, receipts=self.state.receipts, body=self.state.body
+                result,
+                status=self.state.status,
+                receipts=self.state.receipts,
+                body=self.state.body,
+                presentation=self.state.presentation if not result.failed else None,
             )
             if self.state.status == RunStatus.CANCELLED:
                 kind = Kind.CANCELLED

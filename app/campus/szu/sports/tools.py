@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time, timedelta
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -11,7 +11,7 @@ from app.tools.registry import Tool
 from app.tools.result import ToolResult
 
 from .evidence import VenueFinding
-from .models import Schedule, SportsError, SportsQuery, VenueSearch
+from .models import CHINA, Schedule, SportsError, SportsQuery, VenueSearch, clocks
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,8 +34,15 @@ def _failure(error: SportsError, *, stage: str, proposal=False):
 
 
 class Request(VenueSearch):
+    position: int | None = Field(
+        None,
+        ge=1,
+        strict=True,
+        description="从 1 起，按本会话上次场馆卡片顺序复用第几项的筛选条件，重新查询。",
+    )
     previous: bool = Field(
-        False, description="复用本会话的场馆筛选条件，只填改动项。显式 null 清空对应条件。"
+        False,
+        description="沿用上次单项条件，只填改动项。显式 null 清空，涉及多项时指定校区、项目和日期。",
     )
 
 
@@ -47,6 +54,7 @@ def visible(result: Schedule):
         "filters": query.model_dump(exclude_defaults=True, mode="json"),
         "availability_status": result.availability,
         "open_dates": [d.isoformat() for d in result.dates],
+        "catalog_size": len(result.catalog),
         "options": [
             {"campus": a.campus, "sport": a.sport, "mode": a.mode, "venues": a.names}
             for a in choices
@@ -114,10 +122,46 @@ def visible(result: Schedule):
         data["meaning"] = "暂无可预约仅限本次筛选和查询时刻，原因见 note。"
     elif result.availability == "unknown":
         data["meaning"] = "校方信息不足，无法判断本次筛选是否有空场。"
+    elif result.availability == "available" and getattr(query, "first_available", False):
+        data["meaning"] = (
+            "查到各馆有可用场地即停。仅报告已查到的时段，不能排除其他空场。需要完整余量时带 time_range 并关闭 first_available。"
+        )
     return data
 
 
-def compact_views(data: dict) -> tuple[dict, ...]:
+def _slot_summary(data: dict, common: dict) -> dict:
+    """预算最紧时只列每场的核实状态。按报价分组，不跨空档拼成连续时段。"""
+    rows = {row["time"]: row for row in data["availability"] if not row.get("elapsed")}
+    summary = dict(common)
+    for slot in data["times"]:
+        when = slot["time"]
+        row = rows.get(when)
+        if slot.get("elapsed"):
+            state = "ended" if slot["status"] == "已结束" else "elapsed"
+        elif slot["selectable"] is not True:
+            state = "disabled" if slot["selectable"] is False else "unknown"
+        elif row is None:
+            state = "selectable_unchecked"
+        elif row["available_count"]:
+            prices = {
+                price
+                for venue in row["venues"].values()
+                for price in venue.get("prices", {}).values()
+            }
+            quote = "、".join(sorted(prices)) or row.get("quote", "校方未报价")
+            summary.setdefault("available_by_quote", {}).setdefault(quote, []).append(when)
+            if not any(v["unknown"] for v in row["venues"].values()):
+                continue
+            state = "some_courts_unknown"
+        elif not row["returned"] or any(v["unknown"] for v in row["venues"].values()):
+            state = "unknown"
+        else:
+            state = "unavailable"
+        summary.setdefault(state, []).append(when)
+    return summary
+
+
+def compact_views(data: dict, *, include_summary: bool = False) -> tuple[dict, ...]:
     """只从已公开字段生成替代表示。不从“可选”推断“有空场”。"""
     terminal = data.get("availability_status") in ("unavailable", "unknown")
     common = {
@@ -143,7 +187,7 @@ def compact_views(data: dict) -> tuple[dict, ...]:
                     campus: {mode: list(sports) for mode, sports in modes.items()}
                     for campus, modes in projects.items()
                 },
-                "meaning": "这里只展示项目目录。按校区和项目查询场馆名称及场次。",
+                "meaning": "仅项目目录，未核实余量。",
             },
         )
 
@@ -184,8 +228,9 @@ def compact_views(data: dict) -> tuple[dict, ...]:
             counts[2] += row["unknown"]
         totals[slot["time"]] = counts
     grouped = {**data, "times": times, "availability": list(groups.values())}
+    summary = (_slot_summary(data, common),) if include_summary else ()
     if not groups:
-        return (grouped,)
+        return (grouped, *summary)
 
     # 已查时段由统计表或空响应给出，避免把整天的时间表再重复一次。
     remaining = {
@@ -211,6 +256,7 @@ def compact_views(data: dict) -> tuple[dict, ...]:
         grouped,
         {**overview, "counts_by_venue": by_venue, "meaning": "分场馆统计。" + meaning},
         {**overview, "counts_by_time": totals, "meaning": "所有场馆合计。" + meaning},
+        *summary,
     )
 
 
@@ -219,29 +265,47 @@ def preview_slots(result: Schedule):
     slots = result.scoped_slots
     if not (q.campus and q.sport and q.day):
         return None
+    if result.catalog and sum(a.matches(q) for a in result.catalog) != 1:
+        return None
     if not slots and result.availability == "unchecked":
         return None
+
+    checked = result.checked_at.astimezone(CHINA).replace(second=0, microsecond=0)
+
+    def preview(slot):
+        minutes = None
+        if slot.state == "可预约":
+            start = time.fromisoformat(clocks(slot.time)[0])
+            delta = datetime.combine(q.day, start, CHINA) - checked
+            minutes = delta // timedelta(minutes=1)
+        return SlotPreview(slot.time, slot.state, slot.quote, minutes)
 
     return SportsPreview(
         q.campus,
         q.sport,
         q.mode,
         q.day,
-        result.checked_at.strftime("%H:%M"),
-        tuple(SlotPreview(s.time, s.state, s.quote) for s in slots),
+        checked.strftime("%H:%M"),
+        tuple(preview(s) for s in slots),
         q.time_range or "",
         result.availability,
         result.message,
+        dates=result.dates,
     )
 
 
 def register_sports_tool(tools, lookup, working):
     def run(args):
         prior = working.topics.sports if args.previous else None
-        if args.previous and not prior:
+        if args.position is not None:
+            cards = working.topics.sports_cards
+            if args.position > len(cards):
+                return {"error": "上次展示的场馆中没有这一项，请核对序号或直接指定项目。"}
+            prior = cards[args.position - 1]
+        elif args.previous and not prior:
             return {"error": "本会话没有上次场馆查询，请提供筛选条件。"}
         fields = prior.model_dump() if prior else {}
-        fields.update(args.model_dump(exclude_unset=True, exclude={"previous"}))
+        fields.update(args.model_dump(exclude_unset=True, exclude={"previous", "position"}))
         query = VenueSearch.model_validate(fields)
         if query.campus and query.sport and query.day:
             tools.emit(
@@ -261,7 +325,8 @@ def register_sports_tool(tools, lookup, working):
                 result.query.model_dump(exclude={"first_available"})
             )
         data = visible(result)
-        preview = preview_slots(result)
+        # 只为校方实际返回的项目出卡，不能将未验证的查询参数带到下一轮。
+        preview = preview_slots(result) if result.catalog else None
         directory_only = preview is None and result.availability == "unchecked"
         return ToolResult.from_payload(
             data,
@@ -270,15 +335,15 @@ def register_sports_tool(tools, lookup, working):
             item_count=sum(a.matches(result.query) for a in result.catalog)
             if directory_only
             else None,
-            compact=compact_views(data),
+            compact=compact_views(data, include_summary=True),
         )
 
     tools.register(
         Tool(
             "query_sports_venues",
-            "查深大体育场馆。空参数查目录。查哪些馆能订时，根据目录按校区、项目、日期用 first_available=true 核实空场。"
-            "查指定范围的余量、场号和报价用 time_range，全天可用 00:00-24:00。两者均省略只返回时段表。"
-            "availability_status=unavailable 只代表本次筛选暂无可预约，unknown 表示信息不足。",
+            "查深大体育场馆。空参数查项目目录与开放日。可分批对比多个校区、项目，按目录指定 campus、sport、mode 和 day。"
+            "first_available=true 查到各馆有可用场地即停，适合初筛。要看更多时段、场号和报价，用 time_range（全天 00:00-24:00）查范围内余量。"
+            "两者都省略只查时间表。unavailable 只代表本次筛选暂无可预约，unknown 表示信息不足。",
             Request,
             run,
         )

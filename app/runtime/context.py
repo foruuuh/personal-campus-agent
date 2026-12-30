@@ -1,7 +1,10 @@
 """组装一次提问的上下文，只在回复完成后发布本轮引用。"""
 
+from datetime import datetime
+
 from pydantic import Field
 
+from app.campus.szu.sports.models import CHINA
 from app.knowledge.catalog import CATALOG, linked_guides, without_footer
 from app.memory import portrait
 from app.memory.schemas import MemorySchema, ProfileText
@@ -10,17 +13,32 @@ from app.runtime.working_memory import HistoryTopic, NoticeFocus, TopicMemory
 from app.tools.registry import Tool
 
 
+def campus_now() -> datetime:
+    """学校业务用 UTC+8，不依赖设备时区或附加的时区数据库。"""
+    return datetime.now(CHINA)
+
+
 class OperationQuery(MemorySchema):
     topics: list[HistoryTopic] = Field(min_length=1, max_length=5)
     terms: list[ProfileText] = Field(default_factory=list, max_length=5)
 
 
 class ContextManager:
-    def __init__(self, turn: MemoryTurn, *, auto_recall: bool):
+    def __init__(self, turn: MemoryTurn, *, auto_recall: bool, now: datetime | None = None):
         self.turn = turn
         self.memory = turn.memory
         self.auto_recall = auto_recall
+        self.now = now.astimezone(CHINA) if now is not None else campus_now()
         self.previous_guides: tuple[str, ...] = ()
+
+    @property
+    def follows_query(self) -> bool:
+        """紧邻一轮的工具事实可能被续问。仅影响是否核验，不预判话题或指定工具。"""
+        if not self.turn.use_history or not self.memory.allow_context:
+            return False
+        context = self.memory.context
+        last = context.digest.covered + len(context)
+        return any(ns and ns[-1] == last for ns in self.turn.working.topics.turns.values())
 
     def prepare(self, messages):
         prepared = self.turn.prepare_messages(messages, auto_recall=self.auto_recall)
@@ -62,7 +80,20 @@ class ContextManager:
                 break
         if "notices" in args.topics:
             turn.working.recalled_notices = index.notice_keys(used)
-        return {"status": "ok" if rows else "empty", "history": rows[::-1]}
+        result = {"status": "ok" if rows else "empty", "history": rows[::-1]}
+        if (
+            "sports" in args.topics
+            and index.sports_cards
+            and turn.tools.is_available("query_sports_venues")
+        ):
+            result.update(
+                status="ok",
+                sports_cards=[
+                    {"position": i, **query.model_dump(exclude_none=True, mode="json")}
+                    for i, query in enumerate(index.sports_cards, 1)
+                ],
+            )
+        return result
 
     def compose(self, messages, tasks=None):
         turn = self.turn
@@ -74,20 +105,29 @@ class ContextManager:
         instruction = (
             f"\n【本轮本机日期】今天是{today}，星期{'一二三四五六日'[today.weekday()]}。"
             "历史中的相对时间按消息当日理解。"
+            f"\n【深圳时间】本轮开始于 {self.now:%Y-%m-%d %H:%M}（UTC+8）。"
+            "校园服务按深圳时间理解相对日期与时段，实时状态看最新查询。"
         )
         if turn.tools.is_available("search_campus_guides"):
             instruction += (
                 "\n深大办事实务用 search_campus_guides 核实。概览和对比用 overview=true，"
                 "按用户提出的主题或人群合为一批 query 和 aspects。用简短检索词，避免把猜测的手续加进问题。"
                 "先看 coverage 和原文，足以回答用户所问就综合作答。重要缺口才用 within 集中补读，避免换词反复查同一事。"
-                "按用户要做的事取舍。默认用约 200 字给出简短行动清单，先列必办步骤，再分对象说关键差异，要求详细时再展开。"
-                "材料紧跟适用条件和办理环节，任选写清‘或’。只在需要时展开分支细则、联系方式和例外。"
+                "办理材料须注明适用对象、环节与可选关系。"
                 "以原文的学校、校区、学院、身份、学年为准，往期安排注明年份，entry 仅指路。"
                 "假设身份只用于本题。只回答查实的部分，未覆盖的要点说明缺口。公开指南不能证明个人记录。链接由本机附上。"
             )
+        if turn.tools.is_available("query_sports_venues"):
+            instruction += (
+                "\n场馆的 venue_overview 汇总本轮多次查询，sampled 是抽样，未查不能推断有无空场。"
+                "找场地时优先说可行选项，minutes_to_start 是查询时距开场的分钟数，不猜用户位置或路程。"
+                "可约时段只证明各自的余量，不能据此推断能否连订或不可用的原因。"
+                "time_range 是筛选条件，实际场次看 times，暂不可选不代表已满。"
+                "正文聚焦当前问题和建议理由，次要选项可交给卡片，避免重复整张时间表或沿用上一题的建议。"
+            )
         if turn.tools.is_available("book_sports_venue"):
             instruction += (
-                "查场馆时按需核实余量或报价。只有用户委托预约或取消才发起操作，"
+                "\n查场馆时按需核实余量或报价。只有用户委托预约或取消才发起操作，"
                 "由本人点击确认卡后提交。旧卡不再有效，重复委托也需核实。"
             )
         focus = turn.working.previous
@@ -165,6 +205,8 @@ class ContextManager:
         current = turn.permissions.current()
         previous = turn.working.previous
         self.memory.pending_is_latest = current and turn.use_history and turn.working.deferred
+        if current and turn.use_history:
+            turn.working.bind_presentation(turn.tools.run)
         if self.memory.personal_mode and current and turn.use_history and self.memory.allow_context:
             # 仅提交本轮真实操作，未触及的话题保留原引用，切换话题不等同于清空。
             if turn.working.pending:

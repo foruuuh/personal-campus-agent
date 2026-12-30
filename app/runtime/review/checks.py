@@ -3,10 +3,10 @@
 import json
 import logging
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime
 from uuid import uuid4
 
-from app.campus.szu.sports.evidence import venue_findings
+from app.campus.szu.sports.evidence import venue_findings, venue_overview
 from app.campus.szu.sports.tools import SportsEvidence
 from app.core.budget import dialogue
 from app.knowledge.evidence import (
@@ -16,6 +16,7 @@ from app.knowledge.evidence import (
 )
 from app.runtime.events import GuidePreview, Kind
 from app.runtime.output import ApprovedBody, Revision
+from app.runtime.presentation import DisplayOptions
 from app.runtime.review.citations import verify_citations
 from app.runtime.review.prompts import DIRECT_INSTRUCTION, GUIDE_REVIEW, GUIDE_SYNTHESIS
 from app.runtime.review.prompts import RETRY as _RETRY
@@ -34,12 +35,14 @@ class AnswerReview:
         today,
         required: bool,
         *,
+        now: datetime | None = None,
         evidence: Callable[[str], list[Execution]] | None = None,
         default_notice_position: Callable[[], int | None] | None = None,
     ):
         self.tools = tools
         self.messages = messages
         self.today = today
+        self.now = now
         self.required = required
         self.evidence = evidence
         self.default_notice_position = default_notice_position
@@ -49,6 +52,19 @@ class AnswerReview:
     @property
     def enabled(self):
         return self.required or bool(self.tools.executions)
+
+    def observed_answer(self) -> ApprovedBody | None:
+        """不使用未经核验的草稿。仅当工具能独立证明本轮查询结果时提供备用正文。"""
+        run = self.tools.run
+        if run.change_attempted or run.receipts or run.pending or run.scheduled:
+            return None
+        facts = venue_findings(run.executions)
+        if not facts:
+            return None
+        self.citations = ()
+        self.guide_codes = ()
+        run.presentation = DisplayOptions(run.executions).default()
+        return ApprovedBody(facts)
 
     def brief(self) -> str:
         """仅当模型选择概览且本轮全是成功的指南查询时进入整理。核验仍能请求补证。"""
@@ -178,9 +194,19 @@ class AnswerReview:
             ],
             "draft": text,
         }
+        if self.now:
+            payload["campus_time"] = self.now.isoformat(timespec="minutes")
         local = bool(self.tools.run.receipts)
+        # 只有本轮实际执行的成功快照可生成界面，跨轮补证只用于引文核实。
+        options = DisplayOptions(self.tools.executions)
+        self.tools.run.presentation = options.default()
+        if options.allowed:
+            payload["display_options"] = options.allowed
+        if overview := venue_overview(self.tools.executions):
+            payload["venue_overview"] = overview
         if local:
             payload["local_receipts"] = local
+        if local or options.allowed:
             payload["draft_lines"] = dict(enumerate(text.splitlines(), 1))
         logger.info("[Review] 核对回答依据 · %d 条工具记录", len(records))
         views = evidence_views(records)
@@ -203,12 +229,8 @@ class AnswerReview:
             ),
         )
         if response is None:
-            if (
-                not local
-                and not self.tools.run.change_attempted
-                and (facts := venue_findings(self.tools.executions))
-            ):
-                return Revision("", "", verified_alternative=ApprovedBody(facts))
+            if observed := self.observed_answer():
+                return Revision("", "", verified_alternative=observed)
             if any(isinstance(e.result.details, SportsEvidence) for e in self.tools.executions):
                 return Revision("", self._booking_fallback(None))
             # 仅保留本轮检索返回的候选资料，不展示草稿，也不把候选页记为核验过的引用。
@@ -237,9 +259,19 @@ class AnswerReview:
         if issue == "ok" and response.operation is None and self.tools.has_change_tools:
             return Revision("", "本轮回答未能完成核验。请以本机操作记录为准。")
         approved = None
-        if issue in {"ok", "guide", "notice"} and local:
+        select_lines = (
+            issue == "ok"
+            and response.operation == "not_requested"
+            and response.booking_request == "none"
+            and not self.tools.run.change_attempted
+            and options.allowed
+            and response.information_lines
+        )
+        if issue in {"ok", "guide", "notice"} and (local or select_lines):
             if response.information_lines is not None:
                 approved = ApprovedBody.select(text, response.information_lines)
+            if approved is None and not local:
+                return Revision(*_RETRY["incomplete"])
             if approved is None:
                 return Revision(
                     "只回答独立的信息需求，省略已由本机展示的操作。", "其余部分暂时无法核实。"
@@ -348,7 +380,7 @@ class AnswerReview:
                 scope = frozenset()
             # 复核只标记原稿中的片段。拒收生成的解释或指令，且不允许借此激活写工具。
             fragments = ()
-            if issue == "conflict" and scope == frozenset():
+            if issue == "conflict" and not local:
                 fragments = tuple(
                     dict.fromkeys(q for q in response.unsupported if q.strip() and q in text)
                 )
@@ -393,4 +425,6 @@ class AnswerReview:
         self.citations = validated.notices
         self.guide_codes = validated.guides
         self.tools.evidence.verify(self.guide_codes)
+        if options.allowed:
+            self.tools.run.presentation = options.resolve(response.presentation)
         return approved
