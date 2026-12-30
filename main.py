@@ -73,9 +73,17 @@ def chat_loop(session, args):
     print("/help   本地命令、个人资料和学习偏好")
     print("/exit   退出程序")
 
+    def show_receipts():
+        # 终端不归档对话，输入期间不抢占提示符，在下一次交互时显示已提交的结果。
+        if auto_extract and not args.local:
+            for receipt in session.background.take_receipts(None):
+                print(f"[后台记忆] {receipt.text}")
+
     while True:
+        show_receipts()
         try:
             question = input("\n你：").strip()
+            show_receipts()
         except (EOFError, KeyboardInterrupt):
             print("\n再见！")
             break

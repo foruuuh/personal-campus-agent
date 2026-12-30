@@ -94,7 +94,7 @@ class ReceiptCard(Card):
             status = receipt.status
             if status in FAILED:
                 tone, fallback = "error", "未完成"
-            elif status in {"pending_payment", "unverified", "partial"}:
+            elif status in {"pending", "pending_payment", "unverified", "partial"}:
                 tone, fallback = "pending", "待核对"
             elif receipt.committed:
                 tone, fallback = "success", "已完成"

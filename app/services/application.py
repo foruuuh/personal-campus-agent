@@ -36,6 +36,9 @@ class LearningService:
     def pending_count(self):
         return self._background.pending_count
 
+    def take_receipts(self, chat_id: str | None):
+        return self._background.take_receipts(chat_id)
+
     @storage
     def suggestions(self):
         return tuple(ReviewItem(item.id, item.preview) for item in self._background.suggestions())
@@ -48,7 +51,7 @@ class LearningService:
         return False
 
     def cancel(self):
-        self._background.cancel()
+        self._background.cancel(keep_pending=True)
 
     def tick(self):
         if not self._closed and (self._task is None or self._task.done()):

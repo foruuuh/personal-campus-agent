@@ -14,6 +14,7 @@ from app.db.models import (
     ChatTurn,
     MemoryRevision,
     MemorySource,
+    MemoryRecordRow,
     PortraitEntry,
     PortraitEvidence,
     TaskRevision,
@@ -159,6 +160,8 @@ class History:
         scope: ChatScope | None = None,
         allow_context: bool | None = None,
         last_query: str | None = None,
+        memory_refs: list[str] | None = None,
+        record_ids: tuple[str, ...] = (),
         learning=None,
         portrait_only: bool = False,
     ) -> ChatSummary:
@@ -206,6 +209,7 @@ class History:
                 answer=answer,
                 context_epoch=epoch,
                 allow_context=allow_context is not False,
+                memory_refs=memory_refs,
             )
             db.add(turn)
             if interaction_id:
@@ -234,11 +238,26 @@ class History:
                 ):
                     item.turn_id = turn.id
                     item.origin = "chat"
+                    for version in db.scalars(
+                        select(MemoryRecordRow)
+                        .join(PortraitEntry, PortraitEntry.id == MemoryRecordRow.portrait_id)
+                        .where(
+                            MemoryRecordRow.owner_id == self.owner_id,
+                            MemoryRecordRow.portrait_id == item.entry_id,
+                            MemoryRecordRow.version == PortraitEntry.version,
+                            MemoryRecordRow.source_id.is_(None),
+                        )
+                    ):
+                        version.source_id = turn.id
                 # 同轮可有多个已确认批次。按本机操作顺序给整轮分配唯一序号，
                 # 批内相对顺序保留，来源与重放仍按独立 operation_id 核对。
                 keys = (interaction_id, *operation_ids)
-                revisions = db.scalars(select(TaskRevision).where(TaskRevision.interaction_id.in_(keys)))
-                ordered = sorted(revisions, key=lambda rev: (keys.index(rev.interaction_id), rev.batch_index))
+                revisions = db.scalars(
+                    select(TaskRevision).where(TaskRevision.interaction_id.in_(keys))
+                )
+                ordered = sorted(
+                    revisions, key=lambda rev: (keys.index(rev.interaction_id), rev.batch_index)
+                )
                 for index, revision in enumerate(ordered):
                     task = db.get(TaskRow, revision.task_id)
                     if (
@@ -257,6 +276,15 @@ class History:
                     if allow_context is None:
                         turn.allow_context = False
             db.flush()
+            for record_id in record_ids:
+                record = db.get(MemoryRecordRow, record_id)
+                if (
+                    record
+                    and record.owner_id == self.owner_id
+                    and record.source_id is None
+                    and record.scope in (0, scope.topic_id)
+                ):
+                    record.source_id = turn.id
             learned = ()
             if learning:
                 from app.memory.consolidation import archive
@@ -330,6 +358,15 @@ class History:
 
         with self.sessions.begin() as db:
             remove_sources(db, self.owner_id, chat_id)
+            db.execute(
+                delete(MemoryRecordRow).where(
+                    MemoryRecordRow.owner_id == self.owner_id,
+                    MemoryRecordRow.status == "pending",
+                    MemoryRecordRow.source_id.in_(
+                        select(ChatTurn.id).where(ChatTurn.session_id == chat_id)
+                    ),
+                )
+            )
             db.execute(
                 delete(ChatSession).where(
                     ChatSession.id == chat_id, ChatSession.owner_id == self.owner_id

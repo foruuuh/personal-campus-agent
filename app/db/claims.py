@@ -1,5 +1,6 @@
 """资料、偏好与来源共用调用方的事务。这里不保存第二份字段值或聊天原文。"""
 
+import json
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from enum import StrEnum
@@ -82,7 +83,64 @@ def invalidate_context(db: Session, owner: int) -> None:
             ChatDigest.session_id.in_(select(ChatSession.id).where(ChatSession.owner_id == owner))
         )
     )
-    # 老问答未逐句标注哪些字来自个人记忆。收紧权限后仅允许使用新问答。
+    _advance_epoch(db, owner)
+
+
+def invalidate_related(db, owner, refs, sources, *, legacy=True):
+    """遗忘时只让相关来源、引用及其可能的后续转述失效，无关会话保留。
+
+    升级前没有依赖清单。旧问答可能读过旧资料，但不可能读过新版本才有的记录。
+    全局 epoch 仍会变化，令其他窗口和在途学习丢弃旧快照。
+    """
+    epoch = context_epoch(db, owner)
+    ids = {key for key in sources if key is not None}
+    chats = select(ChatSession.id).where(ChatSession.owner_id == owner)
+    current = (
+        ChatTurn.session_id.in_(chats) & (ChatTurn.context_epoch == epoch) & ChatTurn.allow_context
+    )
+    affected = {}
+    for key, chat_id, used in db.execute(
+        select(ChatTurn.id, ChatTurn.session_id, ChatTurn.memory_refs)
+        .where(current)
+        .order_by(ChatTurn.id)
+    ):
+        if key in ids or (legacy and used is None) or refs.intersection(used or ()):
+            affected.setdefault(chat_id, key)
+    for chat_id, start in affected.items():
+        db.execute(
+            update(ChatTurn)
+            .where(
+                ChatTurn.session_id == chat_id,
+                ChatTurn.id >= start,
+                ChatTurn.context_epoch == epoch,
+            )
+            .values(allow_context=False)
+        )
+    db.execute(update(ChatTurn).where(current).values(context_epoch=epoch + 1))
+    db.execute(delete(ChatDigest).where(ChatDigest.session_id.in_(affected.keys())))
+    db.execute(
+        update(ChatDigest)
+        .where(ChatDigest.session_id.in_(chats), ChatDigest.epoch == epoch)
+        .values(epoch=epoch + 1)
+    )
+    for chat in db.scalars(
+        select(ChatSession).where(
+            ChatSession.owner_id == owner, ChatSession.last_query.is_not(None)
+        )
+    ):
+        try:
+            saved = json.loads(chat.last_query)
+        except ValueError:
+            saved = None
+        if chat.id in affected or not isinstance(saved, dict) or saved.get("epoch") != epoch:
+            chat.last_query = None
+        else:
+            saved["epoch"] = epoch + 1
+            chat.last_query = json.dumps(saved, ensure_ascii=False)
+    _advance_epoch(db, owner)
+
+
+def _advance_epoch(db, owner):
     row = db.get(ContextEpoch, owner)
     if row is None:
         db.add(ContextEpoch(owner_id=owner, epoch=1))
@@ -103,6 +161,12 @@ def _scope(day: date | None) -> str:
 
 
 def _remove(db: Session, owner: int, rows: list[MemoryClaimRow]) -> None:
+    sources = db.scalars(
+        select(MemorySource.turn_id)
+        .join(MemoryRevision)
+        .where(MemoryRevision.claim_id.in_([r.id for r in rows]))
+    )
+    invalidate_related(db, owner, {f"field:{r.field}:{r.scope}" for r in rows}, sources)
     for row in rows:
         db.delete(row)
     db.flush()
@@ -115,7 +179,6 @@ def _remove(db: Session, owner: int, rows: list[MemoryClaimRow]) -> None:
         )
         .execution_options(synchronize_session=False)
     )
-    invalidate_context(db, owner)
 
 
 def record_changes(

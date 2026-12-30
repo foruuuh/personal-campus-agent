@@ -151,10 +151,23 @@ class Observation(MemorySchema):
     low_risk: bool = False
 
 
+class RecordSignal(MemorySchema):
+    """一条带来源的摘要。replaces 是本次 known 列表中的引用号。"""
+
+    kind: Literal["fact", "episode"]
+    title: str = Field(min_length=1, max_length=80)
+    content: str = Field(min_length=1, max_length=500)
+    evidence: str = Field(min_length=2, max_length=800, repr=False)
+    day: date | None = None
+    scope: Literal["global", "topic"] | None = None
+    replaces: int | None = Field(default=None, ge=1)
+    low_risk: bool = False
+
+
 class MemorySearch(MemorySchema):
     query: str = Field(min_length=1, max_length=240)
     scene: Scene | None = None
-    use: list[Dimension] = Field(default_factory=list, max_length=5)
+    use: list[Literal[Dimension, "fact", "episode"]] = Field(default_factory=list, max_length=7)
     style_slots: list[Literal["order", "author", "length", "teaching"]] = Field(
         default_factory=list,
         max_length=4,
@@ -173,7 +186,11 @@ class Extraction(MemorySchema):
 
     intent: IntentKind = "facts"
     candidates: list[Candidate] = Field(max_length=10)
+    claimed_save: bool = Field(
+        default=False, description="answer 是否已经向用户声称本轮保存了记忆。不代表实际保存。"
+    )
     portrait: PortraitPlan | None = None
+    records: list[RecordSignal] = Field(default_factory=list, max_length=4)
     decisions: dict[MemoryField, FieldDecision] | None = None
 
     @model_validator(mode="after")
@@ -190,6 +207,25 @@ class LiveExtraction(Extraction):
 
     intent: IntentKind
     decisions: dict[MemoryField, FieldDecision]
+
+
+class GlobalSignal(RecordSignal):
+    scope: Literal["global"] = "global"
+
+
+class GlobalObservation(Observation):
+    scope: Literal["global"] = "global"
+
+
+class GlobalPortrait(PortraitPlan):
+    signals: list[GlobalObservation] = Field(default_factory=list, max_length=4)
+
+
+class GlobalLiveExtraction(LiveExtraction):
+    """非专题会话只有账户范围。由 Instructor 将可用范围传给模型并校验。"""
+
+    records: list[GlobalSignal] = Field(default_factory=list, max_length=4)
+    portrait: GlobalPortrait | None = None
 
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))

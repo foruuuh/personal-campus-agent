@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.db.models import EDUCATION_LABELS
+from app.runtime.events import Receipt
 
 LABELS = {
     "name": "称呼",
@@ -71,3 +72,29 @@ class MemoryResult:
         if statement_only or not answer.strip():
             return summary
         return f"{answer.rstrip()}\n\n{summary}"
+
+
+def learning_receipt(
+    interaction: str, *, saved: int, review: int, pending: int, claimed: bool = False
+) -> Receipt | None:
+    """同一原始提问最多发布一次后台结果，提议不能被计为已保存。"""
+    parts = []
+    if saved:
+        parts.append(f"本机已自动保存 {saved} 项记忆。")
+    if review:
+        parts.append(f"「资料建议」新增 {review} 项待审核。")
+    if pending:
+        parts.append(f"「经历与事实」新增 {pending} 项待审核。")
+    if not parts:
+        if claimed:
+            return Receipt(
+                interaction, "memory.background", "unchanged", "本轮没有写入新的长期记忆。", False
+            )
+        return None
+    return Receipt(
+        interaction,
+        "memory.background",
+        "saved" if saved else "pending",
+        "".join(parts),
+        bool(saved),
+    )

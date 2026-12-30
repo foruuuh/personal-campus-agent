@@ -25,6 +25,11 @@ COSINE_SCALE = 10.0
 TOP_P = 0.90
 
 
+def rrf_score(*ranks: int | None) -> float:
+    """融合各检索器从 1 开始的名次，取平滑后的倒数求和，缺席的通道不投票。"""
+    return sum(1 / (RRF_K + rank) for rank in ranks if rank is not None)
+
+
 @dataclass(frozen=True, slots=True)
 class Segment:
     key: int
@@ -172,7 +177,7 @@ def rank_pages(
     result = []
     for code in left.keys() | right.keys():
         a, b = left.get(code), right.get(code)
-        score = sum(1 / (RRF_K + r) for r in (a, b) if r is not None)
+        score = rrf_score(a, b)
         # 若同一页命中了不同段落，选择排名更靠前的片段，同名次优先精确词项。
         if a is not None and (b is None or a <= b):
             segment = sparse[a - 1].segment

@@ -18,7 +18,7 @@ HELP = """本地命令
 /portrait                       查看动态画像与依据数量
 /profile                       查看资料
 /profile 称呼 专业 年级          只设置这三项，专业或年级可用 - 留空
-/profile delete                删除个人资料和所有偏好，需确认
+/profile delete                删除个人资料、偏好、画像和经历记录，需确认
 /prefs                         查看长期偏好
 /prefs 21:00 45 10             设置结束时间、专注分钟数、休息分钟数
 /prefs 今天 22:00               仅覆盖当天结束时间
@@ -35,12 +35,14 @@ def _profile(memory: MemoryManager, args: list[str], confirm) -> str:
         if user is None:
             return "还没有个人资料。输入 /help 查看设置方法。"
     elif args == ["delete"]:
-        if memory.get_profile() is None and not memory.portrait.entries():
+        if not memory.has_personal_data():
             return "没有可删除的资料。"
-        if not confirm("将删除本机个人资料、全部学习偏好和动态画像"):
+        if not confirm(
+            "将删除本机个人资料、学习偏好、动态画像、经历与事实的所有版本及待审建议，保留聊天记录"
+        ):
             return "已取消"
         memory.delete_profile()
-        return "已删除个人资料和学习偏好。动态画像已清空。"
+        return "已删除个人资料和学习偏好。动态画像、经历与事实和待审建议已清空。"
     elif len(args) == 3:
         name, major, grade = args
         if grade != "-" and not grade.isdecimal():

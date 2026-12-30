@@ -48,8 +48,8 @@ def iter_fallback_tokens(text: str) -> Iterator[str]:
             yield part
 
 
-def tokenize(text: str) -> list[str]:
-    """Tokenize at most 4096 characters into at most 128 relevance tokens.
+def tokenize(text: str, *, limit: int = _SIMILARITY_TOKEN_BUDGET) -> list[str]:
+    """Tokenize at most 4096 characters, retaining 128 relevance tokens by default.
 
     Jieba tokens without a letter or digit are dropped and do not use the 128-token budget.
 
@@ -63,8 +63,8 @@ def tokenize(text: str) -> list[str]:
         # jieba emits punctuation as standalone tokens; drop them like the
         # fallback does so they neither count as matches nor eat the budget.
         tokens = (token for token in jieba.cut(lowered) if any(char.isalnum() for char in token))
-        return list(islice(tokens, _SIMILARITY_TOKEN_BUDGET))
-    return list(islice(iter_fallback_tokens(lowered), _SIMILARITY_TOKEN_BUDGET))
+        return list(islice(tokens, limit))
+    return list(islice(iter_fallback_tokens(lowered), limit))
 
 
 def build_idf(corpus: list[list[str]]) -> dict[str, float]:

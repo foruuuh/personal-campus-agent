@@ -8,14 +8,14 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QMessageBox,
-    QPushButton,
     QTableWidgetItem,
 )
 
 from app.desktop.menus import LineEdit, PlainEdit
-from app.desktop.dialogs import Panel, RecordTable
+from app.desktop.dialogs import Panel, RecordTable, button
 from app.desktop.long_term import LongTermPanel
 from app.desktop.portrait_panel import PortraitPanel
+from app.desktop.records_panel import RecordsPanel
 from app.desktop.widgets import ACCENT, icon, label
 from app.services.contracts import EDUCATION_LABELS, LABELS, SharePolicy, StaleClaim, StorageError
 
@@ -62,7 +62,7 @@ class Correction(Panel):
             self.editor = LineEdit(format_value(claim))
             self.editor.selectAll()
         self.body.addWidget(self.editor)
-        self.info("更正后保留本机历史，旧问答不再自动发给模型。")
+        self.info("更正后保留本机历史，相关旧问答不再自动发给模型。")
         self.buttons("保存更正")
         self.editor.setFocus()
 
@@ -92,13 +92,17 @@ class MemoryPanel(Panel):
     def __init__(self, parent, memory):
         super().__init__(parent, "个人记忆", "brain")
         self.memory = memory
-        self.resize(660, 570)
+        self.resize(710, 570)
         self.setMinimumWidth(580)
         if memory.background:
-            self.review = self.action(self.top, "待审核", self.review_suggestions)
+            self.review = button(self.top, "资料建议", self.review_suggestions)
+        self.records_button = None
+        if not memory.temporary and memory.records is not None:
+            self.records_button = button(self.top, "经历与事实", self.show_records)
+            self.records_button.setToolTip("查看经历、事实与待审核记录")
         if memory.portrait:
-            self.settings = self.action(self.top, "核心与整理", self.show_long_term)
-            self.about = self.action(self.top, " 关于我", self.show_portrait)
+            self.settings = button(self.top, "核心与整理", self.show_long_term)
+            self.about = button(self.top, " 关于我", self.show_portrait)
             self.about.setObjectName("portraitLink")
             self.about.setIcon(icon("user-circle", ACCENT))
             self.about.setToolTip("查看和管理个人画像")
@@ -121,18 +125,18 @@ class MemoryPanel(Panel):
         line = QHBoxLayout()
         line.addWidget(self.sources, 1)
         self.body.addLayout(line)
-        self.original = self.action(line, "查看原话", self.open_original)
+        self.original = button(line, "查看原话", self.open_original)
         if memory.temporary:
             self.info("临时对话中仅供查看。请切换到普通对话后更改记忆。")
         else:
-            self.info("更正、忘记或设为仅本机后，所有会话的旧问答仍可查看，后续不再自动发送。")
+            self.info("更正、忘记或设为仅本机后，相关旧问答仍可查看，后续不再自动发送。")
         controls = QHBoxLayout()
-        self.forget = self.action(controls, "忘记此项", self.forget_current)
+        self.forget = button(controls, "忘记此项", self.forget_current)
         self.forget.setObjectName("forget")
         controls.addStretch()
-        self.policy = self.action(controls, "", self.toggle_policy)
-        self.edit = self.action(controls, "更正", self.edit_current)
-        self.action(controls, "完成", self.accept).setObjectName("primary")
+        self.policy = button(controls, "", self.toggle_policy)
+        self.edit = button(controls, "更正", self.edit_current)
+        button(controls, "完成", self.accept).setObjectName("primary")
         self.body.addLayout(controls)
         self.table.currentCellChanged.connect(self.select_row)
         self.sources.currentIndexChanged.connect(self.select_source)
@@ -142,13 +146,13 @@ class MemoryPanel(Panel):
         queue = self.memory.background
         dialog = Panel(self, "记忆建议", "brain")
         dialog.resize(580, 420)
-        dialog.info("勾选后保存或忽略。未处理的建议仅保留到应用退出，不会发送给聊天模型。")
+        dialog.info("勾选后保存或忽略。未处理的建议会留到下次审核。")
         table = RecordTable(
             ["选择", "建议保存的内容"], stretch=1, symbol="brain", empty="暂无待审核建议"
         )
         dialog.body.addWidget(table, 1)
         controls = QHBoxLayout()
-        self.action(controls, "稍后处理", dialog.reject)
+        button(controls, "稍后处理", dialog.reject)
         controls.addStretch()
         items = ()
 
@@ -183,8 +187,8 @@ class MemoryPanel(Panel):
                 QMessageBox.warning(dialog, "未能完成审核", "请重新打开个人记忆并核对。")
                 dialog.reject()
 
-        self.action(controls, "忽略所选", lambda: decide(False))
-        self.action(controls, "保存所选", lambda: decide(True)).setObjectName("primary")
+        button(controls, "忽略所选", lambda: decide(False))
+        button(controls, "保存所选", lambda: decide(True)).setObjectName("primary")
         dialog.body.addLayout(controls)
         try:
             reload()
@@ -194,6 +198,16 @@ class MemoryPanel(Panel):
         finally:
             dialog.deleteLater()
             self.refresh()
+
+    def show_records(self):
+        try:
+            dialog = RecordsPanel(self, self.memory)
+        except (ValueError, StorageError):
+            QMessageBox.warning(self, "打开失败", "暂时无法读取经历与事实。")
+            return
+        dialog.exec()
+        dialog.deleteLater()
+        self.refresh()
 
     def show_long_term(self):
         try:
@@ -213,17 +227,17 @@ class MemoryPanel(Panel):
             QMessageBox.warning(self, "无法打开", "暂时无法读取画像。")
         self.refresh()
 
-    def action(self, row, title, callback):
-        button = QPushButton(title)
-        button.setAutoDefault(False)
-        button.clicked.connect(callback)
-        row.addWidget(button)
-        return button
-
     def reload(self, selected=None):
         if self.memory.background:
             count = self.memory.background.pending_count
-            self.review.setText(f"待审核 {count}" if count else "待审核")
+            self.review.setText(f"资料建议 · {count}" if count else "资料建议")
+        if self.records_button is not None:
+            try:
+                count = sum(item.status == "pending" for item in self.memory.records.list())
+            except (StorageError, ValueError):
+                # 故障提示由经历面板展示，资料、画像仍然可以操作。
+                count = None
+            self.records_button.setText(f"经历与事实 · {count} 待审" if count else "经历与事实")
         self.claims = sorted(
             self.memory.list_claims(),
             key=lambda c: (
@@ -262,8 +276,8 @@ class MemoryPanel(Panel):
     def select_row(self, row):
         self.claim = self.claims[row] if row >= 0 else None
         self.sources.clear()
-        for button in (self.forget, self.policy, self.edit):
-            button.setVisible(bool(self.claim) and not self.memory.temporary)
+        for control in (self.forget, self.policy, self.edit):
+            control.setVisible(bool(self.claim) and not self.memory.temporary)
         self.sources.setVisible(bool(self.claim))
         self.original.setVisible(bool(self.claim))
         if not self.claim:
@@ -330,7 +344,7 @@ class MemoryPanel(Panel):
         dialog.info(
             f"确认移除「{scope_name(self.claim)}」中的「{LABELS[self.claim.field]}」及其来源关联？"
         )
-        dialog.info("其他记忆和聊天原文会保留。所有会话的旧问答不再自动发给模型。")
+        dialog.info("保留其他记忆和聊天原文，相关旧问答不再自动发送。")
         if self.claim.only_on:
             dialog.info("删除这项单日例外后，该日会沿用已有的长期设置。")
         dialog.buttons("确认忘记", danger=True)

@@ -7,7 +7,7 @@ from functools import wraps
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.history import ChatScope, History
-from app.memory import MemoryManager
+from app.memory import MemoryManager, records
 from app.services.contracts import Evidence, PortraitItem, StorageError, TaskConflict, Overview
 from app.tools.tasks import quick_list
 
@@ -159,6 +159,45 @@ class LongTermService:
         self._store.configure(selected, settings, expected_epoch=expected_epoch)
 
 
+class PersonalRecords:
+    def __init__(self, sessions, owner):
+        self.sessions, self.owner = sessions, owner
+
+    @storage
+    def list(self):
+        with self.sessions() as db:
+            return records.list_records(db, self.owner)
+
+    @storage
+    def save(self, kind, title, content, *, day=None, previous=None, local_only=False):
+        with self.sessions.begin() as db:
+            records.save(
+                db,
+                self.owner,
+                kind,
+                title,
+                content,
+                day=day,
+                previous=previous,
+                local_only=local_only,
+            )
+
+    @storage
+    def forget(self, item):
+        with self.sessions.begin() as db:
+            records.forget(db, self.owner, item)
+
+    @storage
+    def original(self, item):
+        with self.sessions() as db:
+            return records.original(db, self.owner, item)
+
+    @storage
+    def review(self, item, accept):
+        with self.sessions.begin() as db:
+            records.review(db, self.owner, item, accept)
+
+
 class SessionService:
     """每个聊天页一个实例。短期上下文和未决操作永远不在不同页面之间共享。"""
 
@@ -180,6 +219,7 @@ class SessionService:
         self.portrait = (
             PortraitService(self._memory.portrait, app.history) if not temporary else None
         )
+        self.records = PersonalRecords(app._sessions, app.owner) if not temporary else None
         self.long_term = app.long_term if not temporary else None
         self.background = app.learning if not temporary else None
 

@@ -20,6 +20,23 @@ from app.desktop.theme import ACCENT, MUTED, THEMES, glyph, label
 from app.services import CampusSystem, StorageError
 
 
+def button(row, title, callback):
+    item = QPushButton(title)
+    item.setAutoDefault(False)
+    item.clicked.connect(callback)
+    row.addWidget(item)
+    return item
+
+
+def choices(items, value=None):
+    box = QComboBox()
+    for key, text in items.items():
+        box.addItem(text, key)
+    if value is not None:
+        box.setCurrentIndex(box.findData(value))
+    return box
+
+
 class RecordTable(QTableWidget):
     """本地记录共用表头和空状态。空状态不占据数据行。"""
 
@@ -274,13 +291,13 @@ class Preferences(Panel):
         )
         self.local.setEnabled(bool(parent.model))
         self.recall = self.setting(
-            "自动带入核心记忆",
-            "回复前带入已勾选的核心记忆。助手仍可按需查找其他获准记录。",
+            "自动带入相关记忆",
+            "带入已勾选的核心记忆和相关摘要。关闭后助手仍可按需查询。",
             parent.recall,
         )
         self.extract = self.setting(
             "回复后在后台学习",
-            "模型会分析本轮问答和最近两轮摘录。可在「个人记忆」审核建议。关闭学习或退出会清空未审核建议。",
+            "模型会分析本轮问答、最近两轮摘录和允许使用的相关摘要。",
             parent.extract,
         )
         for box in (self.recall, self.extract):

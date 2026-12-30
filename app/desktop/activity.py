@@ -33,6 +33,7 @@ NAMES = {
     "get_user_profile": "读取个人资料",
     "get_study_preferences": "查看学习偏好",
     "search_memories": "检索个人记忆",
+    "memory.background": "后台整理个人记忆",
     "propose_profile_update": "整理个人资料",
     "propose_preference_update": "整理学习偏好",
     "propose_portrait_update": "整理个人画像",
@@ -69,6 +70,7 @@ FAILED = {"error", "failed", "unavailable", "invalid", "timeout"}
 STATUS = {
     "cancelled": "已取消",
     "declined": "未确认",
+    "pending": "待审核",
     "pending_payment": "待支付",
     "unverified": "结果待核对",
     "existing_order": "已有订单",

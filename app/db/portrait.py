@@ -1,15 +1,18 @@
 """动态画像。只累计当前用户消息的证据，不读取历史批量推断。"""
 
+import json
 from dataclasses import dataclass
 from uuid import uuid4
 
 from sqlalchemy import delete, func, select, update
 
-from app.db.claims import context_epoch, invalidate_context
+from app.db.claims import context_epoch, invalidate_context, invalidate_related
 from app.db.history import topic_for_owner
 from app.db.models import (
     ChatSession,
     ChatTurn,
+    MemoryJob,
+    MemoryRecordRow,
     PortraitEntry,
     PortraitEvidence,
     PortraitOptOut,
@@ -56,8 +59,9 @@ def display(entry):
 
 
 def slot_for(category, value):
-    if category not in CATEGORIES or not value or not value.isprintable() or len(value) > 120:
-        raise ValueError("请填写 1 到 120 个可见字符。")
+    # slot 仅供同场景完全相同的内容去重。语义修订绑定稳定的 series 与版本。
+    if category not in CATEGORIES or not value or not value.isprintable() or len(value) > 500:
+        raise ValueError("请填写 1 到 500 个可见字符。")
     if category == "preference":
         if value not in STYLES:
             raise ValueError("请选择有效的协作方式。")
@@ -199,6 +203,8 @@ class Portrait:
                 raise ValueError("这个范围已有同类设置，请直接更正原条目。")
             if previous:
                 row = self._checked(db, previous)
+                if row.category != category:
+                    raise ValueError("更正时请保留原画像维度。")
                 changed = (row.value, row.scene, row.category, row.scope) != (
                     value,
                     scene,
@@ -231,12 +237,38 @@ class Portrait:
             row.local_only, row.updated_at = local_only, utc_now()
             db.flush()
             db.add(PortraitEvidence(entry_id=row.id, interaction_id=uuid4().hex, origin="manual"))
+            from app.memory.records import track_portrait
+
+            track_portrait(db, row)
             return row.id
 
     def forget(self, entry):
         with self.sessions.begin() as db:
-            db.delete(self._checked(db, entry))
-            invalidate_context(db, self.owner)
+            row = self._checked(db, entry)
+            if row.category != "preference":
+                return forget_entry(db, self.owner, row)
+            sources = db.scalars(
+                select(PortraitEvidence.turn_id).where(PortraitEvidence.entry_id == row.id)
+            )
+            if row.category == "preference":
+                # 同一批里可能还包含别的协作方式，只撤销同场景同槽位的未处理观察。
+                jobs = select(MemoryJob).where(
+                    MemoryJob.owner_id == self.owner, MemoryJob.scene == row.scene
+                )
+                for job in db.scalars(jobs):
+                    signals = json.loads(job.signals)
+                    keep = [
+                        s
+                        for s in signals
+                        if (job.topic_id if s[1] == "topic" else 0) != row.scope
+                        or STYLES[s[0]][0] != row.slot
+                    ]
+                    if keep:
+                        job.signals = json.dumps(keep)
+                    else:
+                        db.delete(job)
+            invalidate_related(db, self.owner, {f"portrait:{row.id}"}, sources)
+            db.delete(row)
 
     def read_slot(self, scope, scene, slot):
         with self.sessions() as db:
@@ -345,10 +377,29 @@ class Portrait:
                     turn_id=turn_id,
                 )
             )
+            from app.memory.records import track_portrait
+
+            track_portrait(db, row, turn_id)
             changed.append(BASIS[row.basis])
         if revoked_core:
             invalidate_context(db, self.owner)
         return changed
+
+
+def forget_entry(db, owner, row):
+    if row.owner_id != owner:
+        raise ValueError("画像已变化。")
+    sources = db.scalars(
+        select(PortraitEvidence.turn_id)
+        .where(PortraitEvidence.entry_id == row.id)
+        .union(
+            select(MemoryRecordRow.source_id).where(
+                MemoryRecordRow.owner_id == owner, MemoryRecordRow.portrait_id == row.id
+            )
+        )
+    )
+    invalidate_related(db, owner, {f"portrait:{row.id}", f"record:{row.id}"}, sources)
+    db.delete(row)
 
 
 def remove_sources(db, owner, chat_id):

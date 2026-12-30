@@ -17,13 +17,16 @@ from app.db.models import (
     PortraitOptOut,
     User,
 )
-from app.db.portrait import CATEGORIES, SCENES, Learning, Portrait, display, slot_for
+from app.db.portrait import BASIS, CATEGORIES, SCENES, Learning, Portrait, display, slot_for
+from app.memory import proposals, records
 from app.memory.agent import MemoryAgent
 from app.memory.consolidation import archive
 from app.memory.decisions import resolve_decision
-from app.memory.receipts import preview_fields
+from app.memory.intent import skip_extraction
+from app.memory.receipts import learning_receipt, preview_fields
 from app.memory.schemas import PROFILE_FIELDS, Observation
 from app.memory.store import options
+from app.runtime.events import Receipt
 
 log = logging.getLogger("campus.learning")
 
@@ -71,6 +74,8 @@ class LearningJob:
     question: str
     answer: str
     history: tuple[tuple[str, str], ...] = ()
+    allow_related: bool = False
+    selected_records: tuple[tuple[str, int], ...] | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -91,6 +96,9 @@ class BackgroundMemory:
         self.store = Portrait(sessions, owner)
         self._queue = deque(maxlen=32)
         self._pending = {}
+        self._receipts: dict[tuple[str | None, str], Receipt] = {}
+        with sessions.begin() as db:
+            self._reload(db)
         # 投递只碰队列锁，数据库被占用时也不阻塞下一条消息入队。
         self._queue_lock = Condition()
         self._lock = Lock()
@@ -113,13 +121,26 @@ class BackgroundMemory:
                     self._queue.clear()
                     log.warning("后台线程不可用，跳过本轮学习。")
 
-    def cancel(self, *, close=False):
+    def cancel(self, *, close=False, keep_pending=False):
         """关闭自动提取或退出时使在途结果失效，不等待网络。"""
         with self._lock, self._queue_lock:
             self._closed |= close
             self._generation += 1
             self._queue.clear()
+            self._receipts.clear()
+            if keep_pending and not close:
+                return
             self._pending.clear()
+            if not close:
+                with self.sessions.begin() as db:
+                    proposals.remove(db, self.owner, None)
+                    records.discard_pending(db, self.owner)
+
+    def take_receipts(self, chat_id: str | None) -> tuple[Receipt, ...]:
+        """只取本会话已提交的结果。与模型请求和数据库事务使用不同的锁。"""
+        with self._queue_lock:
+            keys = [key for key in self._receipts if key[0] == chat_id]
+            return tuple(self._receipts.pop(key) for key in keys)
 
     def wait_idle(self, timeout=None):
         with self._queue_lock:
@@ -151,8 +172,39 @@ class BackgroundMemory:
                     turn = db.get(ChatTurn, src.turn_id)
                     if (turn.question, turn.answer) != (job.question, job.answer):
                         return
+                candidates = (
+                    records.list_records(db, self.owner, active_in=src.scope.topic_id or 0)
+                    if src.turn_id and job.allow_related
+                    else []
+                )
+        if job.selected_records is not None:
+            # 主请求已选过的摘要直接复用，过滤掉等待期间被撤销或更新的版本。
+            visible = {(c.series, c.version): c for c in candidates}
+            known = tuple(visible[key] for key in job.selected_records if key in visible)[:6]
+        else:
+            known = records.related_versions(candidates, job.question) if candidates else ()
+        if known:
+            with self.sessions() as db:
+                if not src.valid(db, self.owner) or generation != self._generation:
+                    return
+        references = tuple(
+            {
+                "ref": i,
+                "kind": item.kind,
+                "title": item.title,
+                "content": item.content,
+                "day": str(item.day) if item.day else None,
+                "scope": "topic" if item.scope else "global",
+            }
+            for i, item in enumerate(known, 1)
+        )
         result = job.agent.analyze(
-            job.question, today=job.today, answer=job.answer, history=job.history
+            job.question,
+            today=job.today,
+            answer=job.answer,
+            history=job.history,
+            known=references,
+            in_topic=bool(src.scope.topic_id),
         )
         if result.status in ("failed", "skipped") or result.intent.kind in ("blocked", "material"):
             return
@@ -162,13 +214,55 @@ class BackgroundMemory:
             with self.sessions.begin() as db:
                 if not src.valid(db, self.owner):
                     return
-                proposals = list(self._fields(db, src, result))
+                suggestions = list(self._fields(db, src, result))
+                saved = 0
                 if result.portrait:
-                    proposals.extend(self._portrait(db, job, result.portrait))
-            for item in proposals:
-                self._pending[item.key] = item
-            while len(self._pending) > 64:
-                del self._pending[next(iter(self._pending))]
+                    saved = self._portrait(db, job, result, suggestions)
+                changes = ()
+                if result.records and src.valid(db, self.owner):
+                    changes = records.merge(
+                        db,
+                        self.owner,
+                        job,
+                        result.records,
+                        known,
+                        automatic=options(db, self.owner).auto_notes,
+                    )
+                pending, added = self._stage_suggestions(db, src, suggestions)
+            # 只有事务提交成功后，才能发布保存或待审核回执。摘要和用户原话不进入通知。
+            self._pending = pending
+            receipt = learning_receipt(
+                src.interaction,
+                saved=saved + sum(r.status == "active" for r in changes),
+                review=added,
+                pending=sum(r.status == "pending" for r in changes),
+                claimed=result.claimed_save,
+            )
+            if receipt:
+                with self._queue_lock:
+                    self._receipts[src.chat_id, src.interaction] = receipt
+                    if len(self._receipts) > 64:
+                        del self._receipts[next(iter(self._receipts))]
+
+    def _stage_suggestions(self, db, src, suggestions):
+        if not suggestions or not src.valid(db, self.owner):
+            return self._pending, 0
+        self._reload(db)
+        pending = self._pending.copy()
+        for item in suggestions:
+            pending.pop(item.key, None)
+            pending[item.key] = item
+        while len(pending) > 64:
+            del pending[next(iter(pending))]
+        proposals.remove(
+            db, self.owner, (v for k, v in self._pending.items() if pending.get(k) is not v)
+        )
+        added = 0
+        for item in suggestions:
+            if pending.get(item.key) is item:
+                proposals.persist(db, self.owner, item)
+                added += 1
+        return pending, added
 
     def _fields(self, db, src, result):
         values = {**result.draft.profile, **result.draft.preferences, **result.review_only}
@@ -195,7 +289,8 @@ class BackgroundMemory:
         )
         return claims.snapshot(row, [key])[key]
 
-    def _portrait(self, db, job, plan):
+    def _portrait(self, db, job, result, suggestions):
+        plan = result.portrait
         src = job.source
         config = options(db, self.owner)
         seen = {}
@@ -214,7 +309,11 @@ class BackgroundMemory:
                     item.basis == "request" and not (config.background and item.repeatable)
                 ):
                     continue
-            elif item.basis == "request" or item.value not in item.evidence:
+            elif (
+                item.basis == "request"
+                or skip_extraction(item.value)
+                or result.intent.kind not in ("facts", "mixed")
+            ):
                 continue
             try:
                 slot = slot_for(item.category, item.value)
@@ -250,7 +349,7 @@ class BackgroundMemory:
                 and item.basis == "explicit"
                 or config.auto_notes
                 and item.low_risk
-                and item.category in ("interest", "skill")
+                and item.category != "preference"
                 and item.basis == "explicit"
             ):
                 automatic.append(item)
@@ -258,15 +357,20 @@ class BackgroundMemory:
             preview = f"{CATEGORIES[item.category]} · {SCENES[scene]} · {'专题' if scope else '全局'} · {display(item)}"
             if prior:
                 preview += "\n原记录 · " + display(prior)
-            yield Suggestion(src, key, preview, item, (prior.id, prior.version) if prior else None)
-        if automatic:
-            batch = Learning(
-                plan.scene, tuple(automatic), src.interaction, src.epoch, src.scope.topic_id
+            suggestions.append(
+                Suggestion(src, key, preview, item, (prior.id, prior.version) if prior else None)
             )
-            if src.turn_id:
-                archive(db, self.sessions, self.owner, db.get(ChatTurn, src.turn_id), batch)
-            else:
-                self.store.apply(db, batch, None)
+        if not automatic:
+            return 0
+        batch = Learning(
+            plan.scene, tuple(automatic), src.interaction, src.epoch, src.scope.topic_id
+        )
+        if src.turn_id:
+            changes = archive(db, self.sessions, self.owner, db.get(ChatTurn, src.turn_id), batch)
+        else:
+            changes = self.store.apply(db, batch, None)
+        # 仅积累证据或入队等待定期归并的偏好尚未生效。
+        return sum(change != BASIS["pending"] for change in changes)
 
     def _valid(self, db, item):
         if not item.source.valid(db, self.owner):
@@ -280,11 +384,31 @@ class BackgroundMemory:
             )
         return self._current(db, item.key[0]) == item.previous
 
+    def _reload(self, db):
+        # 只恢复有归档且仍有权限的建议。未归档的终端建议仅在本进程保留。
+        old = self._pending
+        pending = {}
+        obsolete = []
+        for item in proposals.restore(db, self.owner):
+            if not self._valid(db, item):
+                obsolete.append(item)
+                continue
+            if item.key in pending:
+                obsolete.append(pending[item.key])
+            cached = old.get(item.key)
+            pending[item.key] = cached if cached == item and cached.id == item.id else item
+        proposals.remove(db, self.owner, obsolete)
+        for key, item in old.items():
+            if item.source.turn_id is None and self._valid(db, item):
+                pending[key] = item
+        self._pending = pending
+
     def suggestions(self):
         with self._lock:
-            if self._pending:
-                with self.sessions() as db:
-                    self._pending = {k: v for k, v in self._pending.items() if self._valid(db, v)}
+            if self._closed:
+                return ()
+            with self.sessions.begin() as db:
+                self._reload(db)
             return tuple(self._pending.values())
 
     @property
@@ -297,11 +421,11 @@ class BackgroundMemory:
         with self._lock:
             if self._pending.get(item.key) is not item:
                 return False
-            if not accept:
-                del self._pending[item.key]
-                return True
             with self.sessions.begin() as db:
-                saved = self._valid(db, item) and self._save(db, item)
+                exists = item.source.turn_id is None or proposals.remove(db, self.owner, [item])
+                saved = bool(
+                    exists and (not accept or (self._valid(db, item) and self._save(db, item)))
+                )
             del self._pending[item.key]
             return saved
 

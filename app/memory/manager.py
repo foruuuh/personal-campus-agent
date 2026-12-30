@@ -19,6 +19,8 @@ from app.db.models import (
     ChatTurn,
     EducationLevel,
     MemoryJob,
+    MemoryProposal,
+    MemoryRecordRow,
     MemoryRevision,
     MemorySource,
     PortraitEntry,
@@ -93,6 +95,8 @@ class MemoryManager:
             (background or BackgroundMemory(sessions, user_id)) if self.portrait else None
         )
         self.pending_learning: LearningJob | None = None
+        self.memory_refs: set[str] = set()
+        self.new_record_ids: list[str] = []
         self.allow_context = True
         self.scope = INDEPENDENT
         self.bind_scope(scope)
@@ -154,6 +158,9 @@ class MemoryManager:
         else:
             epoch = 0
         if self._epoch != epoch:
+            if self.context.chat_id and not self.temporary:
+                self.resume_chat(self.context.chat_id)
+                return self._epoch
             self.clear_short_term()
             self._epoch = epoch
         return epoch
@@ -212,6 +219,8 @@ class MemoryManager:
             scope=self.scope,
             allow_context=self.allow_context,
             last_query=self.query_snapshot(epoch),
+            memory_refs=sorted(self.memory_refs),
+            record_ids=tuple(self.new_record_ids),
         )
         self.archived(saved)
         if (
@@ -353,6 +362,46 @@ class MemoryManager:
             )
             return _snapshot(user)
 
+    def save_record(
+        self,
+        kind,
+        title,
+        content,
+        *,
+        epoch,
+        scope,
+        previous,
+        category=None,
+        scene="general",
+        interaction=None,
+    ):
+        from app.memory.records import save
+
+        self._require_writable()
+        with self._transaction() as db:
+            if epoch != claims.context_epoch(db, self._user_id):
+                raise claims.StaleClaim("记忆已变化。")
+            record = save(
+                db,
+                self._user_id,
+                kind,
+                title,
+                content,
+                scope=scope,
+                previous=previous,
+                category=category,
+                scene=scene,
+                interaction=interaction,
+            )
+        self.new_record_ids.append(record.id)
+
+    def has_personal_data(self) -> bool:
+        with self._transaction() as db:
+            return db.get(User, self._user_id) is not None or any(
+                db.scalar(select(select(table).where(table.owner_id == self._user_id).exists()))
+                for table in (PortraitEntry, MemoryJob, MemoryProposal, MemoryRecordRow)
+            )
+
     def delete_profile(self) -> None:
         """删除本人的资料，数据库外键会同时删除关联偏好。"""
         self._require_writable()
@@ -364,7 +413,13 @@ class MemoryManager:
             pending = session.execute(delete(MemoryJob).where(MemoryJob.owner_id == self._user_id))
             if user is not None:
                 session.delete(user)
-            if user is not None or removed.rowcount or pending.rowcount:
+            records = session.execute(
+                delete(MemoryRecordRow).where(MemoryRecordRow.owner_id == self._user_id)
+            )
+            proposals = session.execute(
+                delete(MemoryProposal).where(MemoryProposal.owner_id == self._user_id)
+            )
+            if user is not None or any(r.rowcount for r in (removed, pending, records, proposals)):
                 claims.invalidate_context(session, self._user_id)
 
     def get_preferences(self, day: date | None = None) -> profiles.StudySettings:

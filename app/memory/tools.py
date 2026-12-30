@@ -64,10 +64,20 @@ class PreferenceUpdate(StudyPreferences, PreferenceScope):
 
 
 class PortraitUpdate(MemorySchema):
-    scene: Scene
-    category: Dimension
-    value: ProfileText
-    scope: Literal["global", "topic"] = "global"
+    scene: Scene = "general"
+    category: Literal[Dimension, "fact", "episode"] = "fact"
+    value: str = Field(min_length=1, max_length=500)
+    title: str | None = Field(default=None, min_length=1, max_length=80)
+    replaces: int | None = Field(
+        default=None, ge=1, description="同一事项更新填原 ref"
+    )
+    scope: Literal["global", "topic"] | None = Field(
+        default=None, description="默认全局，替换自动继承原范围"
+    )
+
+
+class GlobalPortraitUpdate(PortraitUpdate):
+    scope: Literal["global"] = "global"
 
 
 _EXPLICIT = FieldDecision(missing="ADD", different="UPDATE")
@@ -79,6 +89,7 @@ _MEMORY_TOOLS = (
     "propose_preference_update",
     "propose_portrait_update",
 )
+_WRITES = {name for name in _MEMORY_TOOLS if name.startswith("propose_")}
 
 
 class MemoryTurn:
@@ -98,6 +109,11 @@ class MemoryTurn:
         self.memory = memory
         # 独立创建工具时也先同步会话版本，再捕获查询引用和授权范围。
         self._epoch = memory.sync_context()
+        memory.memory_refs.clear()
+        memory.new_record_ids.clear()
+        self.selector = None
+        self.selected_records = None
+        self.record_refs: dict[tuple[str, int], int] = {}
         self.working = WorkingMemory(
             memory.focus, memory.related, topics=memory.topics.model_copy(deep=True)
         )
@@ -253,6 +269,10 @@ class MemoryTurn:
                 return {}
             self.use_local_data()
 
+        for key in fields:
+            self.memory.memory_refs.add(f"field:{key}:global")
+            if plan.day and key in plan.preferences:
+                self.memory.memory_refs.add(f"field:{key}:{plan.day}")
         self._profile.update(new_profile)
         cached_prefs = self._preferences.setdefault(plan.day, {})
         cached_prefs.update(new_prefs)
@@ -300,6 +320,7 @@ class MemoryTurn:
             self.can_personalize
             and self.memory.allow_context
             and not self.explicit_write
+            and not any(e.name in _WRITES for e in self.tools.executions)
             and not self._receipts
         )
 
@@ -324,20 +345,91 @@ class MemoryTurn:
             return {"status": "skipped"}
         return {"status": "ok" if data else "not_set", "items": data}
 
+    def _propose_record(self, args: PortraitUpdate):
+        topic = self.memory.scope.topic_id
+        scope = topic if args.scope == "topic" else 0
+        previous = None
+        if args.replaces:
+            previous = next(
+                (
+                    r
+                    for r in self.memory.long_term.records(topic or 0, self.epoch)
+                    if self.record_refs.get((r.series, r.version)) == args.replaces
+                ),
+                None,
+            )
+            if not previous:
+                return {"error": "没有对应的当前版本，请先检索相关记忆。"}
+            if args.scope and scope != previous.scope:
+                return {"error": "替换保留原记忆的范围，请省略 scope。"}
+            scope = previous.scope
+            if previous.content == args.value and (not args.title or args.title == previous.title):
+                self._receipts["portrait", None] = WriteReceipt("个人记忆", "unchanged")
+                self.tools.disable("propose_portrait_update")
+                return {"status": "unchanged"}
+        elif args.category in CATEGORIES:
+            if args.category in self.memory.portrait.disabled():
+                return {"status": "skipped", "reason": "此类画像已停用"}
+            try:
+                existing = self.memory.portrait.read_slot(
+                    scope, args.scene, slot_for(args.category, args.value)
+                )
+            except ValueError as exc:
+                return {"error": str(exc)}
+            if existing:
+                if existing.local_only:
+                    return {"status": "skipped"}
+                self._receipts["portrait", None] = WriteReceipt("个人画像", "unchanged")
+                self.tools.disable("propose_portrait_update")
+                return {"status": "unchanged"}
+        kind = previous.kind if previous else ("episode" if args.category == "episode" else "fact")
+        title = args.title or (
+            previous.title
+            if previous
+            else CATEGORIES.get(args.category, args.value.strip().partition("\n")[0][:32])
+        )
+        label = "经历与决定" if kind == "episode" else "事实与进展"
+        prompt = f"{'更新' if previous else '保存'}{label} · {'当前专题' if scope else '全局'}\n{title} · {args.value}"
+        if previous:
+            prompt += f"\n原记录 · {previous.title} · {previous.content}"
+        self.tools.disable("propose_portrait_update")
+        if not self._approve("portrait.write", prompt):
+            status = "cancelled"
+        else:
+            try:
+                self.memory.save_record(
+                    kind,
+                    title,
+                    args.value,
+                    epoch=self.epoch,
+                    scope=scope,
+                    previous=previous,
+                    category=args.category,
+                    scene=args.scene,
+                    interaction=self.interaction_id,
+                )
+                status = "saved"
+            except (ValueError, SQLAlchemyError):
+                status = "failed"
+        self._receipts["portrait", None] = WriteReceipt(label, status)
+        return {"status": status}
+
     def propose_portrait(self, args: PortraitUpdate) -> dict:
         self.explicit_write = True
         if not self.can_personalize or ("portrait", None) in self._receipts:
             return {"status": "skipped"}
         if args.scope == "topic" and not self.memory.scope.topic_id:
             return {"error": "当前不在专题会话。"}
+        if args.category != "preference":
+            return self._propose_record(args)
+        if args.replaces:
+            return {"error": "协作方式使用场景与偏好值，不替换其他事实。"}
         try:
             slot = slot_for(args.category, args.value)
         except ValueError as exc:
             return {"error": str(exc)}
         if args.category in self.memory.portrait.disabled():
             return {"status": "skipped", "reason": "此类画像已停用"}
-        if args.category != "preference" and not any(args.value in q for q in self._user_words()):
-            return {"error": "请摘录本人在当前对话中明确提供的内容。"}
         local_scope = self.memory.scope.topic_id if args.scope == "topic" else 0
         previous = self.memory.portrait.read_slot(local_scope, args.scene, slot)
         if previous and (previous.local_only or previous.basis in ("confirmed", "corrected")):
@@ -356,7 +448,7 @@ class MemoryTurn:
             status = "cancelled"
         else:
             signal = Observation(
-                **args.model_dump(exclude={"scene"}),
+                **args.model_dump(exclude={"scene", "title", "replaces"}, exclude_none=True),
                 subject="self",
                 basis="explicit",
                 evidence=self.question[:240] if len(self.question) >= 2 else "本人确认",
@@ -589,7 +681,7 @@ class MemoryTurn:
         self.tools.register(
             Tool(
                 "search_memories",
-                "根据当前需要检索可用的兴趣、目标、能力、习惯和协作偏好。可指定场景和维度。",
+                "跨会话查找已记录的事实、项目进展、经历、决定与原因，以及画像和偏好。用主题检索，仅返回当前有效摘要。",
                 MemorySearch,
                 self.search,
                 reusable=True,
@@ -606,8 +698,8 @@ class MemoryTurn:
         self.tools.register(
             Tool(
                 "propose_portrait_update",
-                "用户要求长期记住兴趣、技能、目标、习惯时摘录本人用语。协作偏好用 code_first、explain_first、hands_on、provide、concise、detailed、example_first 或 hint_first。确认后保存。",
-                PortraitUpdate,
+                "记住或修订。value 概括现状与原因，更新沿用原 ref（可先查 search_memories），独立事项另存。协作 preference 的 value 仅填代码 code_first、explain_first、hands_on（本人动手）、provide、concise、detailed、example_first、hint_first。",
+                PortraitUpdate if self.memory.scope.topic_id else GlobalPortraitUpdate,
                 self._with_receipt(self.propose_portrait),
                 changes_state=True,
             )
@@ -615,7 +707,7 @@ class MemoryTurn:
         self.tools.register(
             Tool(
                 "get_user_profile",
-                "按需查询用户的称呼、学校、院系、专业、学历、年级和研究方向。兴趣和协作偏好另属画像。",
+                "按字段查本人基本资料。",
                 ProfileQuery,
                 self.profile,
                 reusable=True,
@@ -624,7 +716,7 @@ class MemoryTurn:
         self.tools.register(
             Tool(
                 "propose_profile_update",
-                "用户要求记住或更新本人资料时，将当前会话中本人明确提供的字段合并为一次保存提议。本机确认后写入。",
+                "确认保存本人固定资料。动态目标用 propose_portrait_update。",
                 ProfileUpdate,
                 self._with_receipt(self.propose_profile),
                 changes_state=True,
@@ -643,7 +735,7 @@ class MemoryTurn:
         self.tools.register(
             Tool(
                 "propose_preference_update",
-                "按用户要求提议保存本人的学习计时设置。区分单日与长期，只填变更字段，结束时间用 HH:MM。本机确认后写入。",
+                "保存单日或长期计时偏好，只填变更项。本机确认后写入。",
                 PreferenceUpdate,
                 self._with_receipt(self.update),
                 changes_state=True,

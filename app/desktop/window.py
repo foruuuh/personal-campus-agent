@@ -1395,7 +1395,7 @@ class Window(QWidget):
         if self.worker:
             return
         if self.page.chat_id or self.page.feed.count() > 2 or self.editor.toPlainText().strip():
-            prompt = "永久删除这段对话的全部本机历史和草稿？个人资料和学习偏好会保留。仅依赖这段聊天的画像会撤销。"
+            prompt = "永久删除这段对话的本机历史和草稿？已保存的资料、学习偏好和经历记录会保留。仅依赖这段聊天的画像和待审建议会撤销。"
             if self.page.chat_id:
                 try:
                     affected, linked_tasks = self.history.dependencies(self.page.chat_id)
@@ -1743,6 +1743,9 @@ class Window(QWidget):
         task.deleteLater()
         if task.result.saved is not None:
             self.page.chat_id = task.result.saved.id
+            if self.page.latest is not None:
+                self.page.latest.setObjectName(f"answer-{task.job.id}")
+                self.organizer.deliver()
             self.chats.currentItem().setData(Qt.ItemDataRole.UserRole, task.result.saved.id)
             self.chats.currentItem().setText(
                 self.chat_title(task.result.saved.title, task.result.saved.scope)

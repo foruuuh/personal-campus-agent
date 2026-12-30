@@ -71,6 +71,10 @@ def create_agent(
             check_cancelled=check_cancelled,
         )
 
+        if auto_recall and memory.personal_mode and memory.long_term:
+            from app.llm import client
+
+            turn.selector = getattr(client, "select_memories", None)
         state = turn.tools.run
         turn.tools.on_event = on_event
         turn.permissions.request_confirmation = request_confirmation
@@ -209,6 +213,10 @@ def create_agent(
                     question,
                     answer,
                     recent,
+                    allow_related=memory.personal_mode and auto_recall,
+                    selected_records=tuple(turn.record_refs)
+                    if turn.record_refs
+                    else turn.selected_records,
                 )
                 if archive:
                     memory.pending_learning = job

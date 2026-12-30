@@ -3,10 +3,11 @@
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QSpinBox, QTableWidgetItem
 
+from app.desktop.cards import ReceiptCard
 from app.desktop.dialogs import Panel, RecordTable
 from app.desktop.menus import use_step_menu
 from app.desktop.theme import tip_text
-from app.desktop.widgets import label
+from app.desktop.widgets import ChatPage, ReplyRow, label
 from app.services.contracts import CATEGORIES, CORE_LIMIT, LABELS, SCENES, Options, StorageError
 
 
@@ -18,7 +19,28 @@ class Organizer:
         self.timer.start(5000)
         self.window = parent
 
+    def deliver(self):
+        # 只更新提交学习任务的那条回复。迟到的结果不追加到新消息，也不改写聊天原文。
+        if self.window.closing or self.window.worker:
+            return
+        page = self.window.page
+        if (
+            not isinstance(page, ChatPage)
+            or not page.chat_id
+            or page.session.background is not self.learning
+        ):
+            return
+        for receipt in self.learning.take_receipts(page.chat_id):
+            row = page.findChild(ReplyRow, f"answer-{receipt.operation_id}")
+            if row is not None:
+                links = {(receipt.tool, receipt.operation_id): ("个人记忆", "show_memory")}
+                card = ReceiptCard((receipt,), links)
+                row.content.insertWidget(
+                    row.content.indexOf(row.followups) if row.followups else -1, card
+                )
+
     def tick(self):
+        self.deliver()
         count = self.learning.pending_count
         self.window.memory_badge.setText(f"待审 {count}" if count else "")
         self.window.memory_badge.setVisible(bool(count))
@@ -74,8 +96,8 @@ class LongTermPanel(Panel):
         self.table.itemChanged.connect(self.refresh)
         self.refresh()
         self.auto_notes = self.setting(
-            "自动积累兴趣和技能",
-            "学习你明确表达的稳定兴趣和技能，在相关对话中自动参考。",
+            "自动积累个人记忆",
+            "自动记录明确、低风险的兴趣、技能、习惯、目标和经历。关闭后，新建议需先审核。",
             settings.auto_notes,
         )
         self.background = self.setting(

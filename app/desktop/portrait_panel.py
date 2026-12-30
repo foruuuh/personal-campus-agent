@@ -8,32 +8,14 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QMessageBox,
-    QPushButton,
     QTableWidgetItem,
 )
 
 from app.desktop.menus import LineEdit, PlainEdit
-from app.desktop.dialogs import Panel, RecordTable
+from app.desktop.dialogs import Panel, RecordTable, button, choices
 from app.desktop.theme import tip_text
 from app.desktop.widgets import ACCENT, label
 from app.services.contracts import BASIS, CATEGORIES, SCENES, STYLES, StorageError, display
-
-
-def button(row, title, callback):
-    item = QPushButton(title)
-    item.setAutoDefault(False)
-    item.clicked.connect(callback)
-    row.addWidget(item)
-    return item
-
-
-def choices(items, value=None):
-    box = QComboBox()
-    for key, text in items.items():
-        box.addItem(text, key)
-    if value is not None:
-        box.setCurrentIndex(box.findData(value))
-    return box
 
 
 class PortraitEditor(Panel):
@@ -51,8 +33,8 @@ class PortraitEditor(Panel):
             entry.value if entry and entry.category == "preference" else None,
         )
         self.value = LineEdit()
-        self.value.setPlaceholderText("用一句话描述，最多 120 字")
-        self.value.setMaxLength(120)
+        self.value.setPlaceholderText("用一句话描述，最多 500 字")
+        self.value.setMaxLength(500)
         if entry and entry.category != "preference":
             self.value.setText(entry.value)
         form = QFormLayout()
@@ -71,7 +53,7 @@ class PortraitEditor(Panel):
         self.local.setChecked(entry.local_only if entry else False)
         self.body.addWidget(self.local)
         self.info("未勾选时，助手可以在相关对话中自动使用这条画像。")
-        self.info("确认后自动推断不能覆盖此项。更正后不再发送旧问答与摘要。")
+        self.info("确认后自动推断不能覆盖此项。更正后，相关旧问答不再自动发送。")
         self.category.currentIndexChanged.connect(self.update_fields)
         self.update_fields()
         self.buttons("确认保存")
@@ -246,7 +228,7 @@ class PortraitPanel(Panel):
         answer = QMessageBox.question(
             self,
             "忘记画像",
-            "删除这项结论和依据关联？历史原文仍可查看，旧问答和摘要不会再发送。新消息可以形成新依据。",
+            "删除这项结论和依据关联？原文保留，相关旧问答不再自动发送。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )

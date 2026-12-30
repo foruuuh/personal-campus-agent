@@ -26,7 +26,7 @@ CORE_LIMIT = 6
 class MemoryItem:
     id: str
     version: int
-    kind: Literal["claim", "portrait"]
+    kind: Literal["claim", "portrait", "fact", "episode"]
     category: str
     slot: str
     value: str = field(repr=False)
@@ -41,7 +41,8 @@ class MemoryItem:
     @property
     def pinnable(self):
         return (
-            self.access != "local"
+            self.kind in ("claim", "portrait")
+            and self.access != "local"
             and not self.scope
             and not self.only_on
             and self.basis not in ("pending", "inferred")
@@ -165,12 +166,26 @@ class MemoryStore:
                 return db.get(PortraitEntry, item.id)
             return next(c for c in claims.list_claims(db, self.owner) if c.id == item.id)
 
+    def records(self, scope, epoch):
+        from app.memory.records import list_records
+
+        with self.sessions() as db:
+            if claims.context_epoch(db, self.owner) != epoch:
+                return []
+            return list_records(db, self.owner, active_in=scope)
+
     def candidates(self, topic, epoch):
         with self.sessions() as db:
             if claims.context_epoch(db, self.owner) != epoch:
                 return []
             # 局部设为仅本机时，它仍覆盖同槽位的全局值，不能退回旧默认。
+            from app.memory.records import list_records, project
+
             items = list(self._items(db, only_core_claims=True, topic=topic))
+            items.extend(
+                project(r)
+                for r in list_records(db, self.owner, active_in=topic or 0, include_portraits=False)
+            )
             shadow = {(i.scene, i.slot) for i in items if i.scope}
             return [
                 i

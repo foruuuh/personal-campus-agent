@@ -64,6 +64,7 @@ class ChatTurn(Base):
     answer: Mapped[str]
     context_epoch: Mapped[int] = mapped_column(server_default="0")
     allow_context: Mapped[bool] = mapped_column(server_default="1")
+    memory_refs: Mapped[list[str] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
 
 
@@ -501,3 +502,45 @@ class SportsOperation(Base):
     status: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)
+
+
+class MemoryRecordRow(Base):
+    """一个 series 表示同一件事。改变内容时另写一版，旧版不再参与当前召回。"""
+
+    __tablename__ = "memory_records"
+    __table_args__ = (
+        UniqueConstraint("series", "version"),
+        Index("ix_record_scope", "owner_id", "scope", "status"),
+        Index("uq_current_record", "series", unique=True, sqlite_where=text("status = 'active'")),
+        CheckConstraint("kind in ('fact','episode')"),
+        CheckConstraint("status in ('active','past','pending')"),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    owner_id: Mapped[int]
+    series: Mapped[str]
+    version: Mapped[int]
+    scope: Mapped[int]
+    kind: Mapped[str]
+    title: Mapped[str]
+    content: Mapped[str]
+    status: Mapped[str]
+    day: Mapped[date | None]
+    updated: Mapped[datetime] = mapped_column(default=utc_now)
+    local_only: Mapped[bool]
+    reviewed: Mapped[bool]
+    portrait_id: Mapped[str | None] = mapped_column(
+        ForeignKey("portrait_entries.id", ondelete="CASCADE")
+    )
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("chat_turns.id", ondelete="SET NULL"))
+
+
+class MemoryProposal(Base):
+    """有归档来源的待审核资料和画像。删除来源时同步删除未处理建议。"""
+
+    __tablename__ = "memory_proposals"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(index=True)
+    turn_id: Mapped[int] = mapped_column(ForeignKey("chat_turns.id", ondelete="CASCADE"))
+    payload: Mapped[dict] = mapped_column(JSON)
