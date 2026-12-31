@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from difflib import get_close_matches
 from typing import TYPE_CHECKING
 
 from sqlalchemy import delete, func, or_, select, update
@@ -28,6 +29,7 @@ class InboxOptions:
     personalized: bool = True
     desktop_alerts: bool = False
     last_sync: datetime | None = None
+    llm_filter: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,7 @@ def _save_notices(db: Session, owner_id: int, batch: NoticeBatch, initial: bool)
                 setattr(row, name, value)
             # 更正后需要重新获取详情，保留用户之前的已读状态。
             row.detail_json = None
+            row.filter_key = row.interest_index = None
             updated += 1
     return SyncResult(tuple(new_ids), updated, tuple(batch.skipped), batch.failures, initial)
 
@@ -92,15 +95,16 @@ class NoticeInbox:
             if not row:
                 return InboxOptions()
             stamp = row.last_sync.replace(tzinfo=UTC).astimezone() if row.last_sync else None
-            return InboxOptions(row.interval, row.personalized, row.desktop_alerts, stamp)
+            return InboxOptions(row.interval, row.personalized, row.desktop_alerts, stamp, row.llm_filter)
 
-    def configure(self, *, interval: int, personalized: bool, desktop_alerts: bool):
+    def configure(self, *, interval: int, personalized: bool, desktop_alerts: bool, llm_filter=False):
         if interval not in INTERVALS:
             raise ValueError("请选择支持的同步间隔。")
         values = {
             "interval": interval,
             "personalized": personalized,
             "desktop_alerts": desktop_alerts,
+            "llm_filter": personalized and llm_filter,
         }
         with self.sessions.begin() as db:
             stmt = insert(Settings).values(owner_id=self.owner_id, **values)
@@ -164,15 +168,17 @@ class NoticeInbox:
         if end:
             conditions.append(Row.listed_on <= end)
         if term := search.strip():
-            conditions.append(
-                or_(
-                    *(
-                        field.contains(term, autoescape=True)
-                        for field in (Row.title, Row.location, Row.event_time)
-                    )
-                )
-            )
+            conditions.append(self._contains(term))
         return conditions
+
+    @staticmethod
+    def _contains(term: str):
+        return or_(
+            *(
+                field.contains(term, autoescape=True)
+                for field in (Row.title, Row.location, Row.event_time)
+            )
+        )
 
     @staticmethod
     def _order():
@@ -187,13 +193,27 @@ class NoticeInbox:
         self, *, category=None, unread_only=False, search="", notice_ids=None, start=None, end=None
     ) -> tuple[str, ...]:
         """只冻结本次命中顺序，不为翻页加载整箱公文或正文。"""
+        # 对话工具可用空格组合多个条件。收件箱的搜索与批量已读仍按原样匹配。
         stmt = (
             select(Row.notice_id)
-            .where(*self._filters(category, unread_only, search, False, notice_ids, start, end))
+            .where(*self._filters(category, unread_only, "", False, notice_ids, start, end))
+            .where(*(self._contains(term) for term in dict.fromkeys(search.split())))
             .order_by(*self._order())
         )
         with self.sessions() as db:
             return tuple(db.scalars(stmt))
+
+    def suggest_titles(
+        self, search: str, *, category, unread_only, notice_ids, start, end
+    ) -> list[str]:
+        """零命中时只给出同一筛选范围的改写建议，不授予序号、引用或操作目标。"""
+        stmt = (
+            select(Row.title)
+            .where(*self._filters(category, unread_only, "", False, notice_ids, start, end))
+            .distinct()
+        )
+        with self.sessions() as db:
+            return get_close_matches(search, db.scalars(stmt))
 
     def list_notices(
         self,

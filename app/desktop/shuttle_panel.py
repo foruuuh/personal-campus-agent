@@ -3,9 +3,18 @@
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QBoxLayout,
+    QComboBox,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
-from app.desktop.theme import HEADER_HEIGHT, shortcut
+from app.desktop.theme import HEADER_HEIGHT, shortcut, tip_text
 from app.desktop.widgets import ACCENT, MUTED, button, glyph, label
 from app.services.contracts import CAMPUSES, CHINA, DIRECTIONS, ShuttleError
 
@@ -20,6 +29,9 @@ def _choice(title):
     box = QComboBox()
     box.setAccessibleName(title)
     box.setToolTip(title)
+    box.currentTextChanged.connect(
+        lambda text: box.setToolTip(tip_text(f"{title} · {text}") if text else title)
+    )
     box.setObjectName("shuttleChoice")
     box.setMinimumContentsLength(4)
     box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -46,7 +58,7 @@ class ShuttlePanel(QWidget):
         head.setFixedHeight(HEADER_HEIGHT)
         row = QHBoxLayout(head)
         row.setContentsMargins(24, 0, 20, 0)
-        row.setSpacing(10)
+        row.setSpacing(7)
         row.addWidget(
             button(
                 "list",
@@ -57,13 +69,14 @@ class ShuttlePanel(QWidget):
                 size=21,
             )
         )
-        row.addWidget(glyph("bus", ACCENT, 22))
-        row.addWidget(label("荔园小巴", 18, bold=True))
+        row.addWidget(glyph("bus", ACCENT, 21))
+        row.addWidget(label("荔园小巴", 17, bold=True))
         row.addStretch()
         self.reload_btn = button(
             "arrows-clockwise", "", "重新加载学校实时地图", self.reload, color=MUTED
         )
         row.addWidget(self.reload_btn)
+        row.addWidget(QFrame(objectName="divider"))
         self.remind = button(
             "bell",
             "到站提醒",
@@ -86,15 +99,25 @@ class ShuttlePanel(QWidget):
         )
         self.column.addWidget(head)
         self._build_form()
-        self.feedback = label("", 13, ACCENT)
+        self.feedback = label("", 13, role="serviceStatus")
         self.feedback.setWordWrap(True)
-        self.feedback.setContentsMargins(22, 8, 22, 8)
         self.feedback.hide()
         self.column.addWidget(self.feedback)
-        self.loading = label("正在加载深大实时地图…", 15, MUTED)
+        self.placeholder = QWidget()
+        placeholder = QVBoxLayout(self.placeholder)
+        placeholder.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        placeholder.setSpacing(10)
+        mark = glyph("map-trifold", ACCENT, 30)
+        mark.setObjectName("serviceMark")
+        mark.setFixedSize(54, 54)
+        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        placeholder.addWidget(mark, 0, Qt.AlignmentFlag.AlignHCenter)
+        placeholder.addWidget(label("实时地图", 17, bold=True), 0, Qt.AlignmentFlag.AlignHCenter)
+        self.loading = label("正在加载深大实时地图…", 13, MUTED)
         self.loading.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.loading.setWordWrap(True)
-        self.column.addWidget(self.loading, 1)
+        placeholder.addWidget(self.loading)
+        self.column.addWidget(self.placeholder, 1)
         # 定时器只收取后台线程的结果和检查聊天预约。没有预约时不轮询 GPS。
         self.timer = QTimer(self, interval=1000)
         self.timer.timeout.connect(self.tick)
@@ -104,9 +127,10 @@ class ShuttlePanel(QWidget):
         self.requested_trip = None
         self.form = QFrame(objectName="shuttleForm")
         layout = QVBoxLayout(self.form)
-        layout.setContentsMargins(22, 13, 22, 13)
+        layout.setContentsMargins(24, 12, 24, 14)
         layout.setSpacing(10)
-        travel = QHBoxLayout()
+        self.travel = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.travel.setSpacing(10)
         self.campus = _choice("校区")
         for key, name in CAMPUSES.items():
             self.campus.addItem(name + "校区", key)
@@ -116,29 +140,39 @@ class ShuttlePanel(QWidget):
         self.direction.addItem("自动方向", "")
         for name in DIRECTIONS.values():
             self.direction.addItem(name, name)
-        travel.addWidget(self.campus, 2)
-        travel.addWidget(self.origin, 3)
-        travel.addWidget(glyph("arrow-right", MUTED, 16))
-        travel.addWidget(self.destination, 3)
-        travel.addWidget(self.direction, 2)
-        layout.addLayout(travel)
+        # 窄窗时将站点整体移至第二行，保留站名和方向的可读宽度。
+        for first, second, stretch in (
+            (self.campus, self.direction, 2),
+            (self.origin, self.destination, 3),
+        ):
+            pair = QGridLayout()
+            pair.setVerticalSpacing(5)
+            pair.setHorizontalSpacing(10)
+            for column, box in ((0, first), (2, second)):
+                pair.addWidget(label(box.accessibleName(), 12, MUTED), 0, column)
+                pair.addWidget(box, 1, column)
+                pair.setColumnStretch(column, 1)
+            if first is self.origin:
+                pair.addWidget(glyph("arrow-right", MUTED, 16), 1, 1)
+            self.travel.addLayout(pair, stretch)
+        layout.addLayout(self.travel)
         actions = QHBoxLayout()
+        actions.setSpacing(10)
         self.meters = _choice("站距提醒阈值")
         for meters in (0, 200, 400, 600, 800, 1000, 1200):
             self.meters.addItem(f"提前 {meters} 米" if meters else "到站附近", meters)
         self.meters.setCurrentIndex(3)
-        self.meters.setMinimumWidth(132)
+        self.meters.setMinimumWidth(156)
         actions.addWidget(self.meters)
         self.preview = label("", 13, ACCENT)
         self.preview.setWordWrap(True)
         actions.addWidget(self.preview, 1)
         self.submit = QPushButton("开启提醒", objectName="primary")
+        self.submit.setCursor(Qt.CursorShape.PointingHandCursor)
         self.submit.clicked.connect(self.book)
         actions.addWidget(self.submit)
         layout.addLayout(actions)
-        hint = label(
-            "本机仅提醒一次，最多等 30 分钟。切回聊天仍有效，请保持应用运行和电脑唤醒。", 12, MUTED
-        )
+        hint = label("30 分钟内仅提醒一次。可切回聊天，请保持应用运行和电脑唤醒。", 12, MUTED)
         hint.setWordWrap(True)
         layout.addWidget(hint)
         self.campus.currentIndexChanged.connect(self.load_route)
@@ -146,6 +180,13 @@ class ShuttlePanel(QWidget):
             choice.currentIndexChanged.connect(self.update_trip)
         self.form.hide()
         self.column.addWidget(self.form)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        direction = QBoxLayout.Direction
+        self.travel.setDirection(
+            direction.TopToBottom if self.width() < 810 else direction.LeftToRight
+        )
 
     def open_page(self):
         self.show()
@@ -156,7 +197,7 @@ class ShuttlePanel(QWidget):
 
     def reload(self):
         self.loading.setText("正在加载深大实时地图…")
-        self.loading.show()
+        self.placeholder.show()
         if not self.web:
             try:
                 self.web = _map(self)
@@ -169,13 +210,11 @@ class ShuttlePanel(QWidget):
         self.web.refresh()
 
     def map_loaded(self, ok):
-        self.loading.setVisible(not ok)
+        self.placeholder.setVisible(not ok)
         if ok:
             self.web.show()
         else:
-            self.loading.setText(
-                "学校实时地图暂时未能打开，请检查网络后点右上角刷新。\n仍可使用上方的到站提醒。"
-            )
+            self.loading.setText("地图暂时无法加载，请检查网络后刷新。\n你仍可以设置到站提醒。")
 
     def prefill(self, trip):
         if self.booking:

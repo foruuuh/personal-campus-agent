@@ -1,0 +1,27 @@
+/* 任务和个人记忆共用筛选与来源选择器。 */
+QComboBox#organizerFilter, QComboBox#organizerSource {
+    font-size:13px; padding:6px 26px 6px 10px; border-radius:8px;
+}
+QComboBox#organizerFilter { background:$subtle; border-color:transparent; font-weight:500; }
+QComboBox#organizerSource { background:$surface; color:$muted; }
+QComboBox#organizerFilter:enabled:hover, QComboBox#organizerSource:enabled:hover {
+    border-color:$focus; color:$accent; background:$soft;
+}
+QComboBox#organizerFilter:focus, QComboBox#organizerSource:focus { border-color:$accent; }
+QDialog QPushButton#organizerLink {
+    background:transparent; border-color:transparent; padding:5px 8px;
+    color:$accent; font-size:13px; font-weight:500;
+}
+QDialog QPushButton#organizerLink:enabled:hover { background:$soft; }
+QDialog QPushButton#organizerLink:focus { border-color:$focus; }
+
+/* 简报按原有顺序呈现，每行可直接打开对应来源。 */
+QDialog QPushButton#briefingEntry {
+    background:$surface; border:1px solid $line; border-radius:13px; padding:0;
+}
+QDialog QPushButton#briefingEntry:hover, QDialog QPushButton#briefingEntry:focus {
+    background:$rail; border-color:$focus;
+}
+QDialog QPushButton#briefingEntry:pressed { background:$subtle; }
+QLabel#briefingMark { background:$soft; border-radius:11px; }
+QLabel#briefingMark[kind="notice"], QLabel#briefingMark[kind="goal"] { background:$subtle; }

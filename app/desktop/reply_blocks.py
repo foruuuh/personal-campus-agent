@@ -135,8 +135,11 @@ class AnswerTable(QFrame):
         grid.setSpacing(0)
         headers = [text for text, _ in rows[0]]
         for j, title in enumerate(headers):
-            units = 1 if title in ("#", "序号", "优先级") else 3 if title in TASK_COLUMNS else 2
-            grid.setColumnStretch(j, units)
+            if title in ("#", "序号") and all(len(row[j][0]) <= 3 for row in rows):
+                grid.setColumnMinimumWidth(j, 54)
+            else:
+                units = 1 if title == "优先级" else 3 if title in TASK_COLUMNS else 2
+                grid.setColumnStretch(j, units)
         for i, row in enumerate(rows):
             if i > 1:
                 grid.addWidget(QFrame(objectName="line"), 2 * i - 1, 0, 1, len(headers))
@@ -144,8 +147,10 @@ class AnswerTable(QFrame):
                 grid.addWidget(QFrame(objectName="answerHeader"), 0, 0, 1, len(headers))
             for j, (value, bold) in enumerate(row):
                 cell = QHBoxLayout()
-                cell.setContentsMargins(14, 8, 12 if j == len(headers) - 1 else 5, 8)
-                cell.setSpacing(8)
+                cell.setContentsMargins(
+                    14 if not j else 9, 7, 12 if j == len(headers) - 1 else 5, 7
+                )
+                cell.setSpacing(6)
                 title = headers[j]
                 if not i:
                     cell.addWidget(_text(value, bold=True, color=MUTED, size=13))
@@ -157,14 +162,11 @@ class AnswerTable(QFrame):
                     pill.setAccessibleName("优先级" + value)
                     cell.addWidget(pill, 0, _ALIGN.AlignLeft | _ALIGN.AlignVCenter)
                 else:
-                    if title in TASK_COLUMNS:
-                        if i <= len(tasks) and tasks[i - 1].title == value:
-                            cell.addWidget(TaskToggle(tasks[i - 1]))
-                        elif "优先级" in headers:
-                            cell.addWidget(glyph("circle-fill", size=7))
+                    if title in TASK_COLUMNS and i <= len(tasks) and tasks[i - 1].title == value:
+                        cell.addWidget(TaskToggle(tasks[i - 1]))
                     cell.addWidget(_text(value, bold=bold or "时段" in title or title == "时间"), 1)
                 grid.addLayout(cell, 2 * i, j)
-            grid.setRowMinimumHeight(2 * i, 37 if not i else 42)
+            grid.setRowMinimumHeight(2 * i, 35 if not i else 41)
 
 
 def _event_time(raw):
@@ -288,7 +290,7 @@ def guide_footer(raw, *, candidate=False):
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 2, 0, 2)
     layout.setSpacing(8)
-    layout.addWidget(glyph("book-open", size=16), 0, _ALIGN.AlignTop)
+    layout.addWidget(glyph("book-open", ACCENT, 18), 0, _ALIGN.AlignTop)
     if candidate:
         layout.addWidget(label("候选资料", 13, MUTED), 0, _ALIGN.AlignTop)
     links = label("", size=13, color=MUTED)
@@ -316,19 +318,9 @@ def guide_footer(raw, *, candidate=False):
     return row
 
 
-def _quote(raw):
-    row = QWidget()
-    line = QHBoxLayout(row)
-    line.setContentsMargins(0, 1, 0, 1)
-    line.setSpacing(13)
-    line.addWidget(QFrame(objectName="quoteLine"))
-    line.addWidget(_text(raw, color=ACCENT, bold=True), 1)
-    return row
-
-
 def reply_blocks(text, lookup=None, tasks=()):
-    """用解析器给出的源行号分段。代码示例和嵌套列表不触发卡片。"""
-    if not any(k in text for k in ("|", ">", "https://")):
+    """用解析器的源行号分段。引用和代码保留在同一文档，便于连续选中复制。"""
+    if not any(k in text for k in ("|", "https://")):
         return [text]
     items = {}
     if lookup and "https://" in text:
@@ -356,12 +348,6 @@ def reply_blocks(text, lookup=None, tasks=()):
                     component = AnswerTable(rows, tasks)
             elif child.type == "paragraph" and (footer := guide_footer(raw)):
                 component = footer
-            elif child.type == "blockquote" and len(child.children) == 1:
-                inner = child.children[0]
-                if inner.type == "paragraph" and len(inner.children[0].children) == 1:
-                    content = inner.children[0].children[0]
-                    if content.type == "text":
-                        component = _quote(content.content)
             elif items and child.type in ("paragraph", "list_item"):
                 component = _source(raw, items)
             if component is None:

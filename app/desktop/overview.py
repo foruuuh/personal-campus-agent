@@ -2,10 +2,18 @@
 
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLayout,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
-from app.desktop.theme import ACCENT, MUTED, CampusArt, glyph, label, tip_text
+from app.desktop.theme import ACCENT, MUTED, CampusArt, glyph, icon, label, tip_text
 from app.services import StorageError
 
 
@@ -14,17 +22,23 @@ class Tile(QPushButton):
         super().__init__(objectName="overviewTile")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.setFixedHeight(115)
+        self.setFixedHeight(122)
         self.clicked.connect(action)
         column = QVBoxLayout(self)
         column.setContentsMargins(16, 13, 16, 12)
         column.setSpacing(6)
         head = QHBoxLayout()
         head.setSpacing(7)
-        head.addWidget(glyph(symbol, ACCENT, 18))
+        mark = glyph(symbol, ACCENT, 17)
+        mark.setObjectName("tileMark")
+        mark.setFixedSize(28, 28)
+        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        head.addWidget(mark)
         self.title = label(title, 14, bold=True)
         head.addWidget(self.title)
         head.addStretch()
+        self.total = label("", 12, ACCENT)
+        head.addWidget(self.total)
         head.addWidget(glyph("caret-right", MUTED, 15))
         column.addLayout(head)
         self.rows = []
@@ -32,7 +46,7 @@ class Tile(QPushButton):
             line = QHBoxLayout()
             line.setSpacing(10)
             when = label("", 12, ACCENT)
-            text = label("", 13)
+            text = label("", 13, MUTED)
             text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             line.addWidget(when)
             line.addWidget(text, 1)
@@ -42,10 +56,11 @@ class Tile(QPushButton):
         for child in self.findChildren(QWidget):
             child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
-    def populate(self, title, values):
+    def populate(self, title, values, total=""):
         self.title.setText(title)
+        self.total.setText(total)
         self.values = values
-        self.setAccessibleName(title + " " + " ".join(t + " " + v for t, v in values))
+        self.setAccessibleName(f"{title} {total} " + " ".join(t + " " + v for t, v in values))
         self.fit()
 
     def fit(self):
@@ -68,32 +83,49 @@ class Welcome(QWidget):
     def __init__(self):
         super().__init__()
         column = QVBoxLayout(self)
-        column.setContentsMargins(0, 0, 0, 14)
-        column.setSpacing(6)
-        center = Qt.AlignmentFlag.AlignHCenter
-        column.addStretch(3)
-        self.art = CampusArt()
-        self.art.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
-        self.art.setMaximumHeight(110)
-        column.addWidget(self.art, 4)
-        self.greeting = label("", 26, bold=True)
-        column.addWidget(self.greeting, 0, center)
+        # 隐藏的欢迎页不应决定聊天页的最小高度。
+        column.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        column.setContentsMargins(0, 0, 0, 6)
+        column.setSpacing(14)
+        column.addStretch()
+        self.banner = QFrame(objectName="morningBanner")
+        self.banner.setFixedHeight(162)
+        hero = QHBoxLayout(self.banner)
+        hero.setContentsMargins(24, 10, 18, 10)
+        hero.setSpacing(10)
+        intro = QVBoxLayout()
+        intro.setSpacing(5)
+        intro.addStretch()
         self.date = label("", 13, MUTED)
-        column.addWidget(self.date, 0, center)
+        intro.addWidget(self.date)
+        self.greeting = label("", 25, bold=True)
+        self.greeting.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        intro.addWidget(self.greeting)
+        self.briefing = QPushButton(
+            icon("sun-horizon", "white"), "  每日简报", objectName="primary"
+        )
+        self.briefing.setIconSize(QSize(18, 18))
+        self.briefing.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.briefing.clicked.connect(lambda: self.window().briefing.open())
+        self.briefing.setToolTip("查看今天值得关注的公文、待办和个人目标")
+        self.briefing.hide()
+        intro.addSpacing(5)
+        intro.addWidget(self.briefing, 0, Qt.AlignmentFlag.AlignLeft)
+        intro.addStretch()
+        hero.addLayout(intro, 5)
+        self.art = CampusArt()
+        self.art.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        hero.addWidget(self.art, 6)
+        column.addWidget(self.banner)
         self.cards = QFrame()
-        self.cards.setMaximumWidth(790)
         line = QHBoxLayout(self.cards)
-        line.setContentsMargins(0, 16, 0, 0)
+        line.setContentsMargins(0, 0, 0, 0)
         line.setSpacing(14)
         self.tasks = Tile("calendar-check", "待办安排", lambda: self.window().show_tasks())
         self.notices = Tile("bell", "校园动态", self.inbox)
         line.addWidget(self.tasks, 1)
         line.addWidget(self.notices, 1)
-        center_row = QHBoxLayout()
-        center_row.addStretch(1)
-        center_row.addWidget(self.cards, 60)
-        center_row.addStretch(1)
-        column.addLayout(center_row)
+        column.addWidget(self.cards)
         self.cards.hide()
         self.recommended = False
         self.timer = QTimer(self, interval=60000)
@@ -122,29 +154,43 @@ class Welcome(QWidget):
         except StorageError:
             data = None
         name = data.name if data and data.name else "同学"
-        title = self.greeting.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 215)
-        self.greeting.setText(f"{period}，{title}")
+        self.hello = f"{period}，{name}"
         summary = f"{now.month} 月 {now.day} 日   ·   星期{'一二三四五六日'[now.weekday()]}"
         self.cards.setVisible(bool(data))
+        self.briefing.setVisible(bool(data))
         if data:
             self.recommended = data.recommended
-            if data.today_count:
-                summary += f"    今天有 {data.today_count} 项待办到期"
-            if data.unread:
-                summary += f"    {data.unread} 条未读公文"
             self.tasks.populate(
-                "待办安排", data.tasks or (("", "暂时没有待办"), ("", "打开「正在做」添加任务"))
+                "待办安排",
+                data.tasks or (("", "暂时没有待办"), ("", "去「正在做」添加任务")),
+                f"今天到期 {data.today_count} 项" if data.today_count else "",
             )
             self.notices.populate(
                 "为你推荐" if data.recommended else "校园动态",
                 tuple(("·", t) for t in data.headlines)
                 or (("", "收件箱暂无公文"), ("", "打开公文通查看最新通知")),
+                f"{data.unread} 条未读" if data.unread else "",
             )
         self.date.setText(summary)
         self.fit()
 
     def fit(self):
-        self.art.setVisible(self.cards.isHidden() or self.height() > 325)
+        inset = self.window().dock.contentsMargins().left() if hasattr(self.window(), "dock") else 0
+        self.layout().setContentsMargins(inset, 0, inset, 6)
+        compact = self.height() < 320
+        tiny = self.height() < 265 and not self.cards.isHidden()
+        self.banner.setFixedHeight(76 if tiny else 136 if compact else 162)
+        self.date.setVisible(not tiny)
+        self.greeting.setVisible(not tiny)
+        self.tasks.setFixedHeight(104 if compact else 122)
+        self.notices.setFixedHeight(self.tasks.height())
+        if hasattr(self, "hello"):
+            width = int((self.width() - 2 * inset - 54) * 5 / 11)
+            self.greeting.setText(
+                self.greeting.fontMetrics().elidedText(
+                    self.hello, Qt.TextElideMode.ElideRight, max(140, width)
+                )
+            )
 
     def showEvent(self, event):
         super().showEvent(event)

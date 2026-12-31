@@ -11,7 +11,13 @@ from urllib.parse import urlsplit
 from bs4 import BeautifulSoup
 from playwright.sync_api import Error, TimeoutError
 
-from app.campus.identity import CampusAuthError, SessionExpired, SiteSession
+from app.campus.identity import (
+    CampusAuthError,
+    ConnectionLost,
+    SessionExpired,
+    SiteOffline,
+    SiteSession,
+)
 from app.campus.szu.auth import AUTH_URL, CASLogin, check_sso, non_login_redirect
 from app.campus.szu.browser import campus_browser
 from app.campus.szu.session import restore_cookies, site_cookies
@@ -22,6 +28,11 @@ from .models import CHINA, MODES, SportsError
 
 BASE = "https://ehall.szu.edu.cn/qljfwapp/sys/lwSzuCgyy/"
 ENTRY = BASE + "index.do?t_s=1705628616858#/sportVenue"
+
+
+def _is_entry(url: str) -> bool:
+    # 核对协议、主机和路径，忽略查询参数与前端路由。
+    return urlsplit(url)[:3] == urlsplit(ENTRY)[:3]
 
 
 class Endpoint(StrEnum):
@@ -68,7 +79,12 @@ class SportsClient:
     def restore(self, session: SiteSession, *, verification=None) -> None:
         self._check()
         restore_cookies(self._context, ENTRY, session)
-        self._enter(CASLogin(None, verification, self._check), expected=session.account, timeout=10)
+        self._enter(
+            CASLogin(None, verification, self._check),
+            expected=session.account,
+            timeout=10,
+            site_only=True,
+        )
 
     def login(self, *, credentials, captcha, timeout):
         cas = CASLogin(credentials, captcha, self._check)
@@ -76,12 +92,7 @@ class SportsClient:
 
     @staticmethod
     def _identity(tab):
-        target = urlsplit(tab.url)
-        if (target.scheme, target.netloc, target.path) != (
-            "https",
-            "ehall.szu.edu.cn",
-            "/qljfwapp/sys/lwSzuCgyy/index.do",
-        ):
+        if not _is_entry(tab.url):
             return None
         # 脚本执行时再次校验页面，避免跨越一次导航读错身份。
         try:
@@ -118,7 +129,7 @@ class SportsClient:
                 raise CampusAuthError("办事大厅身份仍在变化，未保存本次会话。")
         return identity
 
-    def _enter(self, cas: CASLogin, *, expected: str, timeout: int):
+    def _enter(self, cas: CASLogin, *, expected: str, timeout: int, site_only=False):
         self._check()
         # 只看本次导航新开的页，已有页不能证明本次登录成功。
         opened = []
@@ -132,10 +143,18 @@ class SportsClient:
             self._context.on("page", remember_page)
             listening = True
             page.set_default_timeout(5000)
-            response = page.goto(ENTRY, wait_until="domcontentloaded", timeout=30_000)
+            try:
+                response = page.goto(ENTRY, wait_until="domcontentloaded", timeout=30_000)
+            except Error:
+                if site_only:
+                    raise SiteOffline("未能连接体育场馆，已保留会话。") from None
+                raise
             if response and response.ok is False:
                 if cas.credentials is None:
                     check_sso(page, response.status)
+                    # 场馆入口的 401 只能判定本站票据失效，不足以撤销共享票据。
+                    if site_only and response.status == 401 and _is_entry(page.url):
+                        raise SessionExpired("体育场馆会话已失效。")
                 elif response.status == 401:
                     raise SessionExpired("场馆需要重新验证，请在校园账号中登录。")
                 raise CampusAuthError("体育场馆暂时无法访问，请稍后重试。")
@@ -221,7 +240,9 @@ class SportsClient:
                     if non_login_redirect(response, url):
                         raise SportsError("校方场馆服务暂时未返回数据，请稍后重试。")
                     raise SessionExpired("体育场馆登录已失效，请重新登录。")
-                if response.status in (401, 403) or response.url != url:
+                if response.status == 403:
+                    raise SportsError("校方拒绝本次访问，请核对场馆使用权限。")
+                if response.status == 401 or response.url != url:
                     raise SessionExpired("体育场馆登录已失效，请重新登录。")
                 if not response.ok:
                     raise SportsError("校方场馆服务暂时不可用，请稍后重试。")
@@ -232,7 +253,9 @@ class SportsClient:
             raise SportsError("校方场馆查询超时，请稍后重试。") from None
         except Error:
             if not self._context.pages:
-                raise CampusAuthError("体育场馆连接已关闭，请重新连接。") from None
+                if writing:
+                    raise CampusAuthError("体育场馆连接已关闭，请先核对预约结果。") from None
+                raise ConnectionLost("体育场馆连接已关闭，请重新连接。") from None
             raise SportsError("无法读取场馆数据，请检查网络后重试。") from None
         if body.startswith("<"):
             doc = BeautifulSoup(body, "html.parser")
@@ -249,7 +272,9 @@ class SportsClient:
             raise SportsError("无法解析校方场馆数据，请稍后再试。") from None
         if isinstance(data, dict):
             code = str(data.get("code", ""))
-            if code in ("401", "403"):
+            if code == "403":
+                raise SportsError("校方拒绝本次访问，请核对场馆使用权限。")
+            if code == "401":
                 raise SessionExpired("体育场馆登录已失效。")
             if writing:
                 return data

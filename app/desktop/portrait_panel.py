@@ -2,25 +2,28 @@
 
 from datetime import UTC
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QFormLayout,
     QHBoxLayout,
+    QHeaderView,
     QMessageBox,
     QTableWidgetItem,
 )
 
-from app.desktop.menus import LineEdit, PlainEdit
 from app.desktop.dialogs import Panel, RecordTable, button, choices
-from app.desktop.theme import tip_text
-from app.desktop.widgets import ACCENT, label
+from app.desktop.menus import LineEdit, PlainEdit
+from app.desktop.theme import MUTED, icon, label, tip_text
 from app.services.contracts import BASIS, CATEGORIES, SCENES, STYLES, StorageError, display
 
 
 class PortraitEditor(Panel):
     def __init__(self, parent, entry=None):
         super().__init__(parent, "确认或更正" if entry else "添加到画像", "pencil-simple")
+        self.setMinimumWidth(456)
         self.entry = entry
         self.store = parent.store
         self.saved = None
@@ -28,6 +31,9 @@ class PortraitEditor(Panel):
         self.category.setDisabled(entry is not None)
         self.scene = choices(SCENES, entry.scene if entry else None)
         self.scope = choices(parent.scopes, entry.scope if entry else None)
+        self.scope.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
         self.style_choice = choices(
             {k: v[1] for k, v in STYLES.items()},
             entry.value if entry and entry.category == "preference" else None,
@@ -38,7 +44,9 @@ class PortraitEditor(Panel):
         if entry and entry.category != "preference":
             self.value.setText(entry.value)
         form = QFormLayout()
-        form.setSpacing(12)
+        form.setSpacing(10)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for title, widget in (
             ("维度", self.category),
             ("场景", self.scene),
@@ -49,11 +57,12 @@ class PortraitEditor(Panel):
             form.addRow(title, widget)
         self.fields = form
         self.body.addLayout(form)
-        self.local = QCheckBox("仅在本机查看")
-        self.local.setChecked(entry.local_only if entry else False)
-        self.body.addWidget(self.local)
-        self.info("未勾选时，助手可以在相关对话中自动使用这条画像。")
-        self.info("确认后自动推断不能覆盖此项。更正后，相关旧问答不再自动发送。")
+        self.local = self.setting(
+            "仅在本机查看",
+            "关闭时，助手可在相关对话中自动使用这条画像。",
+            entry.local_only if entry else False,
+        )
+        self.info("确认后，自动推断无法覆盖此项。更正后不再自动发送相关旧问答。")
         self.category.currentIndexChanged.connect(self.update_fields)
         self.update_fields()
         self.buttons("确认保存")
@@ -87,22 +96,28 @@ class PortraitEditor(Panel):
 
 class PortraitPanel(Panel):
     def __init__(self, parent, store):
-        super().__init__(parent, "关于我", "brain")
+        super().__init__(parent, "关于我", "user-circle")
         self.store = store
         self.resize(760, 550)
-        self.setMinimumWidth(670)
+        self.setMinimumWidth(590)
         self.scopes = {
             0: "所有会话",
             **{t.id: t.name for t in store.topics()},
         }
-        self.info("身份资料与学习时长由「个人记忆」单独管理。这里按场景整理协作偏好和个人自述。")
+        self.learning = button(self.top, "学习设置", self.settings)
+        self.learning.setIcon(icon("sliders-horizontal"))
+        create = button(self.top, "添加画像", lambda: self.edit(None))
+        create.setObjectName("primary")
+        create.setIcon(icon("plus", "inverse"))
         row = QHBoxLayout()
         self.filter = choices({"all": "全部维度", **CATEGORIES})
+        self.filter.setAccessibleName("画像维度")
+        self.filter.setObjectName("organizerFilter")
         self.filter.currentIndexChanged.connect(self.reload)
         row.addWidget(self.filter)
-        self.learning = button(row, "学习设置", self.settings)
         row.addStretch()
-        button(row, "＋ 添加", lambda: self.edit(None)).setObjectName("primary")
+        self.count = label("", 13, MUTED)
+        row.addWidget(self.count)
         self.body.addLayout(row)
         self.table = RecordTable(
             ["维度", "内容", "适用场景", "依据", "使用方式"],
@@ -110,24 +125,39 @@ class PortraitPanel(Panel):
             symbol="user-circle",
             empty="当前范围还没有画像记录",
         )
+        self.table.setAccessibleName("个人画像")
+        # 长目标允许换行，窄窗按像素滚动，单行记录沿用公共表格行高。
+        rows = self.table.verticalHeader()
+        rows.setMinimumSectionSize(rows.defaultSectionSize())
+        rows.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.currentCellChanged.connect(self.selected)
         self.body.addWidget(self.table, 1)
-        self.details = label("", 13, ACCENT)
+        self.details = label("", 13, MUTED)
         self.details.setWordWrap(True)
         self.body.addWidget(self.details)
         evidence = QHBoxLayout()
+        self.heading = label("来源记录", 13, bold=True)
+        evidence.addWidget(self.heading)
         self.sources = QComboBox()
+        self.sources.setAccessibleName("画像来源")
+        self.sources.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.sources.setObjectName("organizerSource")
         evidence.addWidget(self.sources, 1)
         self.original = button(evidence, "查看原话", self.show_source)
         self.sources.currentIndexChanged.connect(self.check_source)
         self.body.addLayout(evidence)
-        self.info("待核实的偏好不会套用。当前要求优先，临时对话不使用画像。")
+        self.note = label("当前要求优先，待核实的偏好不会套用。临时对话不使用画像。", 12, MUTED)
+        self.note.setWordWrap(True)
+        self.body.addWidget(self.note)
         actions = QHBoxLayout()
         self.forget = button(actions, "忘记此项", self.remove)
         self.forget.setObjectName("forget")
         actions.addStretch()
         self.modify = button(actions, "确认或更正", lambda: self.edit(self.entry))
-        button(actions, "完成", self.accept).setObjectName("primary")
+        button(actions, "完成", self.accept)
         self.body.addLayout(actions)
         self.reload()
 
@@ -136,6 +166,9 @@ class PortraitPanel(Panel):
         self.learning.setText("学习设置" + (f" · 已停用 {len(disabled)} 类" if disabled else ""))
         category = self.filter.currentData()
         self.items = [r for r in self.store.entries() if category in ("all", r.category)]
+        pending = sum(r.basis == "pending" for r in self.items)
+        summary = f"{len(self.items)} 条画像"
+        self.count.setText(f"{summary}  ·  {pending} 条待核实" if pending else summary)
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.items))
         current = 0
@@ -171,19 +204,25 @@ class PortraitPanel(Panel):
         self.modify.setEnabled(bool(self.entry))
         self.forget.setEnabled(bool(self.entry))
         self.original.setEnabled(False)
-        for item in (self.sources, self.original, self.modify, self.forget):
+        for item in (
+            self.heading,
+            self.sources,
+            self.original,
+            self.modify,
+            self.forget,
+            self.note,
+        ):
             item.setVisible(bool(self.entry))
         if not self.entry:
-            self.details.setText("可以手动添加，也可以在普通对话中表达长期协作偏好。")
+            self.details.setText("可手动添加画像，或在普通对话中告诉助手你的目标和偏好。")
             return
         try:
             sources = self.store.sources(self.entry)
         except (ValueError, StorageError):
             self.details.setText("记录已变化，请重新打开。")
             return
-        self.details.setText(
-            f"{self.scopes.get(self.entry.scope, '原专题')}  ·  版本 {self.entry.version}  ·  {len(sources)} 条依据  ·  {display(self.entry)}"
-        )
+        scope = self.scopes.get(self.entry.scope, "原专题")
+        self.details.setText(f"{scope}  ·  版本 {self.entry.version}  ·  {len(sources)} 条依据")
         for e, chat in sources:
             stamp = e.created_at.replace(tzinfo=UTC).astimezone().strftime("%Y-%m-%d %H:%M")
             origin = (
@@ -241,7 +280,7 @@ class PortraitPanel(Panel):
 
     def settings(self):
         dialog = Panel(self, "学习设置", "sliders-horizontal")
-        dialog.info("取消勾选会停用这类画像的学习与使用。已有记录保留在本机，设置重启后仍生效。")
+        dialog.info("取消勾选后，助手将停止学习和使用该类画像。已有记录保留在本机。")
         disabled = self.store.disabled()
         boxes = {}
         for key, title in CATEGORIES.items():

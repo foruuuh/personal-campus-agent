@@ -45,7 +45,7 @@ class RecordTable(QTableWidget):
         self.setObjectName("memories")
         self.setHorizontalHeaderLabels(titles)
         self.verticalHeader().hide()
-        self.verticalHeader().setDefaultSectionSize(43)
+        self.verticalHeader().setDefaultSectionSize(40)
         self.setShowGrid(False)
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -220,12 +220,14 @@ def fill_account_menu(menu, auth, choose):
         connect = not (state.busy or status.connected) and bool(
             state.connected or state.label or status.recoverable
         )
-        if connect and not status.recoverable:
+        if status.waiting_for_sso:
+            text = "等待恢复校园会话"
+        elif connect and not status.recoverable:
             text += " · 登录"
         elif connect and status.state.value == "offline":
             text += " · 重试连接"
         entry = menu.item(title, symbol, hint=text)
-        entry.setEnabled(connect)
+        entry.setEnabled(connect and not status.waiting_for_sso)
         entry.triggered.connect(lambda _checked=False, target=system: choose(target))
     menu.addSeparator()
     if state.busy:
@@ -244,13 +246,14 @@ def fill_account_menu(menu, auth, choose):
         entry.setData(action)
         entry.triggered.connect(lambda: choose(action))
 
+    pending = [s for s in services.values() if not s.connected and not s.waiting_for_sso]
     if not state.connected:
-        if any(s.recoverable for s in services.values()):
+        if any(s.recoverable for s in pending):
             item("恢复会话", "restore")
-            if any(s.state.value == "offline" for s in services.values()):
-                item("重新登录…", "login")
         else:
             item("登录校园账号…", "login")
+    if any(s.state.value == "offline" and s.recoverable for s in pending):
+        item("重新登录…", "login")
     if state.connected or state.label or state.remembered:
         item("切换账号…", "switch")
         menu.addSeparator()
@@ -271,7 +274,7 @@ class Preferences(Panel):
         self.account.setMenu(self.account_menu)
         self.top.addWidget(self.account)
         self.info(
-            f"当前模型为 {parent.model}。外观与动效会保存在本机。"
+            "外观与动效会保存在本机。"
             if parent.model
             else "当前未配置模型。填写项目中的 .env 后重启应用。"
         )

@@ -4,7 +4,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from math import ceil
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFontDatabase,
@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 
 from app.desktop.menus import Menu, PlainEdit, TextBrowser, append_draft, selectable
 from app.desktop.overview import Welcome
-from app.desktop.activity import LiveActivity, fade
+from app.desktop.activity import AVATAR_SIZE, BODY_INDENT, LiveActivity, assistant_header, fade
 from app.desktop.cards import ReceiptCard, result_cards, TaskToggle
 from app.desktop.choices import Followups
 from app.desktop.reply_blocks import NoticeCard, display_markdown, task_view
@@ -49,7 +49,6 @@ from app.desktop.theme import (
     glyph,
     icon,
     label,
-    school_badge,
     tip_text,
 )
 
@@ -127,7 +126,7 @@ class Starters(QWidget):
         self.local = None
         self.campus = True
         column = QVBoxLayout(self)
-        column.setContentsMargins(0, 10, 0, 0)
+        column.setContentsMargins(0, 5, 0, 0)
         row = QHBoxLayout()
         row.setSpacing(10)
         row.addStretch()
@@ -190,6 +189,7 @@ class RichAnswer(TextBrowser):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.document().setDocumentMargin(0)
+        self.document().setIndentWidth(25)
         self.document().documentLayout().documentSizeChanged.connect(self._resize)
         self.render(text)
 
@@ -200,6 +200,8 @@ class RichAnswer(TextBrowser):
     def render(self, text):
         self.pulse.stop()
         self.streaming = False
+        self.panels = []
+        self.inline_code = []
         visible, marker = display_markdown(text)
         self.document().setMarkdown(
             visible,
@@ -224,59 +226,102 @@ class RichAnswer(TextBrowser):
             and first.endswith("**")
             and first.count("**") == 2
         )
+        previous = None
         while block.isValid():
             cursor.setPosition(block.position())
             fmt = block.blockFormat()
             code = fmt.hasProperty(QTextFormat.Property.BlockCodeFence)
+            quote = fmt.intProperty(QTextFormat.Property.BlockQuoteLevel)
+            panel = "code" if code else "quote" if quote else None
             fmt.setLineHeight(
-                100 if code else 128, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
+                124 if code else 132, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
             )
-            if code:
-                fmt.setTopMargin(
-                    0
-                    if block.previous()
-                    .blockFormat()
-                    .hasProperty(QTextFormat.Property.BlockCodeFence)
-                    else 9
-                )
-                fmt.setBackground(QColor(COLORS["subtle"]))
-                fmt.setTextIndent(10)
-            elif not block.charFormat().fontFixedPitch():
-                fmt.setTopMargin(15 if fmt.headingLevel() else 4 if block.textList() else 8)
+            gap = 15 if fmt.headingLevel() else 4 if block.textList() else 8
+            if panel:
+                # 只记录块边界。窗口变宽或改变主题时按排版后的实际位置重画。
+                if previous == panel:
+                    kind, start, _ = self.panels[-1]
+                    self.panels[-1] = kind, start, block
+                    gap = 0 if code else 5
+                else:
+                    self.panels.append((panel, block, block))
+                    gap = 18
+                fmt.setLeftMargin(14 * max(1, quote))
+                fmt.setRightMargin(12)
+                fmt.setNonBreakableLines(False)
+            if previous and previous != panel:
+                gap += 9
+            fmt.setTopMargin(gap if block.position() else 0)
             fmt.setBottomMargin(0)
             cursor.setBlockFormat(fmt)
             # 控制大标题的字号，保留行内链接和强调格式。代码块使用平台自带的等宽字体。
             if code or fmt.headingLevel() or (lead and block.position() == 0):
                 style = QTextCharFormat()
                 if code:
-                    fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-                    fixed.setPixelSize(CHAT_FONT_PX)
-                    style.setFont(fixed)
-                elif fmt.headingLevel():
-                    style.setProperty(QTextFormat.Property.FontSizeAdjustment, 1)
+                    style.setFont(self._monospace())
                 else:
-                    style.setProperty(QTextFormat.Property.FontPixelSize, CHAT_FONT_PX + 2)
+                    # Qt 自带的 Markdown 一级标题增幅过大，限制到两级。
+                    adjustment = {0: 1, 1: 2, 2: 1}.get(fmt.headingLevel(), 0)
+                    style.setProperty(QTextFormat.Property.FontSizeAdjustment, adjustment)
                 cursor.movePosition(
                     QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
                 )
                 cursor.mergeCharFormat(style)
+            if not code:
+                fragment = block.begin()
+                while not fragment.atEnd():
+                    span = fragment.fragment()
+                    if span.charFormat().fontFixedPitch():
+                        self.inline_code.append((span.position(), span.length()))
+                    fragment += 1
+            previous = panel
             block = block.next()
+        frame = doc.rootFrame()
+        margins = frame.frameFormat()
+        margins.setTopMargin(9 if self.panels and self.panels[0][1] == doc.begin() else 0)
+        margins.setBottomMargin(9 if previous else 0)
+        frame.setFrameFormat(margins)
+        self.recolor_code()
         cursor.endEditBlock()
 
+    @staticmethod
+    def _monospace():
+        fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        fixed.setFamilies(["Menlo", "Cascadia Mono", "Consolas", fixed.family()])
+        fixed.setPixelSize(CHAT_FONT_PX - 1)
+        return fixed
+
     def recolor_code(self):
-        doc = self.document()
-        block = doc.begin()
-        while block.isValid():
-            fmt = block.blockFormat()
-            if fmt.hasProperty(QTextFormat.Property.BlockCodeFence):
-                fmt.setBackground(QColor(COLORS["subtle"]))
-                QTextCursor(block).setBlockFormat(fmt)
-            block = block.next()
+        if self.inline_code:
+            style = QTextCharFormat()
+            style.setFont(self._monospace())
+            style.setBackground(QColor(COLORS["subtle"]))
+            style.setForeground(QColor(COLORS["accent"]))
+            cursor = QTextCursor(self.document())
+            for start, length in self.inline_code:
+                cursor.setPosition(start)
+                cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+                cursor.mergeCharFormat(style)
+        self.viewport().update()
 
     def loadResource(self, kind, url):
         return None
 
     def paintEvent(self, event):
+        if self.panels:
+            layout = self.document().documentLayout()
+            with QPainter(self.viewport()) as painter:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                painter.setPen(Qt.PenStyle.NoPen)
+                for kind, first, last in self.panels:
+                    top = layout.blockBoundingRect(first).top() - 7
+                    bottom = layout.blockBoundingRect(last).bottom() + 8
+                    rect = QRectF(0, top, self.viewport().width(), bottom - top)
+                    painter.setBrush(QColor(COLORS["subtle" if kind == "code" else "soft"]))
+                    painter.drawRoundedRect(rect, 9, 9)
+                    if kind == "quote":
+                        painter.setBrush(QColor(COLORS["accent"]))
+                        painter.drawRoundedRect(QRectF(0, top + 5, 3, rect.height() - 10), 1, 1)
         super().paintEvent(event)
         if self.streaming:
             # 光标不写入文档，选中或复制时不会混进正文。
@@ -292,7 +337,7 @@ class RichAnswer(TextBrowser):
                 )
 
     def _resize(self, size):
-        self.setFixedHeight(int(size.height()) + 5)
+        self.setFixedHeight(ceil(size.height()) + 2)
 
 
 def avatar(name, size=35):
@@ -306,12 +351,13 @@ def date_chip(when):
     tag = QFrame(objectName="dateChip")
     row = QHBoxLayout(tag)
     row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(14)
+    row.setSpacing(12)
     for _ in range(2):
         rule = QFrame(objectName="line")
-        rule.setFixedWidth(80)
+        rule.setFixedWidth(52)
         row.addWidget(rule)
-    caption = label("", 12, MUTED)
+    caption = label("", 12, "secondary")
+    caption.setToolTip(stamp.strftime("%Y-%m-%d %H:%M"))
     row.insertWidget(1, caption)
 
     def refresh_day():
@@ -361,26 +407,19 @@ class ReplyRow(QWidget):
         self.lookup = lookup
         local = sender == "本机" or error
         self.box = QVBoxLayout(self)
-        align = 28 if local else 46
-        self.box.setContentsMargins(2, 0, 0 if local else 48, 0)
-        self.box.setSpacing(4)
-        head = QHBoxLayout()
-        head.setSpacing(12 if not local else 9)
+        align = 28 if local else BODY_INDENT
+        self.box.setContentsMargins(2, 0, 8, 0)
+        self.box.setSpacing(6)
         if local:
+            head = QHBoxLayout()
+            head.setSpacing(9)
             head.addWidget(
                 glyph("warning-circle" if error else "terminal", DANGER if error else MUTED, 19)
             )
+            head.addWidget(label(sender, CHAT_FONT_PX, MUTED, bold=True))
+            head.addStretch()
         else:
-            head.addWidget(school_badge(34))
-        head.addWidget(label(sender, CHAT_FONT_PX, MUTED if local else INK, bold=True))
-        if not local:
-            stamp = when or datetime.now()
-            info = label(stamp.strftime("%H:%M"), 12, MUTED)
-            info.setToolTip(
-                tip_text(stamp.strftime("%Y-%m-%d %H:%M") + (f"  ·  {model}" if model else ""))
-            )
-            head.addWidget(info)
-        head.addStretch()
+            head = assistant_header(sender, when, model)
         self.box.addLayout(head)
         self.content = QVBoxLayout()
         self.content.setSpacing(11)
@@ -390,15 +429,15 @@ class ReplyRow(QWidget):
         self.followups = None
         self.toolbar = QFrame(objectName="replyActions")
         controls = QHBoxLayout(self.toolbar)
-        controls.setContentsMargins(3, 3, 3, 3)
-        controls.setSpacing(3)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(4)
 
         def action(name, tip, slot):
             item = QToolButton(objectName="replyAction")
             item.setAutoRaise(True)
             item.setIcon(icon(name, MUTED))
-            item.setIconSize(QSize(18, 18))
-            item.setFixedSize(28, 28)
+            item.setIconSize(QSize(19, 19))
+            item.setFixedSize(30, 30)
             item.setToolTip(tip)
             item.setAccessibleName(tip)
             item.setFocusPolicy(Qt.FocusPolicy.TabFocus)
@@ -419,7 +458,7 @@ class ReplyRow(QWidget):
             action("share-network", "分享预览", lambda: self.window().share_text(self.text))
         # 操作条只包住图标，留白由外层布局负责，收起时保留相同高度。
         actions = QHBoxLayout()
-        actions.setContentsMargins(align, 4, 0, 0)
+        actions.setContentsMargins(align - 6, 0, 0, 0)
         actions.addWidget(self.toolbar)
         actions.addStretch()
         self.box.addLayout(actions)
@@ -647,23 +686,57 @@ class ReplyRow(QWidget):
         self.content.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft)
 
 
+class _LongQuestion(TextBrowser):
+    """长链接等连续字符会撑宽 QLabel，用纯文本文档折行，保持原文与选区完整。"""
+
+    def __init__(self, text):
+        super().__init__()
+        self.setObjectName("question")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(0)
+        self.document().documentLayout().documentSizeChanged.connect(self._fit)
+        self.setPlainText(text)
+
+    def _fit(self, size):
+        margins = self.contentsMargins()
+        self.setFixedHeight(ceil(size.height()) + margins.top() + margins.bottom())
+
+    # 与普通消息气泡共用 selectable 的复制、全选和重新编辑菜单。
+    def text(self):
+        return self.toPlainText()
+
+    def selectedText(self):
+        return self.textCursor().selection().toPlainText()
+
+    def setSelection(self, start, length):
+        cursor = self.textCursor()
+        cursor.setPosition(start)
+        cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+        self.setTextCursor(cursor)
+
+
 def question_row(text):
     row = QWidget()
     row.question = text
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(12)
+    layout.setSpacing(10)
     bubble = label(text, CHAT_FONT_PX, role="question")
     bubble.setWordWrap(True)
+    # QSS 已设置气泡内距，关闭 QLabel 额外的自动缩进以保证换行测量准确。
+    bubble.setIndent(0)
     width = max(bubble.fontMetrics().horizontalAdvance(s) for s in text.split("\n"))
-    bubble.setMaximumWidth(min(660, width + 39))
-    if width <= 418 and "\n" not in text:
-        bubble.setFixedHeight(bubble.fontMetrics().height() + 22)
+    max_width = 660
+    if bubble.minimumSizeHint().width() > max_width // 2:
+        bubble = _LongQuestion(text)
+    bubble.setMaximumWidth(min(max_width, width + 32))
     bubble.setMinimumWidth(0)
     selectable(bubble)
-    layout.addStretch(0)
-    layout.addWidget(bubble, 1)
-    layout.addWidget(avatar("student"), 0, Qt.AlignmentFlag.AlignTop)
+    layout.addStretch(1)
+    layout.addWidget(bubble, 6)
+    layout.addWidget(avatar("student", AVATAR_SIZE), 0, Qt.AlignmentFlag.AlignTop)
     return row
 
 
@@ -693,12 +766,9 @@ class ChatPage(QStackedWidget):
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.pinned = True
-        bar = self.scroll.verticalScrollBar()
-        bar.valueChanged.connect(self.track_scroll)
-        bar.rangeChanged.connect(self.resize_feed)
         content = QWidget()
         self.feed = QVBoxLayout(content)
-        self.feed.setContentsMargins(9, 19, 12, 4)
+        self.feed.setContentsMargins(9, 18, 12, 10)
         self.model = None
         self.last_question = ""
         self.access_card = None
@@ -712,9 +782,23 @@ class ChatPage(QStackedWidget):
         self.older = QPushButton("查看更早的消息")
         self.older.setObjectName("subtle")
         self.older.hide()
-        self.feed.addWidget(self.older)
+        self.feed.addWidget(self.older, 0, Qt.AlignmentFlag.AlignHCenter)
         self.feed.addStretch(1)
         self.scroll.setWidget(content)
+        viewport = self.scroll.viewport()
+        self.jump = QToolButton(viewport, objectName="jumpToLatest")
+        self.jump.setIcon(icon("arrow-down", ACCENT))
+        self.jump.setIconSize(QSize(20, 20))
+        self.jump.setFixedSize(34, 34)
+        self.jump.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.jump.setToolTip("回到最新消息")
+        self.jump.setAccessibleName(self.jump.toolTip())
+        self.jump.clicked.connect(self.bottom)
+        self.jump.hide()
+        viewport.installEventFilter(self)
+        bar = self.scroll.verticalScrollBar()
+        bar.valueChanged.connect(self.track_scroll)
+        bar.rangeChanged.connect(self.resize_feed)
         self.addWidget(self.scroll)
 
     def prepend(self, turns, more):
@@ -766,11 +850,24 @@ class ChatPage(QStackedWidget):
 
     def track_scroll(self, value):
         self.pinned = self.scroll.verticalScrollBar().maximum() - value <= 12
+        self._sync_jump()
+
+    def _sync_jump(self):
+        bar = self.scroll.verticalScrollBar()
+        self.jump.setVisible(bar.maximum() - bar.value() > self.jump.height() * 2)
+
+    def eventFilter(self, item, event):
+        if event.type() == QEvent.Type.Resize and item == self.scroll.viewport():
+            self.jump.move(
+                (item.width() - self.jump.width()) // 2, item.height() - self.jump.height() - 10
+            )
+        return super().eventFilter(item, event)
 
     def resize_feed(self, minimum, maximum):
         # 只有本来就在末尾时才跟随，允许用户在生成期间往上阅读。
         if self.pinned:
             self.scroll.verticalScrollBar().setValue(maximum)
+        self._sync_jump()
 
     def add_day(self, when):
         self.first_date = when.date()

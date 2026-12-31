@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 from html import escape
-from time import monotonic
+from time import monotonic, time
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from app.desktop.menus import LineEdit, Menu, TextBrowser
 from app.desktop.dialogs import Panel
-from app.desktop.theme import ACCENT, DANGER, INK, MUTED, glyph, icon, label, tint, tip_text
+from app.desktop.theme import ACCENT, DANGER, INK, MUTED, glyph, icon, label, tint
 from app.desktop.theme import COLORS as THEME
 from app.desktop.widgets import button
 from app.services import CampusSystem
@@ -53,8 +53,8 @@ COLORS = {
 
 def chip(text, fg=MUTED, bg=THEME["subtle"]):
     badge = label(text, 12, fg, bold=True)
-    badge.setFixedHeight(23)
-    tint(badge, fg, bg, "border-radius:7px;padding:3px 6px;")
+    badge.setFixedHeight(22)
+    tint(badge, fg, bg, "border-radius:6px;padding:0 7px;")
     return badge
 
 
@@ -79,10 +79,12 @@ class NoticeRow(QPushButton):
         self.setAccessibleName(("已读 " if item.is_read else "未读 ") + item.title)
         self.clicked.connect(lambda: panel.open_item(item))
         column = QVBoxLayout(self)
-        column.setContentsMargins(8, 9, 5, 13)
-        column.setSpacing(6)
+        column.setContentsMargins(10, 9, 8, 11)
+        column.setSpacing(5)
         meta = QHBoxLayout()
         meta.setSpacing(7)
+        if not item.is_read:
+            meta.addWidget(glyph("circle-fill", ACCENT, 9))
         meta.addWidget(chip(item.category, *COLORS[item.category]))
         if item.cached:
             cached = glyph("cloud-check", MUTED, 16)
@@ -101,37 +103,28 @@ class NoticeRow(QPushButton):
         self.toggle.setFixedSize(26, 25)
         meta.addWidget(self.toggle)
         column.addLayout(meta)
-        line = QHBoxLayout()
-        line.setSpacing(7)
-        if not item.is_read:
-            dot = glyph("circle-fill", ACCENT, 9)
-            line.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
-            dot.setContentsMargins(0, 5, 0, 0)
-            dot.setFixedHeight(18)
-        title = label(item.title, 15, MUTED if item.is_read else INK, bold=not item.is_read)
+        title = label(item.title, 14, MUTED if item.is_read else INK, bold=not item.is_read)
         title.setWordWrap(True)
-        title.setMinimumWidth(0)
         title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        line.addWidget(title, 1)
-        column.addLayout(line)
-        if reason := panel.matches.get(item.notice_id):
-            why = label("", 12, ACCENT)
-            why.setText(
-                why.fontMetrics().elidedText(f"匹配{reason}", Qt.TextElideMode.ElideRight, 268)
-            )
-            column.addWidget(why)
+        column.addWidget(title)
         extra = "  ·  ".join(filter(None, (item.event_time, item.location)))
         if extra:
-            info = QHBoxLayout()
-            info.addWidget(glyph("calendar-blank" if item.event_time else "map-pin", MUTED, 15))
-            detail = label("", 12, MUTED)
-            detail.setText(detail.fontMetrics().elidedText(extra, Qt.TextElideMode.ElideRight, 258))
-            detail.setToolTip(tip_text(extra))
-            info.addWidget(detail, 1)
-            column.addLayout(info)
+            self._detail("calendar-blank" if item.event_time else "map-pin", extra, MUTED)
+        if reason := panel.matches.get(item.notice_id):
+            self._detail("sparkle", reason, ACCENT)
         policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
+
+    def _detail(self, symbol, text, color):
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(glyph(symbol, color, 14), 0, Qt.AlignmentFlag.AlignTop)
+        detail = label(text, 12, color)
+        detail.setWordWrap(True)
+        detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        row.addWidget(detail, 1)
+        self.layout().addLayout(row)
 
     def sizeHint(self):
         return QSize(250, self.heightForWidth(max(250, self.width())))
@@ -175,6 +168,10 @@ class NoticePanel(QFrame):
         self.matches = {}
         self.timer = QTimer(self, singleShot=True)
         self.timer.timeout.connect(self.scheduled_sync)
+        self._due_at = None
+        # 系统休眠时有的平台会暂停 Qt 的倒计时。只在同步开启时检查本机时钟。
+        self._wake_check = QTimer(self, interval=60_000)
+        self._wake_check.timeout.connect(self.catch_up)
         try:
             self.prefs = self.inbox.options()
         except StorageError:
@@ -185,12 +182,12 @@ class NoticePanel(QFrame):
             f"{self.prefs.last_sync:%m-%d %H:%M} 已同步" if self.prefs.last_sync else ""
         )
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(17, 15, 17, 12)
-        layout.setSpacing(9)
+        layout.setContentsMargins(15, 12, 15, 10)
+        layout.setSpacing(8)
         header = QHBoxLayout()
+        header.setSpacing(5)
         header.addWidget(glyph("bell", ACCENT, 21))
-        header.addWidget(label("公文通", 18, INK, bold=True))
-        header.addWidget(chip("深圳大学"))
+        header.addWidget(label("公文通", 17, INK, bold=True))
         header.addStretch()
         self.account_btn = button(
             "user-circle", "", "校园账号", self.account_requested.emit, color=MUTED, size=18
@@ -220,7 +217,8 @@ class NoticePanel(QFrame):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         top = QHBoxLayout()
-        self.summary = label("本地收件箱", 13, MUTED)
+        self.summary = label("本地收件箱", 12, MUTED)
+        self.summary.setWordWrap(True)
         top.addWidget(self.summary, 1)
         self.sync_btn = button(
             "arrows-clockwise",
@@ -233,17 +231,22 @@ class NoticePanel(QFrame):
         )
         top.addWidget(self.sync_btn)
         layout.addLayout(top)
+        self.filter_bar = QWidget()
+        controls = QVBoxLayout(self.filter_bar)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(8)
+        layout.addWidget(self.filter_bar)
         self.search = LineEdit()
         self.search.setObjectName("noticeSearch")
         self.search.setPlaceholderText("搜索标题、时间或地点")
         self.search.setAccessibleName("搜索本地公文")
         self.search.addAction(icon("magnifying-glass"), LineEdit.ActionPosition.LeadingPosition)
         self.search.setClearButtonEnabled(True)
-        layout.addWidget(self.search)
+        controls.addWidget(self.search)
         segment = QFrame(objectName="noticeTabs")
         tabs = QHBoxLayout(segment)
-        tabs.setContentsMargins(4, 4, 4, 4)
-        tabs.setSpacing(3)
+        tabs.setContentsMargins(3, 3, 3, 3)
+        tabs.setSpacing(2)
         self.tabs = QButtonGroup(self)
         for index, title in enumerate(("全部公文", "未读", "已缓存", "为我推荐")):
             tab = QPushButton(title)
@@ -254,7 +257,7 @@ class NoticePanel(QFrame):
             tab.setChecked(index == 0)
             tabs.addWidget(tab, 1)
         self.tabs.idClicked.connect(self.reset_page)
-        layout.addWidget(segment)
+        controls.addWidget(segment)
         filters = QHBoxLayout()
         self.category = QComboBox()
         self.category.setObjectName("noticeFilter")
@@ -277,7 +280,7 @@ class NoticePanel(QFrame):
             size=15,
         )
         filters.addWidget(self.mark_all)
-        layout.addLayout(filters)
+        controls.addLayout(filters)
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setWidgetResizable(True)
@@ -285,13 +288,13 @@ class NoticePanel(QFrame):
         layout.addWidget(self.scroll, 1)
         self.blank = QWidget()
         empty = QVBoxLayout(self.blank)
-        empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty.setSpacing(12)
+        empty.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        empty.setSpacing(10)
         center = Qt.AlignmentFlag.AlignHCenter
-        art = glyph("tray", ACCENT, 43)
-        art.setFixedSize(80, 80)
+        art = glyph("tray", ACCENT, 30)
+        art.setFixedSize(54, 54)
         art.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        art.setObjectName("emptyMark")
+        art.setObjectName("serviceMark")
         empty.addWidget(art, 0, center)
         self.blank_title = label("", 17, INK, bold=True)
         empty.addWidget(self.blank_title, 0, center)
@@ -365,6 +368,7 @@ class NoticePanel(QFrame):
         layout.addLayout(nav)
         layout.addWidget(QFrame(objectName="line"))
         self.article = TextBrowser()
+        self.article.setObjectName("noticeArticle")
         self.article.setOpenLinks(False)
         self.article.setOpenExternalLinks(False)
         self.article.setAccessibleName("公文正文")
@@ -437,14 +441,17 @@ class NoticePanel(QFrame):
             return
         self.update_login()
         self.sync_btn.setVisible(not empty)
+        self.filter_bar.setVisible(not empty)
+        for control in (self.prev, self.page_number, self.next):
+            control.setVisible(not empty)
         self.mark_all.setEnabled(unread > 0)
         self.tally.setText(f"{unread} 条未读")
         self.scroll.setVisible(bool(items))
         self.blank.setVisible(not items)
         self.login.setVisible(empty)
         if empty:
-            self.blank_title.setText("同步深大公文通")
-            self.blank_help.setText("在后台同步六个栏目的通知。")
+            self.blank_title.setText("收件箱还没有公文")
+            self.blank_help.setText("同步后可查看深大六个栏目的通知")
         elif not items and self.tabs.checkedId() == 3:
             self.blank_title.setText(
                 "暂无匹配的推荐" if self.prefs.personalized else "个性化推荐已关闭"
@@ -499,6 +506,21 @@ class NoticePanel(QFrame):
         self.article.clear()
         self.notify()
         self.reload(keep_position=True)
+
+    def show_brief_item(self, key):
+        """简报引用只复用现有连接。离线时先定位列表项，用户可自行选择是否联网。"""
+        self.category.setCurrentIndex(0)
+        self.tabs.button(0).setChecked(True)
+        self.offset = 0
+        item = self.inbox.preview(key)
+        self.search.setText(item.title if item else "")
+        self.return_to_list()
+        if item is None:
+            self.notify("这条公文已不在当前收件箱。")
+        elif item.cached:
+            self.open_item(item)
+        elif self._ready and not self.busy:
+            self.request(item, reuse_only=True)
 
     def show_recommended(self):
         self.search.clear()
@@ -576,14 +598,17 @@ class NoticePanel(QFrame):
             meta.append(str(item.listed_on))
         if detail.updated_at:
             meta.append(detail.updated_at.strftime("%Y-%m-%d %H:%M 更新"))
+        # 让正文继承当前调色板，在阅读中切换主题时也无需重新加载或重置滚动位置。
         body = escape(detail.body).replace("\n", "<br>")
-        if detail.has_media_or_links:
-            body += f"<p style='color:{MUTED}'>图片、附件或链接请在学校原文中查看。</p>"
+        note = (
+            "<p style='font-size:13px'>图片、附件或链接请在学校原文中查看。</p>"
+            if detail.has_media_or_links
+            else ""
+        )
         self.article.setHtml(
-            f"<div style='font-size:15px;color:{INK}'>"
-            f"<p style='font-size:19px;font-weight:600;line-height:135%'>{escape(item.title)}</p>"
-            f"<p style='color:{MUTED};font-size:13px'>{escape('  ·  '.join(meta))}</p>"
-            f"<p style='line-height:145%'>{body}</p></div>"
+            f"<p style='font-size:17px;font-weight:600;line-height:125%'>{escape(item.title)}</p>"
+            f"<p style='font-size:12px'>{escape('  ·  '.join(meta))}</p>"
+            f"<p style='font-size:14px;line-height:150%'>{body}</p>{note}"
         )
         self.article.verticalScrollBar().setValue(0)
         try:
@@ -622,8 +647,10 @@ class NoticePanel(QFrame):
             return
         self._connected = ready
         self.update_schedule()
-        if ready and (self.prefs.interval or not self.isHidden()):
-            self._refresh_on_open()
+        if ready and not self.busy:
+            self.notify()
+            if self.prefs.interval or not self.isHidden():
+                self._refresh_on_open()
 
     def _refresh_on_open(self):
         if monotonic() < self._refresh_after or self.busy or self.inbox.busy or self.stopping:
@@ -683,12 +710,22 @@ class NoticePanel(QFrame):
         row.addStretch()
         row.addWidget(period)
         panel.body.addLayout(row)
-        panel.info("连接后，打开收件箱会自动更新。开启定时同步后，收起面板也会按所选间隔更新。")
+        panel.info("打开收件箱会自动刷新。开启定时同步后，在聊天页也会更新。首次导入不推送。")
         personal = panel.setting(
             "为我推荐",
-            "在本机根据全局兴趣、目标、研究方向、专业和学院匹配公文。排除仅本机查看和已停用的条目。首次导入不提醒。",
+            "根据兴趣、目标、研究方向、专业和学院匹配新公文，忽略仅本机可见的资料。",
             self.prefs.personalized,
         )
+        local = getattr(self.window(), "local", True)
+        semantic = panel.setting(
+            "模型精筛",
+            "当前为本地模式，精筛已暂停。"
+            if local
+            else "仅将新增未读标题、可共享的全局兴趣和研究方向发给当前模型，可能产生费用。不可用时改用本机匹配。",
+            self.prefs.llm_filter,
+        )
+        semantic.setEnabled(personal.isChecked() and not local)
+        personal.toggled.connect(lambda enabled: semantic.setEnabled(enabled and not local))
         alerts = panel.setting(
             "系统通知",
             "新推荐会在应用内提示。开启后也尝试发送系统通知，仅显示条数。",
@@ -703,40 +740,58 @@ class NoticePanel(QFrame):
                     interval=period.currentData(),
                     personalized=personal.isChecked(),
                     desktop_alerts=personal.isChecked() and alerts.isChecked(),
+                    llm_filter=personal.isChecked() and semantic.isChecked(),
                 )
+                old_interval = self.prefs.interval
                 self.prefs = self.inbox.options()
                 self.update_schedule()
                 self.reload(keep_position=True)
                 if self.prefs.interval and not self._ready:
                     self.notify("公文通连接后将自动开始定时同步。")
+                elif self.prefs.interval and not old_interval:
+                    self._refresh_on_open()
                 else:
                     self.notify()
             except StorageError:
                 self.notify("保存同步设置失败，请重试。", error=True)
         panel.deleteLater()
 
-    def update_schedule(self):
+    def stop_schedule(self):
         self.timer.stop()
+        self._wake_check.stop()
+        self._due_at = None
+
+    def update_schedule(self, *, reset=False):
         if not self._ready:
             self._connected = False
         interval = self.prefs.interval
-        text = "同步与提醒"
-        if interval:
-            if self._ready and not self.stopping:
-                self.timer.start(interval * 60_000)
-                text = f"每 {interval} 分钟同步"
-            else:
-                text = "定时同步已暂停"
+        if interval and self._ready and not self.stopping:
+            period = interval * 60_000
+            if reset or not self.timer.isActive() or self.timer.interval() != period:
+                self._due_at = time() + interval * 60
+                self.timer.start(period)
+                self._wake_check.start()
+            text = f"每 {interval} 分钟同步"
+        else:
+            self.stop_schedule()
+            text = "定时同步已暂停" if interval else "定时同步已关闭"
         self.settings_btn.setText("  " + text)
+        self.settings_btn.setToolTip(text + " · 设置同步与提醒")
         hint = "收起公文通"
         if self._ready:
             hint += "，继续定时同步" if interval else "，保留本次登录供聊天使用"
         self.close_button.setToolTip(hint)
 
+    def catch_up(self):
+        if self.timer.isActive() and self._due_at is not None and time() >= self._due_at:
+            self.scheduled_sync()
+
     def scheduled_sync(self):
         if not self.prefs.interval or not self._ready or self.stopping:
+            self.stop_schedule()
             return
         if self.busy or self.inbox.busy:
+            self._due_at = time() + 15
             self.timer.start(15_000)
             return
         self.request(reuse_only=True)
@@ -759,6 +814,13 @@ class NoticePanel(QFrame):
                 self.account_changed(event.text)
             case NoticeKind.COMPLETE:
                 self.completed(event.data, peek=event.peek)
+            case NoticeKind.FILTERED:
+                # 精筛不占用连接，不干预后续请求或切换正在阅读的公文。
+                if self.tabs.checkedId() == 3:
+                    self.reload(keep_position=True)
+                if event.text and not self.busy:
+                    self.notify(event.text)
+                self.deliver_updates(event.data)
             case NoticeKind.FAILED:
                 self.failed(event.text)
             case NoticeKind.RETRY:
@@ -819,7 +881,7 @@ class NoticePanel(QFrame):
     def _fetch(self, item, refresh, reuse_only, peek):
         self.background = reuse_only
         if not item:
-            self.timer.stop()
+            self.stop_schedule()
         job = self.inbox.submit(
             NoticeRequest(item.notice_id if item else None, refresh, reuse_only, peek=peek)
         )
@@ -847,23 +909,25 @@ class NoticePanel(QFrame):
         if self.stopping:
             return
         self.set_busy(False)
-        self.update_schedule()
+        self.update_schedule(reset=not self.requested_item)
         if self.timer.isActive() and not self.requested_item:
             message += "将在下个同步周期重试。"
         self.notify(message, error=True)
 
     def failed(self, message):
-        self.update_schedule()
         if not self.stopping:
             self.set_busy(False)
+            self.update_schedule()
             self.notify(message, error=True)
 
     def completed(self, result, *, peek=False):
         if self.stopping:
             return
-        if isinstance(result, SyncResult) or not self.timer.isActive():
-            self.update_schedule()
+        # 聊天发起的读取也可能在后台恢复了连接。先清除连接中状态，再启动计时。
         self.set_busy(False)
+        self._connected = self._ready
+        if isinstance(result, SyncResult) or not self.timer.isActive():
+            self.update_schedule(reset=isinstance(result, SyncResult))
         self.notify()
         if isinstance(result, SyncResult):
             self._refresh_after = monotonic() + OPEN_REFRESH_SECONDS
@@ -874,21 +938,25 @@ class NoticePanel(QFrame):
                 self.reload(keep_position=True)
             else:
                 self.reset_page()
-            try:
-                hits = self.inbox.alert_count(result)
-                if hits:
-                    self.alerts.emit(hits, self.prefs.desktop_alerts)
-            except StorageError:
-                self.notify("公文已同步，暂时无法筛选推荐。", error=True)
+            if not (self.prefs.llm_filter and self.inbox.filter_updates(result)):
+                self.deliver_updates(result)
         elif not peek and self.requested_item is not None:
             self.show_detail(self.requested_item, result)
         if self.warning:
             self.notify(self.warning, error=True)
 
+    def deliver_updates(self, result):
+        try:
+            hits = self.inbox.alert_count(result)
+            if hits:
+                self.alerts.emit(hits, self.prefs.desktop_alerts)
+        except StorageError:
+            self.notify("公文已同步，暂时无法筛选推荐。", error=True)
+
     def stop(self, *, clear_session=True):
         if self.busy:
             self.window().campus_account.dismiss(self)
-        self.timer.stop()
+        self.stop_schedule()
         if self.inbox.active and not self.stopping:
             self.stopping = True
             self.set_busy(True)

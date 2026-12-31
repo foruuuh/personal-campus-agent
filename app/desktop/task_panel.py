@@ -2,6 +2,7 @@
 
 from datetime import date
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -9,13 +10,13 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QMessageBox,
-    QPushButton,
     QTableWidgetItem,
+    QVBoxLayout,
 )
 
+from app.desktop.dialogs import Panel, RecordTable, button
 from app.desktop.menus import LineEdit, PlainEdit
-from app.desktop.dialogs import Panel, RecordTable
-from app.desktop.theme import ACCENT, DANGER, label
+from app.desktop.theme import ACCENT, DANGER, MUTED, icon, label, tip_text
 from app.services.contracts import (
     PRIORITY,
     STATUS,
@@ -35,7 +36,12 @@ class TaskEditor(Panel):
         self.setMinimumWidth(510)
         form = QFormLayout()
         form.setSpacing(10)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.topic = QComboBox()
+        self.topic.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
         self.topic.addItem("主聊天", None)
         for key, name in parent.topics.items():
             self.topic.addItem(name, key)
@@ -46,7 +52,7 @@ class TaskEditor(Panel):
         self.topic.setCurrentIndex(index)
         self.topic.setEnabled(previous is None and self.board.scope.main)
         self.title_edit = LineEdit()
-        self.title_edit.setPlaceholderText("例如  提交消融实验报告")
+        self.title_edit.setPlaceholderText("例如，提交实验报告")
         self.title_edit.setMaxLength(100)
         self.status = QComboBox()
         for key, text in STATUS.items():
@@ -56,15 +62,15 @@ class TaskEditor(Panel):
             self.priority.addItem(text, key)
         self.priority.setCurrentIndex(self.priority.findData("medium"))
         self.due = LineEdit()
-        self.due.setPlaceholderText("选填  周五、下周一 18:00 或 YYYY-MM-DD")
-        self.due_preview = label("", 13, ACCENT)
+        self.due.setPlaceholderText("周五、下周一 18:00 或 YYYY-MM-DD")
+        self.due_preview = label("", 12, ACCENT)
         self.due_preview.hide()
         self.due.textChanged.connect(self.preview_date)
         self.progress = LineEdit()
-        self.progress.setPlaceholderText("例如  增强组已跑完，还差结果分析")
+        self.progress.setPlaceholderText("记录已完成的部分或下一步")
         self.progress.setMaxLength(300)
         self.dependency = LineEdit()
-        self.dependency.setPlaceholderText("选填  例如等待老师反馈")
+        self.dependency.setPlaceholderText("例如，等待老师反馈")
         self.dependency.setMaxLength(160)
         if previous:
             data = previous.data
@@ -74,21 +80,23 @@ class TaskEditor(Panel):
             self.due.setText(data.due or "")
             self.progress.setText(data.progress)
             self.dependency.setText(data.dependency)
-        for name, widget in (
-            ("归属", self.topic),
-            ("任务", self.title_edit),
-            ("状态", self.status),
-            ("截止", self.due),
-            ("优先级", self.priority),
-            ("进展", self.progress),
-            ("前置事项", self.dependency),
-        ):
-            form.addRow(name, widget)
+        form.addRow("任务名称", self.title_edit)
+        form.addRow("所属会话", self.topic)
+        status = QHBoxLayout()
+        for title, field in (("状态", self.status), ("优先级", self.priority)):
+            field.setAccessibleName(title)
+            status.addWidget(field, 1)
+        form.addRow("任务状态", status)
+        deadline_row = QVBoxLayout()
+        deadline_row.setSpacing(4)
+        deadline_row.addWidget(self.due)
+        deadline_row.addWidget(self.due_preview)
+        self.due.setAccessibleName("截止时间")
+        form.addRow("截止时间", deadline_row)
+        form.addRow("当前进展", self.progress)
+        form.addRow("前置事项", self.dependency)
         self.body.addLayout(form)
-        self.body.addWidget(self.due_preview)
-        self.info(
-            "确认后主聊天和所属专题可见这些字段。旧版本也会在本机保留。不会创建提醒或代为提交。"
-        )
+        self.info("主聊天和所属专题可见。版本存于本机，到期通知遵循提醒设置。")
         self.error = label("", 13, DANGER)
         self.error.setWordWrap(True)
         self.error.hide()
@@ -102,7 +110,7 @@ class TaskEditor(Panel):
             due = deadline(text, date.today())
         except (ValueError, OverflowError):
             due = None
-        self.due_preview.setText(f"截止日期  {due}" if due else "")
+        self.due_preview.setText(f"截止时间  {due}" if due else "")
         self.due_preview.setVisible(bool(due and text.strip() != due))
 
     def accept(self):
@@ -133,16 +141,26 @@ class TaskEditor(Panel):
 class TaskPanel(Panel):
     def __init__(self, parent):
         super().__init__(parent, "正在做", "check-square")
+        self.service = getattr(parent, "service", None)
+        self.reminders = button(self.top, "待办提醒", self.show_reminders)
+        self.reminders.setIcon(icon("bell"))
+        self.create = button(self.top, "新建任务", self.create_task)
+        self.create.setObjectName("primary")
+        self.create.setIcon(icon("plus", "inverse"))
         self.board = parent.page.session.board
         self.chat_id = parent.page.chat_id
         self.topics = {t.id: t.name for t in parent.history.topics()}
-        self.resize(748, 625)
+        self.resize(764, 594)
         self.setMinimumWidth(610)
         top = QHBoxLayout()
         self.filter = QComboBox()
+        self.filter.setAccessibleName("任务状态")
+        self.filter.setObjectName("organizerFilter")
         self.filter.addItems(["未完成", "已完成", "已取消", "全部"])
         self.filter.currentIndexChanged.connect(self.reload)
         self.scope_filter = QComboBox()
+        self.scope_filter.setAccessibleName("所属会话")
+        self.scope_filter.setObjectName("organizerFilter")
         if self.board.scope.main:
             self.scope_filter.addItem("全部专题与主聊天", -1)
             self.scope_filter.addItem("仅主聊天", None)
@@ -154,51 +172,53 @@ class TaskPanel(Panel):
         top.addWidget(self.scope_filter)
         top.addWidget(self.filter)
         top.addStretch()
-        self.create = self.action(top, "新建任务", self.create_task)
-        self.create.setObjectName("primary")
+        self.count = label("", 13, MUTED)
+        top.addWidget(self.count)
         self.body.addLayout(top)
         self.table = RecordTable(
             ["任务", "归属", "截止", "优先级", "状态"],
             stretch=0,
             symbol="check-circle",
-            empty="当前范围没有任务",
+            empty="这个范围内暂无任务",
         )
+        self.table.setAccessibleName("任务列表")
         self.table.setMinimumHeight(125)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        header.resizeSection(1, 116)
+        header.resizeSection(1, 96)
         self.body.addWidget(self.table, 1)
-        self.heading = label("", 14, ACCENT, bold=True)
-        self.body.addWidget(self.heading)
         source = QHBoxLayout()
+        self.heading = label("", 13, bold=True)
+        source.addWidget(self.heading)
         self.versions = QComboBox()
+        self.versions.setAccessibleName("变更记录")
+        self.versions.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.versions.setObjectName("organizerSource")
         self.versions.currentIndexChanged.connect(self.show_version)
         source.addWidget(self.versions, 1)
-        self.original = self.action(source, "查看原话", self.view_original)
+        self.original = button(source, "查看原话", self.view_original)
         self.body.addLayout(source)
         self.detail = PlainEdit()
         self.detail.setObjectName("record")
         self.detail.setReadOnly(True)
-        self.detail.setFixedHeight(117)
+        self.detail.setAccessibleName("任务详情")
+        self.detail.setFixedHeight(116)
         self.body.addWidget(self.detail)
         controls = QHBoxLayout()
-        self.edit = self.action(controls, "更新进展", self.edit_task)
-        self.complete = self.action(controls, "标为完成", self.complete_task)
-        self.remove = self.action(controls, "删除待办", self.remove_task)
+        self.remove = button(controls, "删除待办", self.remove_task)
         self.remove.setObjectName("forget")
         controls.addStretch()
-        self.action(controls, "关闭", self.accept)
+        self.edit = button(controls, "更新进展", self.edit_task)
+        self.edit.setIcon(icon("pencil-simple"))
+        self.complete = button(controls, "标为完成", self.complete_task)
+        self.complete.setIcon(icon("check-circle", ACCENT))
+        button(controls, "关闭", self.accept)
         self.body.addLayout(controls)
         self.table.currentCellChanged.connect(self.select_task)
         self.table.cellDoubleClicked.connect(self.edit_task)
         self.reload()
-
-    def action(self, row, text, callback):
-        button = QPushButton(text)
-        button.setAutoDefault(False)
-        button.clicked.connect(callback)
-        row.addWidget(button)
-        return button
 
     def reload(self, *_, selected=None):
         try:
@@ -213,11 +233,18 @@ class TaskPanel(Panel):
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.items))
         current = 0
+        overdue = 0
+        today = date.today()
         for i, t in enumerate(self.items):
             if t.id == selected:
                 current = i
-            due = t.data.due or "未设置"
-            if t.overdue(date.today()):
+            due = (
+                t.data.due.removeprefix(f"{today.year}-").replace("-", "/")
+                if t.data.due
+                else "未设置"
+            )
+            if t.overdue(today):
+                overdue += 1
                 due += " · 逾期"
             for j, value in enumerate(
                 (
@@ -228,7 +255,11 @@ class TaskPanel(Panel):
                     STATUS[t.data.status],
                 )
             ):
-                self.table.setItem(i, j, QTableWidgetItem(value))
+                cell = QTableWidgetItem(value)
+                cell.setToolTip(tip_text(value))
+                self.table.setItem(i, j, cell)
+        summary = f"{len(self.items)} 项任务"
+        self.count.setText(f"{summary}  ·  {overdue} 项逾期" if overdue else summary)
         self.table.setCurrentCell(current, 0)
         self.table.blockSignals(False)
         self.select_task(self.table.currentRow())
@@ -256,9 +287,10 @@ class TaskPanel(Panel):
         try:
             self.history = self.board.revisions(self.task.id)
         except StorageError:
-            self.heading.setText("未能读取任务版本，请重新打开。")
+            self.heading.setText("记录不可用")
+            self.detail.setPlainText("未能读取任务版本，请重新打开。")
             return
-        self.heading.setText(f"任务 #{self.task.id}  ·  变更记录")
+        self.heading.setText("变更记录")
         for revision in self.history:
             when = revision.recorded
             origin = "本机编辑" if revision.origin == "manual" else "聊天确认"
@@ -271,12 +303,17 @@ class TaskPanel(Panel):
     def show_version(self, index):
         if index < 0:
             return
+        self.versions.setToolTip(f"任务 #{self.task.id}  ·  {self.versions.currentText()}")
         t = self.history[index]
         self.detail.setPlainText(describe(t.data, t.topic))
         self.original.setEnabled(bool(t.turn_id))
         self.edit.setEnabled(index == 0)
         self.complete.setEnabled(index == 0 and t.active)
         self.remove.setEnabled(index == 0 and t.active)
+
+    def show_reminders(self):
+        self.parent().task_alerts.open(self)
+        self.reload()
 
     def create_task(self):
         self.open_editor(None)

@@ -24,12 +24,12 @@ QPushButton:enabled:pressed { background:$selection; }
 QPushButton:disabled { color:$control; }
 QPushButton:focus { border-color:$control; }
 QPushButton#flat { padding:0; }
-QPushButton#trace { font-size:14px; padding:8px 10px; }
+QPushButton#trace { font-size:13px; padding:6px 10px; border-radius:9px; }
 QPushButton#trace, QPushButton#starter { background:$surface; border:1px solid $line; }
 QPushButton#trace:hover, QPushButton#starter:hover { background:$soft; color:$accent; }
-QPushButton#starter { font-size:13px; padding:9px 13px; border-radius:12px; }
+QPushButton#starter { font-size:13px; padding:7px 12px; border-radius:16px; }
 QPushButton#starter:pressed { background:$selection; }
-QPushButton#nav, QPushButton#newChat { text-align:left; padding:0 12px; min-height:37px; font-size:14px; border-radius:10px; }
+QPushButton#nav, QPushButton#newChat { text-align:left; padding:0 11px; min-height:35px; font-size:14px; border-radius:9px; }
 QPushButton#newChat { min-height:40px; }
 QPushButton#nav:enabled:hover { background:$subtle; color:$accent; }
 QPushButton#nav[active="true"] { color:$accent; background:$soft; font-weight:600; border:1px solid $soft; }
@@ -46,11 +46,11 @@ QPushButton#subtle { color:$accent; font-size:13px; padding:6px 8px; font-weight
 QPushButton#subtle:disabled { color:$control; }
 QDialog QPushButton#portraitLink { color:$accent; background:$soft; font-weight:600; font-size:13px; border:1px solid transparent; }
 QDialog QPushButton#portraitLink:hover { background:$selection; }
-QPushButton#model { padding:1px 28px 1px 10px; font-size:13px; background:$subtle; }
-QPushButton#commands { color:$accent; font-size:13px; background:$soft; }
-QPushButton#commands:hover { background:$selection; }
+QPushButton#model { padding:1px 28px 1px 10px; font-size:13px; background:$rail; border:1px solid $line; }
+QPushButton#commands { color:$muted; font-size:13px; }
+QPushButton#commands:hover { color:$accent; background:$soft; }
 QPushButton#commands, QPushButton#model { min-height:30px; padding-top:0; padding-bottom:0; }
-QPushButton#model:hover { background:$selection; }
+QPushButton#model:hover { color:$accent; background:$soft; }
 QPushButton#send { padding:0; border-radius:18px; }
 QPushButton#primary:focus, QPushButton#newChat:focus, QPushButton#send:focus { border-color:$control; }
 
@@ -61,29 +61,18 @@ QListWidget::item:enabled:hover { background:$soft; color:$accent; }
 QListWidget::item:enabled:selected { background:$selection; color:$accent; }
 QFrame#dateChip { background:transparent; }
 QFrame#quoteLine { background:$fill; min-width:3px; max-width:3px; border-radius:1px; }
-QFrame#answerTable, QFrame#noticeSource, QFrame#resultCard { background:$surface; border:1px solid $line; border-radius:14px; }
+QFrame#resultCard { background:$surface; border:1px solid $line; border-radius:14px; }
 QLabel#receiptStatus { background:$subtle; color:$muted; border-radius:8px; padding:2px 8px; }
 QLabel#receiptStatus[tone="success"] { background:$soft; color:$accent; }
 QLabel#receiptStatus[tone="pending"] { background:$guide; color:$warning; }
 QLabel#receiptStatus[tone="error"] { background:$danger_surface; color:$danger; }
-QFrame#answerHeader { background:$subtle; border-top-left-radius:11px; border-top-right-radius:11px; }
-QLabel#priorityHigh, QLabel#priorityMedium, QLabel#priorityLow { border-radius:9px; padding:2px 8px; }
 QLabel#priorityHigh { background:$soft; color:$accent; }
 QLabel#priorityMedium { background:$guide; color:$warning; }
 QLabel#priorityLow { background:$subtle; color:$muted; }
 QPushButton#sportShortcut { color:$accent; border:1px solid $accent; border-radius:10px; padding:6px 13px; font-size:14px; font-weight:600; }
-QPushButton#sourceLink { color:$accent; padding:5px 6px; font-size:13px; font-weight:600; }
-QPushButton#toolSummary { font-size:13px; color:$muted; padding:0 21px 0 0; min-height:20px; }
-QPushButton#toolSummary:hover { color:$accent; }
-QLabel#question { background:$soft; color:$ink; padding:10px 15px; border-radius:14px; }
 QFrame#composer { background:$surface; border:1px solid $line; border-radius:19px; }
-QFrame#composer[active="true"] { border-color:$scroll; }
+QFrame#composer[active="true"] { border-color:$focus; }
 QFrame#toolBar { background:transparent; }
-QFrame#replyActions { background:$surface; border:1px solid $line; border-radius:11px; }
-QToolButton#replyAction { background:transparent; border:1px solid transparent; border-radius:7px; padding:0; }
-QToolButton#replyAction:enabled:hover, QToolButton#replyAction:checked { background:$soft; }
-QToolButton#replyAction:checked:hover, QToolButton#replyAction:enabled:pressed { background:$selection; }
-QToolButton#replyAction:focus { border-color:$focus; }
 QTextBrowser, QPlainTextEdit { border:none; padding:0; font-size:16px; background:transparent; }
 QTextBrowser#chatAnswer, QFrame#composer QPlainTextEdit { font-size:$chatFont; }
 QFrame#composer QPlainTextEdit { padding:0 4px; }
@@ -130,6 +119,8 @@ QFrame#loginHeader {
 QFrame#savedAccount { background:$rail; border:1px solid $line; border-radius:12px; }
 QFrame#loginOptions { background:$canvas; border-radius:10px; }
 QDialog#campusLogin QPushButton { min-height:40px; padding:0 12px; border-radius:10px; }
+QDialog#campusLogin QPushButton#loginCancel { border:1px solid $line; }
+QDialog#campusLogin QPushButton#loginCancel:focus { border-color:$focus; }
 QDialog#campusLogin QPushButton#primary { font-size:15px; font-weight:600; border:1px solid transparent; }
 QDialog#campusLogin QPushButton#primary:focus { border-color:$focus; }
 QDialog#campusLogin QPushButton#loginLink {
@@ -142,7 +133,7 @@ QTableWidget#memories { border:1px solid $line; border-radius:14px; background:$
 QTableWidget#memories::item { padding:4px 10px; border-bottom:1px solid $line; }
 QTableWidget#memories::item:enabled:hover { background:$soft; color:$accent; }
 QTableWidget#memories::item:enabled:selected { background:$selection; color:$accent; }
-QHeaderView::section { background:$subtle; border:none; border-bottom:1px solid $line; padding:10px; color:$muted; font-weight:600; font-size:13px; }
+QHeaderView::section { background:$subtle; border:none; border-bottom:1px solid $line; padding:6px 10px; color:$muted; font-weight:600; font-size:13px; }
 QLineEdit, QComboBox, QDateEdit, QTimeEdit, QSpinBox {
     background:$surface; color:$ink; font-size:14px; border:1px solid $line; border-radius:8px; padding:8px 10px;
 }
@@ -255,9 +246,7 @@ QPushButton#openCourt:disabled { background:$canvas; color:$muted; }
 
 /* 聊天的进度和实时数据卡片 */
 QFrame#liveTile { background:$surface; border-radius:13px; border:1px solid $selection; }
-QPushButton#toolSummary[running="true"] { font-size:15px; font-weight:600; color:$ink; padding:3px 24px 3px 0; }
 
-QFrame#stepLine { background:$selection; min-width:2px; max-width:2px; }
 QPushButton#taskToggle { padding:0; border-radius:11px; }
 QPushButton#timeOption { background:$rail; border:1px solid $line; min-height:38px; color:$ink; font-size:13px; padding:2px 0; }
 QPushButton#timeOption:hover { border-color:$focus; }
@@ -278,6 +267,11 @@ QPushButton#venueChoice:focus, QPushButton#askNext:focus { border-color:$focus; 
 QPushButton#venueChoice:pressed, QPushButton#askNext:pressed { background:$selection; }
 
 /* 今日概览 */
+QFrame#morningBanner {
+    background:qlineargradient(x1:0,y1:0,x2:1,y2:0.6,stop:0 $surface,stop:1 $soft);
+    border:1px solid $line; border-radius:18px;
+}
+QLabel#tileMark { background:$soft; border-radius:9px; }
 QPushButton#overviewTile { background:$surface; border:1px solid $line; border-radius:15px; padding:0; }
 QPushButton#overviewTile:hover, QPushButton#overviewTile:focus { border-color:$focus; background:$rail; }
 QPushButton#overviewTile:pressed { background:$subtle; }

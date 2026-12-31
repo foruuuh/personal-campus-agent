@@ -35,6 +35,7 @@ SCHEDULE_TTL = timedelta(minutes=1)
 def choice(name):
     box = QComboBox(objectName="shuttleChoice")
     box.setAccessibleName(name)
+    box.currentTextChanged.connect(lambda text: box.setToolTip(tip_text(text)))
     box.setMinimumContentsLength(3)
     box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     return box
@@ -46,6 +47,15 @@ def fill(box, options, selected=None):
         box.addItem(text, key)
     if (index := box.findData(selected)) >= 0:
         box.setCurrentIndex(index)
+
+
+def venue_header(venue):
+    row = QHBoxLayout()
+    row.addWidget(glyph("map-pin", ACCENT, 18))
+    title = label(venue, 14, bold=True)
+    title.setWordWrap(True)
+    row.addWidget(title, 1)
+    return row
 
 
 class TimeList(QListWidget):
@@ -79,7 +89,7 @@ class CourtGrid(QWidget):
             cell.setToolTip(tip_text(f"{court.venue} · {court.name} · {detail}"))
             cell.setAccessibleName(f"{court.name} {detail}")
             cell.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            cell.setFixedHeight(64)
+            cell.setFixedHeight(60)
             self.cells.append((cell, court.name, detail))
         self.arrange()
 
@@ -103,8 +113,10 @@ class CourtGrid(QWidget):
             self.columns = columns
         width = (self.width() + gap) // columns - gap - 14
         for cell, name, detail in self.cells:
-            title = cell.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, width)
-            cell.setText(f"{title}\n{detail}")
+            elide = cell.fontMetrics().elidedText
+            title = elide(name, Qt.TextElideMode.ElideRight, width)
+            caption = elide(detail, Qt.TextElideMode.ElideRight, width)
+            cell.setText(f"{title}\n{caption}")
 
 
 class SportsPanel(QWidget):
@@ -138,8 +150,8 @@ class SportsPanel(QWidget):
         head = QFrame(objectName="head")
         head.setFixedHeight(HEADER_HEIGHT)
         row = QHBoxLayout(head)
-        row.setContentsMargins(22, 0, 20, 0)
-        row.setSpacing(10)
+        row.setContentsMargins(24, 0, 20, 0)
+        row.setSpacing(7)
         row.addWidget(
             button(
                 "list",
@@ -147,22 +159,24 @@ class SportsPanel(QWidget):
                 "展开或收起侧栏  " + shortcut("B"),
                 lambda: self.sidebar.emit(),
                 color=MUTED,
+                size=21,
             )
         )
-        row.addWidget(glyph("basketball", ACCENT, 23))
-        row.addWidget(label("体育场馆", 18, bold=True))
+        row.addWidget(glyph("basketball", ACCENT, 21))
+        row.addWidget(label("体育场馆", 17, bold=True))
         row.addStretch()
         self.refresh = button("arrows-clockwise", "", "刷新场馆与余量", self.reload, color=MUTED)
         self.orders_btn = button(
             "calendar-blank", "我的预约", "查看订单、支付和取消预约", self.orders, role="trace"
         )
-        row.addWidget(self.orders_btn)
-        row.addWidget(button("question", "", "预约须知", lambda: show_rules(self), color=MUTED))
         row.addWidget(self.refresh)
+        row.addWidget(button("question", "", "预约须知", lambda: show_rules(self), color=MUTED))
         self.account = button(
-            "user-circle", "校园账号", "管理校园账号", self.account_requested.emit, role="trace"
+            "user-circle", "", "管理校园账号", self.account_requested.emit, color=MUTED
         )
         row.addWidget(self.account)
+        row.addWidget(QFrame(objectName="divider"))
+        row.addWidget(self.orders_btn)
         row.addWidget(
             button(
                 "arrow-left",
@@ -170,6 +184,7 @@ class SportsPanel(QWidget):
                 "返回当前对话",
                 lambda: self.dismissed.emit(),
                 role="trace",
+                size=16,
             )
         )
         body.addWidget(head)
@@ -179,16 +194,16 @@ class SportsPanel(QWidget):
         card = QFrame(objectName="sportsCard")
         intro.addWidget(card, 0, Qt.AlignmentFlag.AlignCenter)
         center = QVBoxLayout(card)
-        center.setContentsMargins(38, 32, 38, 32)
-        center.setSpacing(14)
-        mark = glyph("basketball", ACCENT, 32)
-        mark.setObjectName("softMark")
+        center.setContentsMargins(36, 30, 36, 30)
+        center.setSpacing(10)
+        mark = glyph("basketball", ACCENT, 30)
+        mark.setObjectName("serviceMark")
         mark.setFixedSize(54, 54)
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
         for control in (
             mark,
-            label("查找可用场地", 21, bold=True),
-            label("查看各校区的开放时段和剩余场地。", 14, MUTED),
+            label("查找可用场地", 18, bold=True),
+            label("选择校区和项目，查看可预约时段与余量", 13, MUTED),
         ):
             center.addWidget(control, 0, Qt.AlignmentFlag.AlignHCenter)
         self.login = button(
@@ -205,30 +220,40 @@ class SportsPanel(QWidget):
 
         self.filters = QFrame(objectName="shuttleForm")
         grid = QGridLayout(self.filters)
-        grid.setContentsMargins(22, 14, 22, 16)
-        grid.setHorizontalSpacing(12)
+        grid.setContentsMargins(24, 12, 24, 14)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(5)
         self.campus, self.sport, self.mode, self.day = [
             choice(s) for s in ("校区", "运动项目", "预约方式", "开放日期")
         ]
         for i, box in enumerate((self.campus, self.sport, self.mode, self.day)):
             grid.addWidget(label(box.accessibleName(), 12, MUTED), 0, i)
             grid.addWidget(box, 1, i)
-            grid.setColumnStretch(i, (4, 5, 3, 6)[i])
+            grid.setColumnStretch(i, (4, 6, 3, 5)[i])
             box.activated.connect(self.change)
         body.addWidget(self.filters)
-        self.info = label("", 13, MUTED)
+        self.info = label("", 12, MUTED)
         self.info.setWordWrap(True)
-        self.info.setContentsMargins(22, 13, 22, 13)
+        self.info.setContentsMargins(24, 12, 24, 12)
         body.addWidget(self.info)
         self.results = QWidget()
         columns = QHBoxLayout(self.results)
-        columns.setContentsMargins(20, 0, 20, 20)
-        columns.setSpacing(14)
+        columns.setContentsMargins(24, 0, 24, 20)
+        columns.setSpacing(16)
         side = QFrame(objectName="sportsCard")
-        side.setFixedWidth(189)
+        side.setFixedWidth(182)
         left = QVBoxLayout(side)
-        left.setContentsMargins(10, 16, 10, 10)
-        left.addWidget(label("  当日时段", 15, bold=True))
+        left.setContentsMargins(8, 12, 8, 8)
+        left.setSpacing(8)
+        heading = QHBoxLayout()
+        heading.setContentsMargins(7, 0, 7, 3)
+        heading.addWidget(glyph("clock", ACCENT, 17))
+        heading.addWidget(label("当日时段", 14, bold=True))
+        heading.addStretch()
+        self.slot_count = label("", 12, role="counter")
+        heading.addWidget(self.slot_count)
+        left.addLayout(heading)
+        left.addWidget(QFrame(objectName="line"))
         self.times = TimeList(objectName="sportsTimes")
         self.times.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.times.setAccessibleName("校方时段")
@@ -243,10 +268,6 @@ class SportsPanel(QWidget):
         columns.addWidget(self.rooms, 1)
         body.addWidget(self.results, 1)
         self.show_table(False)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.account.setText("  校园账号" if self.width() >= 690 else "")
 
     def show_table(self, enabled):
         self.filters.setVisible(enabled)
@@ -395,6 +416,7 @@ class SportsPanel(QWidget):
         self.rooms.setWidget(QWidget())
         if not query.time_range:
             self.times.clear()
+            self.slot_count.hide()
         self.cancel_query = cancel
         self.busy(True)
         self.info.setText("正在查询剩余场地…" if query.time_range else "正在连接深大体育场馆…")
@@ -477,11 +499,11 @@ class SportsPanel(QWidget):
         if result.availability == "unavailable":
             message = f"{query.time_range or '所选日期'} 暂无可预约。{message}"
         elif not message:
-            message = (
-                f"数据更新于 {result.checked_at:%H:%M:%S}  ·  深圳时间，场地以校方实时结果为准"
-            )
+            message = f"更新于 {result.checked_at:%H:%M:%S}（深圳时间）  ·  余量以校方实时结果为准"
         self.info.setText(self.warning or message)
         selected = None
+        self.slot_count.setText(str(len(result.slots)))
+        self.slot_count.show()
         for slot in result.slots:
             selectable = slot.enabled is True and not slot.elapsed
             suffix = "" if selectable else f"  {slot.state}"
@@ -559,11 +581,17 @@ class SportsPanel(QWidget):
             names = dict.fromkeys(
                 n for a in self.result.catalog if a.matches(self.selection()) for n in a.names
             )
-            layout.addWidget(label("运动场馆", 17, bold=True))
-            for name in names:
-                line = label(name, 15, role="sportsVenue")
-                line.setWordWrap(True)
-                layout.addWidget(line)
+            if names:
+                layout.addWidget(label("运动场馆", 16, bold=True))
+                card = QFrame(objectName="sportsCard")
+                venues = QVBoxLayout(card)
+                venues.setContentsMargins(16, 14, 16, 14)
+                venues.setSpacing(12)
+                for index, name in enumerate(names):
+                    if index:
+                        venues.addWidget(QFrame(objectName="line"))
+                    venues.addLayout(venue_header(name))
+                layout.addWidget(card)
             if self.result.slots and all(s.ended for s in self.result.slots):
                 layout.addWidget(self._closed_day())
             else:
@@ -577,7 +605,7 @@ class SportsPanel(QWidget):
                     }[self.result.availability]
                 )
                 if self.warning or not self.result.message:
-                    text = label(hint, 14, MUTED)
+                    text = label(hint, 13, MUTED)
                     text.setWordWrap(True)
                     layout.addWidget(text)
         else:
@@ -586,21 +614,22 @@ class SportsPanel(QWidget):
             summary = f"{count} 个场地可用" if slot.courts else "校方未返回场地"
             if unknown:
                 summary = f"已确认 {count} 个可用，{unknown} 个待核实"
-            heading = label(f"{slot.time}    ·    {summary}", 16, bold=True)
-            heading.setWordWrap(True)
-            layout.addWidget(heading)
+            heading = QHBoxLayout()
+            heading.addWidget(label(slot.time, 17, bold=True))
+            status = label(summary, 13, MUTED)
+            status.setWordWrap(True)
+            heading.addWidget(status, 1)
+            layout.addLayout(heading)
             for venue, rows in groupby(slot.courts, key=lambda c: c.venue):
                 card = QFrame(objectName="sportsCard")
                 body = QVBoxLayout(card)
                 body.setContentsMargins(16, 14, 16, 16)
                 body.setSpacing(12)
                 courts = list(rows)
-                header = QHBoxLayout()
-                title = label(venue, 15, bold=True)
-                title.setWordWrap(True)
-                header.addWidget(title, 1)
+                header = venue_header(venue)
                 available = sum(c.available is True for c in courts)
-                header.addWidget(label(f"{available} / {len(courts)} 可用", 12, ACCENT))
+                role = "courtCount" if available else "counter"
+                header.addWidget(label(f"{available} / {len(courts)} 可用", 12, role=role))
                 body.addLayout(header)
                 body.addWidget(CourtGrid(courts, slot.time, self.prepare))
                 layout.addWidget(card)

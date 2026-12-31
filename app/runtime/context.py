@@ -151,7 +151,8 @@ class ContextManager:
             instruction += (
                 "可沿用历史资料回答比较、计算等追问。需要最新状态时主动查到能回答问题的依据。"
                 "回答聚焦当前问题，沿用原名和原列表序号。未知状态、原因和操作流程不要猜测。"
-                "公文事实须有对应证据，列表不足时查正文。公文链接由本机附上。"
+                "有时效的校内安排和提醒优先查公文通。区分通知原文和个人建议，"
+                "具体要求以正文为准。公文链接由本机附上。"
             )
         elif include_history and event:
             observation = {"role": "assistant", "content": event}

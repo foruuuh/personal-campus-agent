@@ -262,6 +262,61 @@ class TaskRevision(Base):
     archived_at: Mapped[datetime | None]
 
 
+class ReminderSettings(Base):
+    __tablename__ = "reminder_settings"
+    __table_args__ = (
+        CheckConstraint("lead_minutes BETWEEN 0 AND 1440"),
+        CheckConstraint("daily_hour BETWEEN 0 AND 23"),
+    )
+
+    owner_id: Mapped[int] = mapped_column(primary_key=True)
+    enabled: Mapped[bool]
+    lead_minutes: Mapped[int]
+    daily_hour: Mapped[int]
+    desktop_alerts: Mapped[bool]
+
+
+class TaskReminderState(Base):
+    """只保留当前截止点的投递状态。任务的日期和文本始终从版本记录读取。"""
+
+    __tablename__ = "task_reminder_states"
+    __table_args__ = (
+        CheckConstraint("stage IN ('soon', 'today', 'overdue', 'kept', 'snoozed')"),
+        CheckConstraint("(stage = 'snoozed') = (resume_at IS NOT NULL)"),
+    )
+
+    owner_id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(
+        ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True
+    )
+    version: Mapped[int]
+    stage: Mapped[str]
+    resume_at: Mapped[datetime | None]
+
+
+class DailyBriefing(Base):
+    """每个工作区一行。投递和模型请求按各自的本地日期去重。"""
+
+    __tablename__ = "daily_briefings"
+    __table_args__ = (
+        CheckConstraint("hour BETWEEN 0 AND 23"),
+        CheckConstraint("minute BETWEEN 0 AND 59"),
+        CheckConstraint("(signature IS NULL) = (plan_json IS NULL)"),
+    )
+
+    owner_id: Mapped[int] = mapped_column(primary_key=True)
+    enabled: Mapped[bool]
+    hour: Mapped[int]
+    minute: Mapped[int]
+    use_model: Mapped[bool]
+    desktop_alerts: Mapped[bool]
+    delivered_day: Mapped[date | None]
+    model_day: Mapped[date | None]
+    model_pending: Mapped[bool] = mapped_column(server_default="0")
+    signature: Mapped[str | None]
+    plan_json: Mapped[str | None]
+
+
 class ChatDigest(Base):
     """同一个会话只保留一个摘要，原始问答仍由 chat_turns 管理。"""
 
@@ -359,6 +414,9 @@ class SZUNoticeRow(Base):
     location: Mapped[str | None]
     first_seen_at: Mapped[datetime] = mapped_column(default=utc_now)
     read_at: Mapped[datetime | None]
+    # 只存输入指纹与兴趣序号。画像或标题变更后不再使用旧判断。
+    filter_key: Mapped[str | None]
+    interest_index: Mapped[int | None]
     # 只在打开详情时读取，列表查询无需加载正文。
     detail_json: Mapped[str | None] = mapped_column(deferred=True)
 
@@ -381,6 +439,7 @@ class SZUInboxSettings(Base):
     interval: Mapped[int] = mapped_column(server_default="0")
     personalized: Mapped[bool] = mapped_column(server_default="1")
     desktop_alerts: Mapped[bool] = mapped_column(server_default="0")
+    llm_filter: Mapped[bool] = mapped_column(server_default="0")
     last_sync: Mapped[datetime | None]
 
 

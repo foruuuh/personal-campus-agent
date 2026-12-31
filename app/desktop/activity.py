@@ -15,7 +15,18 @@ from PySide6.QtWidgets import (
 )
 
 from app.desktop.menus import selectable
-from app.desktop.theme import ACCENT, COLORS, MUTED, glyph, icon, label, school_badge, tip_text
+from app.desktop.theme import (
+    ACCENT,
+    CHAT_FONT_PX,
+    COLORS,
+    DANGER,
+    MUTED,
+    glyph,
+    icon,
+    label,
+    school_badge,
+    tip_text,
+)
 from app.services.contracts import GuidePreview, ShuttlePreview, SportsPreview, TaskPreview
 
 NAMES = {
@@ -101,6 +112,25 @@ SPORTS_AVAILABILITY = {
     "unchecked": "已查时段",
 }
 
+AVATAR_SIZE = 32
+HEADER_SPACING = 10
+BODY_INDENT = AVATAR_SIZE + HEADER_SPACING
+
+
+def assistant_header(sender="校园助手", when=None, model=None):
+    """等待、流式输出及最终回答共用一份署名布局，切换时正文保持左对齐。"""
+    row = QHBoxLayout()
+    row.setSpacing(HEADER_SPACING)
+    row.addWidget(school_badge(AVATAR_SIZE))
+    row.addWidget(label(sender, CHAT_FONT_PX, bold=True))
+    stamp = when or datetime.now()
+    info = label(stamp.strftime("%H:%M"), 12, "secondary")
+    details = stamp.strftime("%Y-%m-%d %H:%M")
+    info.setToolTip(tip_text(f"{details}  ·  {model}" if model else details))
+    row.addWidget(info)
+    row.addStretch()
+    return row
+
 
 def fade(widget):
     if not getattr(widget.window(), "motion", False) or widget.graphicsEffect():
@@ -117,6 +147,21 @@ def fade(widget):
 
 
 def summary(events):
+    if events and all(
+        e.tool in ("search_szu_notices", "get_notice_detail")
+        and e.status in ("ok", "empty", "partial")
+        for e in events
+    ):
+        details = {e.status for e in events if e.tool == "get_notice_detail"}
+        if "partial" in details:
+            if "ok" in details:
+                return "公文通 · 部分正文未读到", "info"
+            return "已找到公文 · 暂未读到正文", "info"
+        if "ok" in details:
+            return "已读取公文正文", "check-circle"
+        if all(e.status == "empty" for e in events):
+            return "本地公文通 · 没有匹配项", "minus-circle"
+        return "已查阅公文列表", "check-circle"
     if all(e.status in ("ok", "empty") for e in events):
         if events and all(e.tool == "search_campus_guides" for e in events):
             codes = {
@@ -137,8 +182,6 @@ def summary(events):
                 return f"办事指南 · {len(events)} 次检索 · {len(codes)} 份候选", "book-open"
             found = any(e.item_count for e in events)
             return ("已查阅办事指南" if found else "未找到相关指南"), "book-open"
-        if all(e.tool in ("search_szu_notices", "get_notice_detail") for e in events):
-            return "已查阅公文通", "check-circle"
         if len(events) == 1 and events[0].tool == "list_tasks":
             n = events[0].item_count
             return (f"已查看 {n} 项待办" if n is not None else "已查看待办"), "check-circle"
@@ -164,7 +207,7 @@ def summary(events):
 class Spinner(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
-        self.setFixedSize(21, 21)
+        self.setFixedSize(18, 18)
         self.angle = 0
         self.timer = QTimer(self, interval=40)
         self.timer.timeout.connect(self.advance)
@@ -186,10 +229,10 @@ class Spinner(QWidget):
         with QPainter(self) as p:
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             for role, span in (("selection", 360), ("accent", 102)):
-                pen = QPen(QColor(COLORS[role]), 2.5)
+                pen = QPen(QColor(COLORS[role]), 2)
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)
                 p.setPen(pen)
-                p.drawArc(3, 3, 15, 15, self.angle * 16, span * 16)
+                p.drawArc(2, 2, 14, 14, self.angle * 16, span * 16)
 
 
 def _timeline_groups(events):
@@ -243,15 +286,17 @@ def _guide_rows(words, queries):
         short = name.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, 238)
         name.setText(f"{short} 等 {1 + len(aspects)} 项" if aspects else short)
         name.setToolTip(tip_text(topic))
+        name.setWordWrap(True)
         row.addWidget(name)
-        row.addWidget(label(result if times == 1 else f"{result} × {times}", 12, role="counter"))
+        count = label(result if times == 1 else f"{result} × {times}", 12, role="counter")
+        row.addWidget(count, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addStretch()
         if len(runs) > 4 and 0 < index < len(runs) - 2:
             item.hide()
             middle.append(item)
         words.addWidget(item)
     if middle:
-        more = QPushButton(objectName="toolSummary")
+        more = QPushButton(objectName="moreQueries")
         more.setCheckable(True)
         more.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -269,14 +314,14 @@ def timeline(events, running=None):
     body = QWidget()
     column = QVBoxLayout(body)
     column.setSpacing(0)
-    column.setContentsMargins(1, 4, 0, 0)
+    column.setContentsMargins(0, 0, 0, 0)
     items = _timeline_groups(events)
     if running:
         items.append((running, []))
     for index, (step, queries) in enumerate(items):
         active = step is running
         row = QHBoxLayout()
-        row.setSpacing(11)
+        row.setSpacing(9)
         track = QVBoxLayout()
         track.setSpacing(3)
         if active:
@@ -289,18 +334,19 @@ def timeline(events, running=None):
                 if step.status in FAILED
                 else "minus-circle"
             )
-            marker = glyph(symbol, ACCENT if step.status in OK else MUTED, 21)
+            color = DANGER if step.status in FAILED else ACCENT if step.status in OK else MUTED
+            marker = glyph(symbol, color, 18)
         track.addWidget(marker)
         if index + 1 < len(items):
             rule = QFrame(objectName="stepLine")
-            rule.setMinimumHeight(15)
+            rule.setMinimumHeight(9)
             track.addWidget(rule, 1, Qt.AlignmentFlag.AlignHCenter)
         else:
             track.addStretch()
         row.addLayout(track)
         words = QVBoxLayout()
-        words.setSpacing(9)
-        words.setContentsMargins(0, 0, 0, 12 if index + 1 < len(items) else 0)
+        words.setSpacing(6)
+        words.setContentsMargins(0, 0, 0, 10 if index + 1 < len(items) else 0)
         row.addLayout(words, 1)
         column.addLayout(row)
         if queries:
@@ -311,6 +357,14 @@ def timeline(events, running=None):
             text = f"正在{title}…"
         elif step.tool == "search_szu_notices" and step.status == "empty":
             text = "本地公文通 · 本次没有匹配项"
+        elif (
+            step.tool == "search_szu_notices"
+            and step.status == "ok"
+            and step.item_count is not None
+        ):
+            text = f"公文列表 · 本次返回 {step.item_count} 条"
+        elif step.tool == "get_notice_detail" and step.status == "partial":
+            text = "已取得列表信息 · 暂未读到正文"
         elif step.status == "ok" and step.tool == "list_tasks" and step.item_count is not None:
             text = f"已查看 {step.item_count} 项待办"
         elif step.status == "ok" and isinstance(step.preview, SportsPreview):
@@ -330,11 +384,12 @@ def timeline(events, running=None):
             text = f"{title}  ·  {result}"
         caption = label(
             text + ("  ·  缓存" if step.cached else ""),
-            14,
+            13,
             ACCENT if active else COLORS["ink"],
             bold=active,
         )
         caption.setToolTip(title)
+        caption.setWordWrap(True)
         words.addWidget(caption)
         preview = step.preview
         if active and isinstance(preview, SportsPreview):
@@ -400,36 +455,38 @@ class ToolDisclosure(QWidget):
         super().__init__()
         stack = QVBoxLayout(self)
         stack.setContentsMargins(0, 0, 0, 0)
-        stack.setSpacing(7)
+        stack.setSpacing(6)
         title, symbol = ("正在处理", "activity") if running else summary(events)
-        toggle = QPushButton(
-            icon(symbol, ACCENT if running else MUTED), "  " + title, objectName="toolSummary"
+        color = (
+            DANGER if symbol == "warning-circle" else MUTED if symbol == "minus-circle" else ACCENT
         )
+        toggle = QPushButton(icon(symbol, color), " " + title, objectName="toolSummary")
         toggle.setProperty("running", bool(running))
-        toggle.setIconSize(QSize(18, 18))
+        toggle.setAccessibleName(title)
+        toggle.setIconSize(QSize(16, 16))
         toggle.setCheckable(True)
         toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         arrow = QHBoxLayout(toggle)
-        arrow.setContentsMargins(0, 0, 1, 0)
+        arrow.setContentsMargins(0, 0, 7, 0)
         arrow.addStretch()
         caret = glyph("caret-right", size=13)
         caret.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         arrow.addWidget(caret)
         stack.addWidget(toggle, 0, Qt.AlignmentFlag.AlignLeft)
         self.toggle = toggle
-        detail = QWidget()
+        detail = QFrame(objectName="toolDetail")
         inner = QVBoxLayout(detail)
-        inner.setContentsMargins(1, 0, 0, 0)
+        inner.setContentsMargins(10, 9, 10, 9)
+        inner.setSpacing(8)
         inner.addWidget(timeline(events, running))
         if not running and not live and not any(e.tool == "search_campus_guides" for e in events):
-            trace = label(
-                "\n".join(
-                    f"{e.tool} · {e.status}" + (" · 缓存" if e.cached else "") for e in events
-                ),
-                12,
-                MUTED,
-            )
-            trace.setObjectName("toolSteps")
+            # 不重复铺满相同的调试行，工具顺序和缓存状态仍可核对。
+            rows = (f"{e.tool} · {e.status}" + (" · 缓存" if e.cached else "") for e in events)
+            lines = []
+            for text, group in groupby(rows):
+                count = sum(1 for _ in group)
+                lines.append(text if count == 1 else f"{text} × {count}")
+            trace = label("\n".join(lines), 12, role="toolSteps")
             trace.setWordWrap(True)
             selectable(trace)
             trace.hide()
@@ -454,19 +511,14 @@ class LiveActivity(QWidget):
     def __init__(self):
         super().__init__()
         self.column = QVBoxLayout(self)
-        self.column.setContentsMargins(2, 0, 16, 0)
-        head = QHBoxLayout()
-        head.setSpacing(12)
-        head.addWidget(school_badge(34))
-        head.addWidget(label("校园助手", 14, bold=True))
-        head.addWidget(label(datetime.now().strftime("%H:%M"), 12, MUTED))
-        head.addStretch()
-        self.column.addLayout(head)
+        self.column.setContentsMargins(2, 0, 8, 0)
+        self.column.setSpacing(6)
+        self.column.addLayout(assistant_header())
         self.panel = None
         self.candidate = None
         self.waiting = QWidget()
         row = QHBoxLayout(self.waiting)
-        row.setContentsMargins(46, 3, 0, 0)
+        row.setContentsMargins(BODY_INDENT, 3, 0, 0)
         row.setSpacing(8)
         row.addWidget(Spinner(self.waiting))
         self.phase = label("", 13, ACCENT)
@@ -500,7 +552,7 @@ class LiveActivity(QWidget):
             self.candidate.deleteLater()
         self.candidate = footer
         if footer:
-            footer.layout().setContentsMargins(46, 2, 0, 2)
+            footer.layout().setContentsMargins(BODY_INDENT, 2, 0, 2)
             self.column.insertWidget(2, footer)
 
     def display(self, steps, running):
@@ -511,7 +563,7 @@ class LiveActivity(QWidget):
             self.panel.hide()
             self.panel.deleteLater()
         self.panel = ToolDisclosure(steps, running, expanded=expanded, live=True)
-        self.panel.layout().setContentsMargins(46, 5, 0, 3)
+        self.panel.layout().setContentsMargins(BODY_INDENT, 0, 0, 3)
         self.column.insertWidget(1, self.panel)
         if running:
             self.timer.stop()

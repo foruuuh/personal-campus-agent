@@ -229,7 +229,7 @@ class TaskTurn:
             # 清单逐项重算。版本记录按版本倒序，只有第一项代表当前状态。
             if focus is not None or index == 0:
                 days = task.overdue_days(today)
-                row.update(due_label=_due_label(task, today), overdue=days > 0, overdue_days=days)
+                row.update(due_label=_due_label(task, today), overdue=task.overdue(today), overdue_days=days)
             rows.append(row)
         payload = {"status": "ok" if items else "empty", "today": today.isoformat(), "tasks": rows}
         if changed:

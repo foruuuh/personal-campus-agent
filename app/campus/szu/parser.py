@@ -38,7 +38,7 @@ def _document(html: str) -> BeautifulSoup:
     if re.search(r"统一身份认证|用户登录|登录平台|统一登录", title) or doc.select_one(
         'input[type="password"]'
     ):
-        raise LoginRequired("请在浏览器中登录深大公文通，再重新获取。")
+        raise LoginRequired("公文通需要重新验证，请在校园账号中连接。")
     for tag in doc.select("script,style,noscript,template"):
         tag.decompose()
     return doc

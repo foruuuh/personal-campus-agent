@@ -37,6 +37,8 @@ from app.desktop.sports_panel import SportsPanel
 from app.desktop.task_card import TaskCard
 from app.desktop.booking_card import BookingCard
 from app.desktop.task_panel import TaskPanel
+from app.desktop.task_alerts import TaskAlerts
+from app.desktop.briefing import BriefingController
 from app.desktop.theme import (
     COLORS,
     HEADER_HEIGHT,
@@ -62,7 +64,7 @@ from app.desktop.widgets import (
     icon,
     label,
 )
-from app.services import CampusService, Event, Kind, StorageError
+from app.services import CampusService, CampusSystem, Event, Kind, StorageError
 from app.services.contracts import INDEPENDENT, MAIN, ChatScope, PausedTasks
 from app.services.auth import AuthState, CampusAuthError
 
@@ -171,6 +173,10 @@ class Window(QWidget):
         self.alert_timeout = QTimer(self, singleShot=True, interval=25_000)
         self.alert_timeout.timeout.connect(self.alert.hide)
         self.body.addWidget(self.alert)
+        self.task_alerts = TaskAlerts(self)
+        self.body.addWidget(self.task_alerts.banner)
+        self.briefing = BriefingController(self)
+        self.body.addWidget(self.briefing.banner)
         self.shuttle_alert = button(
             "bus",
             "荔园小巴",
@@ -220,7 +226,7 @@ class Window(QWidget):
         column = QVBoxLayout(self.content)
         column.setContentsMargins(28, 0, 25, 13)
         column.setSpacing(10)
-        column.addWidget(self.pages, 3)
+        column.addWidget(self.pages, 5)
         self.status = label("", 13, ACCENT)
         self.status.hide()
         column.addWidget(self.status)
@@ -229,7 +235,7 @@ class Window(QWidget):
         self.dock.addWidget(self.composer())
         column.addLayout(self.dock)
         self.starters = Starters(self.compose)
-        column.addWidget(self.starters, 2)
+        column.addWidget(self.starters, 3)
         footer = QHBoxLayout()
         footer.setSpacing(5)
         footer.addStretch()
@@ -245,6 +251,7 @@ class Window(QWidget):
         middle.addWidget(self.content, 50)
         middle.addStretch()
         self.notices = NoticePanel(service.notices)
+        service.notices.allow_model(not self.local)
         self.notices.identity_changed.connect(self.refresh_identity)
         self.notices.unread_changed.connect(self.update_unread)
         self.notices.alerts.connect(self.show_alert)
@@ -305,6 +312,8 @@ class Window(QWidget):
             QShortcut(QKeySequence(key), self, activated=slot)
         # 旧资料归属已处理，桌面和两个业务面板都已就绪。
         self.campus_account.startup.start(0)
+        self.task_alerts.refresh()
+        self.briefing.start()
 
     @property
     def page(self) -> ChatPage:
@@ -315,26 +324,40 @@ class Window(QWidget):
             status = self.service.auth.account_status()
         except StorageError:
             self.identity_label.setText("账号状态未知")
+            self.identity_hint.setText("稍后重试")
             return
         text = status.label or "游客模式"
         state = {
             AuthState.SIGNING_IN: "正在登录",
             AuthState.SIGNING_OUT: "正在退出",
             AuthState.VERIFYING: "等待验证",
-            AuthState.RESTORING: "恢复中",
-            AuthState.EXPIRED: "需登录",
-            AuthState.OFFLINE: "离线",
+            AuthState.RESTORING: "正在恢复连接",
+            AuthState.EXPIRED: "请重新登录",
+            AuthState.SAVED: "待恢复连接",
+            AuthState.OFFLINE: "连接已暂停",
         }.get(status.state)
-        self.identity_label.setText(f"{text} · {state}" if state else text)
-        self.account_btn.setAccessibleName("校园账号 · " + self.identity_label.text())
+        if not state and status.connected:
+            if CampusSystem.NOTICES in status.disconnected:
+                state = "公文通未连接"
+            elif CampusSystem.SPORTS in status.disconnected:
+                state = "场馆未连接"
+            else:
+                state = "校园服务已连接"
+        hint = state or "登录校园账号"
+        self.identity_label.setText(text)
+        self.identity_hint.setText(hint)
+        self.account_btn.setAccessibleName(f"校园账号 · {text} · {hint}")
+        self.account_btn.setToolTip(hint + " · 管理校园账号")
 
     def apply_workspace(self):
         """切换时让视图、草稿、工作记忆、订阅和待确认卡片随旧工作区一起退场。"""
         if self.history is self.service.history:
             return self
         self.closing = True
+        self.task_alerts.close()
+        self.briefing.close()
         self.booking_timer.stop()
-        self.notices.timer.stop()
+        self.notices.stop_schedule()
         self.campus_account.shutdown()
         self.organizer.close()
         self.shuttle.shutdown()
@@ -397,19 +420,19 @@ class Window(QWidget):
         brand = QFrame(objectName="head")
         brand.setFixedHeight(HEADER_HEIGHT)
         masthead = QHBoxLayout(brand)
-        masthead.setContentsMargins(20, 0, 12, 0)
+        masthead.setContentsMargins(19, 0, 12, 0)
         masthead.setSpacing(11)
         masthead.addWidget(school_badge(38))
         brand_name = QVBoxLayout()
         brand_name.setSpacing(1)
         brand_name.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         brand_name.addWidget(label("校园助手", 17, bold=True))
-        brand_name.addWidget(label("深圳大学", 11, MUTED))
+        brand_name.addWidget(label("深圳大学", 12, MUTED))
         masthead.addLayout(brand_name)
         masthead.addStretch()
         layout.addWidget(brand)
         column = QVBoxLayout()
-        column.setContentsMargins(13, 14, 13, 12)
+        column.setContentsMargins(14, 16, 14, 10)
         column.setSpacing(3)
         layout.addLayout(column, 1)
         self.new_btn = button(
@@ -446,7 +469,7 @@ class Window(QWidget):
             return item
 
         self.overview_btn = nav(
-            "calendar-blank", "今日概览", "查看待办与校园动态", self.open_overview
+            "calendar-blank", "今日概览", "查看每日简报、待办与校园动态", self.open_overview
         )
         self.home_btn = nav("chat-circle", "主聊天", "打开长期主聊天", self.open_main)
         self.home_dot = badge(self.home_btn, "●", "activeDot")
@@ -464,24 +487,30 @@ class Window(QWidget):
         self.tasks_btn = nav(
             "check-circle", "正在做", "查看当前范围内的任务和进展", self.show_tasks
         )
+        self.task_badge = badge(self.tasks_btn, "", "counter")
+        self.task_badge.setToolTip("待处理的提醒")
+        self.task_badge.hide()
         self.memory_btn = nav(
             "brain", "个人记忆", "查看来源、更正记忆和管理共享权限", self.show_memory
         )
         self.memory_badge = badge(self.memory_btn, "")
         self.memory_badge.hide()
-        for group in (
-            (self.overview_btn, self.home_btn, self.topic_btn),
-            (self.notice_btn, self.shuttle_btn, self.sports_btn),
-            (self.tasks_btn, self.memory_btn),
+        for control in (self.overview_btn, self.home_btn, self.topic_btn):
+            column.addWidget(control)
+        for title, group in (
+            ("校园服务", (self.notice_btn, self.shuttle_btn, self.sports_btn)),
+            ("个人空间", (self.tasks_btn, self.memory_btn)),
         ):
+            caption = label(title, 12, "secondary", bold=True)
+            caption.setContentsMargins(12, 9, 0, 3)
+            column.addWidget(caption)
             for control in group:
                 column.addWidget(control)
-            column.addSpacing(4)
-            column.addWidget(QFrame(objectName="line"))
-            column.addSpacing(4)
+        column.addSpacing(6)
+        column.addWidget(QFrame(objectName="line"))
         recent = QHBoxLayout()
-        recent.setContentsMargins(10, 0, 0, 0)
-        recent.addWidget(label("历史会话", 12, MUTED, bold=True))
+        recent.setContentsMargins(12, 2, 0, 0)
+        recent.addWidget(label("历史会话", 12, "secondary", bold=True))
         recent.addStretch()
         recent.addWidget(
             button(
@@ -528,10 +557,16 @@ class Window(QWidget):
         identity = QHBoxLayout(self.account_btn)
         identity.setContentsMargins(8, 0, 10, 0)
         identity.setSpacing(9)
-        identity.addWidget(avatar("student", 28))
+        identity.addWidget(avatar("student", 32))
+        profile = QVBoxLayout()
+        profile.setSpacing(1)
+        profile.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.identity_label = label("游客模式", 13, bold=True)
-        identity.addWidget(self.identity_label)
-        identity.addStretch()
+        self.identity_hint = label("", 11, MUTED)
+        profile.addWidget(self.identity_label)
+        profile.addWidget(self.identity_hint)
+        identity.addLayout(profile, 1)
+        self.account_btn.setFixedHeight(46)
         identity.addWidget(glyph("caret-down", MUTED, 14))
         account.addWidget(self.account_btn, 1)
         self.settings_btn = button(
@@ -548,15 +583,32 @@ class Window(QWidget):
         self.notice_btn.setToolTip(f"深大公文通 · {count} 条未读")
 
     def show_alert(self, count, native):
-        if self.closing:
+        if self.closing or self.service.history is not self.history or self.service.auth.changing:
             return
         text = f"公文通有 {count} 条新推荐"
         self.alert.setText(f"  {text}   ·   点击查看")
         self.alert.setAccessibleName(text)
         self.alert.show()
-        self.alert_timeout.start()
+        if self.isActiveWindow():
+            self.alert_timeout.start()
         if native:
             self.native_alert("校园助手", text, self.open_alert)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and hasattr(self, "briefing"):
+            if self.isActiveWindow() and not self.closing:
+                self.notices.catch_up()
+            # 窗口在后台时仍接收新提醒，回到应用后再计算横幅展示时间。
+            for banner, timer in (
+                (self.alert, self.alert_timeout),
+                (self.task_alerts.banner, self.task_alerts.timeout),
+                (self.briefing.banner, self.briefing.timeout),
+            ):
+                if self.isActiveWindow() and not banner.isHidden():
+                    timer.start()
+                else:
+                    timer.stop()
 
     def native_alert(self, title, text, open_page):
         if QSystemTrayIcon.isSystemTrayAvailable() and QSystemTrayIcon.supportsMessages():
@@ -676,7 +728,7 @@ class Window(QWidget):
         if self.notices.isHidden():
             self.toggle_notices()
 
-    def toggle_notices(self):
+    def toggle_notices(self, *, refresh=True):
         self.close_sports()
         self.close_shuttle()
         if not self.notices.isHidden():
@@ -685,8 +737,9 @@ class Window(QWidget):
         self.close_search()
         self.notices.show()
         self.fit_chrome()
-        self.campus_account.ensure_services()
-        self.notices.open_inbox()
+        if refresh:
+            self.campus_account.ensure_services()
+            self.notices.open_inbox()
         self.update_navigation()
 
     def close_notices(self):
@@ -913,7 +966,7 @@ class Window(QWidget):
 
     def composer(self):
         self.box = QFrame(objectName="composer")
-        shadow(self.box, 22, 5, 15)
+        shadow(self.box, 24, 4, 16)
         stack = QVBoxLayout(self.box)
         stack.setContentsMargins(0, 0, 0, 0)
         stack.setSpacing(0)
@@ -929,8 +982,8 @@ class Window(QWidget):
         stack.addLayout(pad)
         bar = QFrame(objectName="toolBar")
         tools = QHBoxLayout(bar)
-        tools.setContentsMargins(14, 4, 12, 11)
-        tools.setSpacing(9)
+        tools.setContentsMargins(12, 4, 12, 10)
+        tools.setSpacing(7)
         self.commands = button(
             "terminal",
             "本地命令",
@@ -954,8 +1007,8 @@ class Window(QWidget):
         self.mode = button(
             "sparkle",
             "模型",
-            "模型及偏好设置",
-            self.preferences,
+            "选择对话模式",
+            self.model_menu,
             role="model",
             color=ACCENT,
             size=18,
@@ -1017,6 +1070,12 @@ class Window(QWidget):
         welcome = not self.starters.isHidden()
         margin = inset if welcome else 2
         self.dock.setContentsMargins(margin, 0, margin, 0)
+        if (
+            welcome
+            and isinstance(self.page, ChatPage)
+            and isinstance(self.page.currentWidget(), Welcome)
+        ):
+            self.page.currentWidget().fit()
         show_privacy = welcome or self.local or getattr(self.page, "temporary", False)
         self.privacy.setVisible(show_privacy)
         self.shield.setVisible(show_privacy)
@@ -1176,14 +1235,17 @@ class Window(QWidget):
         item.setIcon(icon("folder", ACCENT))
         self.refresh()
 
-    def show_tasks(self):
+    def show_tasks(self, *, selected=None):
         if self.worker or not self.page.session.board:
             return
         try:
             dialog = TaskPanel(self)
+            if selected is not None:
+                dialog.reload(selected=selected)
             dialog.exec()
             dialog.deleteLater()
             self.refresh()
+            self.task_alerts.refresh()
         except StorageError:
             QMessageBox.warning(self, "读取失败", "暂时无法打开本机任务。")
 
@@ -1311,6 +1373,12 @@ class Window(QWidget):
             self.location.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 152)
         )
         self.tasks_btn.setEnabled(self.page.session.board is not None)
+        self.briefing.update_text()
+        if not scope.main:
+            self.task_alerts.banner.hide()
+        self.task_badge.setVisible(
+            self.tasks_btn.isEnabled() and self.task_badge.text() not in ("", "0")
+        )
         self.tasks_btn.setToolTip(
             "在主聊天或专题中管理任务" if not self.page.session.board else "查看任务与进展"
         )
@@ -1318,7 +1386,7 @@ class Window(QWidget):
         self.mode.setText(
             "  " + self.mode.fontMetrics().elidedText(model, Qt.TextElideMode.ElideRight, 145)
         )
-        self.mode.setAccessibleName("模型及偏好设置 · " + model)
+        self.mode.setAccessibleName("选择对话模式 · " + model)
         deepseek = "deepseek" in model.lower()
         self.mode.setIcon(
             QIcon(str(HERE / "whale.svg"))
@@ -1333,7 +1401,7 @@ class Window(QWidget):
             if self.page.temporary
             else "模型按需使用本会话、待办、公文和个人记忆。跨会话查看原话前会询问。"
         )
-        self.mode.setToolTip(tip_text(model + " · 模型设置\n" + self.privacy.text()))
+        self.mode.setToolTip(tip_text(model + " · 切换对话模式\n" + self.privacy.text()))
         memory = self.page.session
         if memory.turn_count or memory.covered:
             covered = memory.covered
@@ -1349,6 +1417,35 @@ class Window(QWidget):
         self.editor.setPlainText(text)
         self.editor.moveCursor(QTextCursor.MoveOperation.End)
         self.editor.setFocus()
+
+    def model_menu(self):
+        """仅列出当前后端实际支持的模型和本地命令模式。"""
+        if self.worker or self.closing:
+            return
+        menu = Menu(self.mode)
+        menu.setAccessibleName("选择对话模式")
+        online = menu.fontMetrics().elidedText(
+            self.model or "在线模型不可用", Qt.TextElideMode.ElideRight, 250
+        )
+        for local, name, symbol in (
+            (False, online, "sparkle"),
+            (True, "本地模式", "lock-simple"),
+        ):
+            action = menu.item(
+                name.replace("&", "&&"),
+                symbol,
+                hint="✓" if local == self.local else "",
+            )
+            if not local and self.model and "deepseek" in self.model.lower():
+                action.setIcon(QIcon(str(HERE / "whale.svg")))
+            action.setEnabled(local or bool(self.model))
+            action.setCheckable(True)
+            action.setChecked(local == self.local)
+            if local != self.local:
+                action.triggered.connect(lambda checked=False, value=local: self.apply_mode(value))
+        pos = self.mode.mapToGlobal(self.mode.rect().topLeft())
+        pos.setY(pos.y() - menu.sizeHint().height() - 6)
+        menu.open_at(pos)
 
     def command_menu(self):
         menu = Menu(self)
@@ -1479,13 +1576,20 @@ class Window(QWidget):
             self.change_appearance(panel.theme.currentData(), panel.motion.isChecked())
             self.recall = panel.recall.isChecked()
             self.extract = panel.extract.isChecked()
-            self.local = panel.local.isChecked()
-            if self.local or not self.extract:
-                self.organizer.learning.cancel()
-            self.refresh()
+            self.apply_mode(panel.local.isChecked())
         elif panel.account_action:
             self.campus_account.run(panel.account_action)
         panel.deleteLater()
+
+    def apply_mode(self, local):
+        if self.worker or self.closing or (not local and not self.model):
+            return
+        self.local = local
+        self.service.notices.allow_model(not self.local)
+        self.briefing.start()
+        if self.local or not self.extract:
+            self.organizer.learning.cancel()
+        self.refresh()
 
     def trace(self):
         dialog = dialogs.Panel(self, "运行记录", "activity")
@@ -1509,6 +1613,8 @@ class Window(QWidget):
         self.send.setEnabled(self.worker is None and bool(self.editor.toPlainText().strip()))
 
     def busy(self, value):
+        self.task_alerts.banner.setDisabled(value)
+        self.briefing.banner.setDisabled(value)
         for view in (
             self.new_btn,
             self.overview_btn,
@@ -1764,6 +1870,7 @@ class Window(QWidget):
         self.busy(False)
         self.refresh_identity()
         self.refresh()
+        self.task_alerts.refresh()
         if self.notices.isVisible():
             self.notices.reload(keep_position=True)
         else:
@@ -1775,11 +1882,14 @@ class Window(QWidget):
 
     def closeEvent(self, event):
         self.closing = True
+        self.task_alerts.close()
+        self.briefing.close()
+        self.notices.inbox.allow_model(False)
         self.campus_account.shutdown()
         self.booking_timer.stop()
         if self.payment_window:
             self.payment_window.reject()
-        self.notices.timer.stop()
+        self.notices.stop_schedule()
         self.sports.leave()
         self.shuttle.shutdown()
         if self.tray:

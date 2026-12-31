@@ -1,0 +1,29 @@
+/* 校园服务面板沿用外壳调色板，避免影响地图和支付页内的控件。 */
+QLabel#serviceMark { background:$soft; border-radius:17px; }
+QLabel#serviceStatus { background:$soft; color:$accent; padding:10px 24px; }
+QFrame#shuttleForm QComboBox#shuttleChoice {
+    font-size:13px; font-weight:500; padding:7px 24px 7px 10px; border-radius:9px;
+}
+QFrame#shuttleForm QComboBox#shuttleChoice:enabled { background:$surface; border:1px solid $line; }
+QFrame#shuttleForm QComboBox#shuttleChoice:enabled:hover { border-color:$focus; }
+QFrame#shuttleForm QComboBox#shuttleChoice:focus { border-color:$accent; }
+
+/* 公文通 */
+QFrame#noticePanel QLineEdit#noticeSearch { font-size:13px; padding:7px 8px; border-radius:9px; }
+QFrame#noticeTabs { border-radius:10px; }
+QPushButton#noticeTab { font-size:13px; padding:6px 0; border-radius:7px; }
+QPushButton#noticeTab:enabled:hover:!checked { background:$selection; }
+QPushButton#noticeTab:focus { border:1px solid $focus; padding:5px 0; }
+QFrame#noticePanel QPushButton#subtle { padding:5px 7px; font-weight:500; }
+QTextBrowser#noticeArticle { color:$ink; padding:3px; }
+
+/* 场馆 */
+QListWidget#sportsTimes::item { padding:8px; margin:1px 0; }
+QListWidget#sportsTimes::item:enabled:selected { border-color:transparent; }
+QListWidget#sportsTimes:focus::item:enabled:selected { border-color:$focus; }
+QLabel#courtCount { background:$soft; color:$accent; padding:4px 8px; border-radius:8px; }
+QPushButton#openCourt { background:$surface; border:1px solid $focus; }
+QPushButton#openCourt:enabled:hover { background:$soft; border-color:$accent; color:$accent; }
+QPushButton#openCourt:enabled:pressed { background:$selection; }
+QPushButton#openCourt:focus { border:2px solid $accent; }
+QLabel#closedCourt { background:$canvas; color:$secondary; font-weight:400; }

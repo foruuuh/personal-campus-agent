@@ -22,7 +22,7 @@ from app.desktop.school_verification import SchoolVerificationDialog
 from app.desktop.dialogs import Panel, fill_account_menu
 from app.desktop.theme import ACCENT, MUTED, CampusArt, glyph, icon, label, school_badge, tip_text
 from app.services import CampusSystem, Credentials, SavedLogin, StorageError
-from app.services.auth import ACCOUNT_ENTRY, AuthState, CampusAuthError, SessionExpired
+from app.services.auth import ACCOUNT_ENTRY, AuthState, CampusAuthError, SessionExpired, SiteOffline
 from app.services.accounts import credential_store_name
 
 
@@ -128,7 +128,7 @@ class LoginDialog(QDialog):
             self.use_saved.clicked.connect(lambda: self.done(2))
 
         session_row, self.keep_session = _login_option(
-            "保持登录", "登录有效期内，重启应用无需再次验证", checked=can_persist
+            "保持登录", "重启时恢复有效会话。需要校方验证时由你本人继续。", checked=can_persist
         )
         remember_hint = "下次登录时无需输入密码"
         if saved:
@@ -309,6 +309,9 @@ class CampusAccountController(QObject):
         self._connections = {}
         self.startup = QTimer(self, singleShot=True)
         self.startup.timeout.connect(self.ensure_services)
+        self.reconnect = QTimer(self, singleShot=True, interval=60_000)
+        self.reconnect.timeout.connect(self._retry_offline)
+        self._retried = False
         self.banner = QFrame(window, objectName="accountBanner")
         row = QHBoxLayout(self.banner)
         row.setContentsMargins(12, 4, 12, 4)
@@ -327,14 +330,18 @@ class CampusAccountController(QObject):
         self.timeout = QTimer(self, singleShot=True)
         self.timeout.timeout.connect(self.banner.hide)
 
-    def ensure_services(self):
+    def _retry_offline(self):
+        self._retried = True
+        self.ensure_services(retry_offline=True)
+
+    def ensure_services(self, *, retry_offline=False):
         """只协调后台会话。与用户手动登录及其弹窗分开处理。"""
         window = self.window
         if self.job or window.closing or window.history is not window.service.history:
             return
         self.startup.stop()
         try:
-            jobs = self.auth.ensure_services(window.workspace)
+            jobs = self.auth.ensure_services(window.workspace, retry_offline=retry_offline)
         except StorageError:
             self.notify("暂时无法读取校园会话，已暂停自动连接。", error=True)
             return
@@ -357,13 +364,19 @@ class CampusAccountController(QObject):
             return
         del self._connections[system]
         window = self.window
-        if window.closing or self.job or window.history is not window.service.history:
+        if window.closing or window.history is not window.service.history:
             return
         window.refresh_identity()
         panel = window.notices if system == CampusSystem.NOTICES else window.sports
         panel.connection_changed()
         try:
             message = job.result()
+        except SiteOffline as exc:
+            message = str(exc)
+            if not self._retried and not self.job:
+                if not self.reconnect.isActive():
+                    self.reconnect.start()
+                message += "稍后自动重连一次。"
         except CampusAuthError as exc:
             message = str(exc)
         except Exception:
@@ -417,7 +430,8 @@ class CampusAccountController(QObject):
                 return
             if action == "restore":
                 for system in (ACCOUNT_ENTRY, CampusSystem.NOTICES):
-                    if self.auth.status(system).recoverable:
+                    status = self.auth.status(system)
+                    if status.recoverable and not status.connected and not status.waiting_for_sso:
                         self.connect_service(system, None)
                         return
                 self.notify("没有可恢复的会话，请重新登录。")
@@ -426,7 +440,8 @@ class CampusAccountController(QObject):
                 system = ACCOUNT_ENTRY
                 if action == "login":
                     for site in (ACCOUNT_ENTRY, CampusSystem.NOTICES):
-                        if self.auth.status(site).state == AuthState.OFFLINE:
+                        status = self.auth.status(site)
+                        if status.state == AuthState.OFFLINE and not status.waiting_for_sso:
                             system = site
                             break
                 self._login(system, action)
@@ -455,7 +470,11 @@ class CampusAccountController(QObject):
             if self.window.closing or self.job:
                 return
             status = self.auth.status(system)
-            if status.connected:
+            pending = self._connections.get(system)
+            if pending and not pending.done() and not self.window.worker:
+                # 用户在启动恢复期间点击了继续查询，复用同一个任务，回调只交付一次。
+                self._watch(pending, "restore", system, owner, on_ready)
+            elif status.connected:
                 if on_ready and not self.auth.changing:
                     on_ready(self.window)
             elif not self._available():
@@ -487,7 +506,10 @@ class CampusAccountController(QObject):
         self.owner, self.on_ready = owner, on_ready
         self.dismissed = False
         self.startup.stop()
-        self._connections.clear()
+        if action == "restore":
+            self._connections.pop(system, None)
+        else:
+            self._connections.clear()
         if self.window.payment_window and action != "restore":
             self.window.payment_window.reject()
         if owner is not None:
@@ -505,13 +527,17 @@ class CampusAccountController(QObject):
         """离开业务页后不再拉回该页，也不注销其他页面正在使用的身份。"""
         if owner is not self.owner or self.job is None:
             return
-        self.shutdown()
+        self._cancel_continuation()
         owner.connecting(None)
 
     def shutdown(self):
         """解除一次性续接动作，唤醒正在等验证码的认证线程。客户端由服务层释放。"""
         self.startup.stop()
+        self.reconnect.stop()
         self._connections.clear()
+        self._cancel_continuation()
+
+    def _cancel_continuation(self):
         self.dismissed = True
         self.on_ready = self.owner = None
         if self.verification:

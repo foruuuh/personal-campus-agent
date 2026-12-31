@@ -11,12 +11,12 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
 )
 
-from app.desktop.menus import LineEdit, PlainEdit
 from app.desktop.dialogs import Panel, RecordTable, button
 from app.desktop.long_term import LongTermPanel
+from app.desktop.menus import LineEdit, PlainEdit
 from app.desktop.portrait_panel import PortraitPanel
 from app.desktop.records_panel import RecordsPanel
-from app.desktop.widgets import ACCENT, icon, label
+from app.desktop.theme import ACCENT, MUTED, icon, label, tip_text
 from app.services.contracts import EDUCATION_LABELS, LABELS, SharePolicy, StaleClaim, StorageError
 
 ORIGINS = {
@@ -92,44 +92,52 @@ class MemoryPanel(Panel):
     def __init__(self, parent, memory):
         super().__init__(parent, "个人记忆", "brain")
         self.memory = memory
-        self.resize(710, 570)
+        self.resize(748, 562)
         self.setMinimumWidth(580)
-        if memory.background:
-            self.review = button(self.top, "资料建议", self.review_suggestions)
-        self.records_button = None
-        if not memory.temporary and memory.records is not None:
-            self.records_button = button(self.top, "经历与事实", self.show_records)
-            self.records_button.setToolTip("查看经历、事实与待审核记录")
         if memory.portrait:
             self.settings = button(self.top, "核心与整理", self.show_long_term)
-            self.about = button(self.top, " 关于我", self.show_portrait)
+            self.settings.setIcon(icon("sliders-horizontal"))
+            self.about = button(self.top, "关于我", self.show_portrait)
             self.about.setObjectName("portraitLink")
             self.about.setIcon(icon("user-circle", ACCENT))
             self.about.setToolTip("查看和管理个人画像")
-        self.info("身份资料和学习偏好保存在本机。选中一项可查看来源和历次变更。")
+        navigation = QHBoxLayout()
+        navigation.addWidget(label("资料与学习偏好", 14, bold=True))
+        self.count = label("", 12, role="counter")
+        navigation.addWidget(self.count)
+        navigation.addStretch()
+        if memory.background:
+            self.review = button(navigation, "资料建议", self.review_suggestions)
+            self.review.setObjectName("organizerLink")
+        self.records_button = None
+        if not memory.temporary and memory.records is not None:
+            self.records_button = button(navigation, "经历与事实", self.show_records)
+            self.records_button.setObjectName("organizerLink")
+            self.records_button.setToolTip("查看经历、事实与待审核记录")
+        self.body.addLayout(navigation)
         self.table = RecordTable(
             ["记忆项", "当前值", "适用范围", "共享权限"],
             stretch=1,
             symbol="brain",
             empty="还没有保存的资料或学习偏好",
         )
+        self.table.setAccessibleName("资料与学习偏好")
         self.body.addWidget(self.table, 1)
-        self.heading = label("", 14, ACCENT, bold=True)
-        self.body.addWidget(self.heading)
+        self.heading = label("来源记录", 13, bold=True)
         self.sources = QComboBox()
+        self.sources.setObjectName("organizerSource")
         self.sources.setAccessibleName("来源记录")
-        self.sources.setMinimumContentsLength(22)
         self.sources.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         line = QHBoxLayout()
+        line.addWidget(self.heading)
         line.addWidget(self.sources, 1)
         self.body.addLayout(line)
         self.original = button(line, "查看原话", self.open_original)
-        if memory.temporary:
-            self.info("临时对话中仅供查看。请切换到普通对话后更改记忆。")
-        else:
-            self.info("更正、忘记或设为仅本机后，相关旧问答仍可查看，后续不再自动发送。")
+        self.note = label("", 12, MUTED)
+        self.note.setWordWrap(True)
+        self.body.addWidget(self.note)
         controls = QHBoxLayout()
         self.forget = button(controls, "忘记此项", self.forget_current)
         self.forget.setObjectName("forget")
@@ -146,7 +154,7 @@ class MemoryPanel(Panel):
         queue = self.memory.background
         dialog = Panel(self, "记忆建议", "brain")
         dialog.resize(580, 420)
-        dialog.info("勾选后保存或忽略。未处理的建议会留到下次审核。")
+        dialog.info("未处理的建议会留到下次审核。")
         table = RecordTable(
             ["选择", "建议保存的内容"], stretch=1, symbol="brain", empty="暂无待审核建议"
         )
@@ -156,9 +164,17 @@ class MemoryPanel(Panel):
         controls.addStretch()
         items = ()
 
+        def update_selection():
+            selected = any(
+                table.item(i, 0).checkState() == Qt.CheckState.Checked for i in range(len(items))
+            )
+            ignore.setEnabled(selected)
+            save_selected.setEnabled(selected)
+
         def reload():
             nonlocal items
             items = queue.suggestions()
+            table.blockSignals(True)
             table.setRowCount(len(items))
             for i, item in enumerate(items):
                 pick = QTableWidgetItem()
@@ -167,7 +183,9 @@ class MemoryPanel(Panel):
                 table.setItem(i, 0, pick)
                 cell = QTableWidgetItem(item.preview)
                 table.setItem(i, 1, cell)
+            table.blockSignals(False)
             table.resizeRowsToContents()
+            update_selection()
 
         def decide(save):
             try:
@@ -187,8 +205,10 @@ class MemoryPanel(Panel):
                 QMessageBox.warning(dialog, "未能完成审核", "请重新打开个人记忆并核对。")
                 dialog.reject()
 
-        button(controls, "忽略所选", lambda: decide(False))
-        button(controls, "保存所选", lambda: decide(True)).setObjectName("primary")
+        ignore = button(controls, "忽略所选", lambda: decide(False))
+        save_selected = button(controls, "保存所选", lambda: decide(True))
+        save_selected.setObjectName("primary")
+        table.itemChanged.connect(update_selection)
         dialog.body.addLayout(controls)
         try:
             reload()
@@ -248,6 +268,8 @@ class MemoryPanel(Panel):
         )
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.claims))
+        self.count.setText(str(len(self.claims)))
+        self.count.setVisible(bool(self.claims))
         core = (
             {i.id for i in self.memory.long_term.list() if i.access == "core"}
             if self.memory.long_term
@@ -268,6 +290,7 @@ class MemoryPanel(Panel):
                 (LABELS[claim.field], format_value(claim), scope_name(claim), permission)
             ):
                 item = QTableWidgetItem(text)
+                item.setToolTip(tip_text(text))
                 self.table.setItem(i, j, item)
         self.table.setCurrentCell(current, 0)
         self.table.blockSignals(False)
@@ -280,10 +303,15 @@ class MemoryPanel(Panel):
             control.setVisible(bool(self.claim) and not self.memory.temporary)
         self.sources.setVisible(bool(self.claim))
         self.original.setVisible(bool(self.claim))
+        self.heading.setVisible(bool(self.claim))
+        if self.memory.temporary:
+            self.note.setText("临时对话仅供查看，可在普通对话中更改记忆。")
+        elif self.claim:
+            self.note.setText("更正、忘记或设为仅本机后，相关旧问答仍可查看，后续不再自动发送。")
+        else:
+            self.note.setText("可在普通对话中告诉助手你的学习偏好，或用 /help 查看设置方法。")
         if not self.claim:
-            self.heading.setText("可在普通对话中告诉我你的学习偏好，或用 /help 查看设置方法。")
             return
-        self.heading.setText(f"{LABELS[self.claim.field]}  ·  来源记录")
         self.policy.setText(
             "改为按需使用" if self.claim.policy == SharePolicy.LOCAL else "设为仅本机"
         )
@@ -299,6 +327,7 @@ class MemoryPanel(Panel):
         self.select_source(0)
 
     def select_source(self, index):
+        self.sources.setToolTip(self.sources.currentText())
         self.original.setEnabled(index >= 0 and bool(self.claim.evidence[index].turn_id))
 
     def open_original(self):

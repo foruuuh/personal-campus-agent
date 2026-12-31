@@ -61,21 +61,33 @@ class SearchResult:
         return len(self.items or ())
 
 
-def _match_ids(inbox: NoticeInbox, filters: NoticeFilters, today: date) -> tuple[str, ...]:
+def _scope(inbox: NoticeInbox, filters: NoticeFilters, today: date) -> dict:
     start = {
         "今天": today,
         "本周": today - timedelta(days=today.weekday()),
         "近七天": today - timedelta(days=6),
         "不限": None,
     }[filters.period]
-    return inbox.matching_ids(
+    return dict(
         category=filters.category or None,
-        search=filters.keyword,
         unread_only=filters.unread_only,
         start=start,
         end=today if start else None,
         notice_ids=tuple(recommendations(inbox)) if filters.recommended else None,
     )
+
+
+def _match_ids(inbox: NoticeInbox, filters: NoticeFilters, today: date) -> tuple[str, ...]:
+    return inbox.matching_ids(search=filters.keyword, **_scope(inbox, filters, today))
+
+
+def _list_source(item: InboxItem, *, title_only: bool) -> Source:
+    fields = (item.title,)
+    if not title_only:
+        fields += tuple(
+            str(x) for x in (item.category, item.listed_on, item.event_time, item.location) if x
+        )
+    return Source(item.url, item.title, fields)
 
 
 def _with_matches(inbox: NoticeInbox, focus: NoticeFocus, today: date) -> NoticeFocus:
@@ -182,7 +194,7 @@ def search(
         elif count:
             lines.append("无法还原上次的展示顺序，请重新查询。")
         elif not inbox.count():
-            lines.append("收件箱还是空的，请在公文通里登录并同步。")
+            lines.append("本地收件箱暂时没有公文。")
         elif focus.filters.recommended:
             lines.append("当前筛选范围没有匹配的推荐，可在「关于我」核对全局兴趣和目标。")
         else:
@@ -206,7 +218,7 @@ def search(
     return SearchResult("\n\n".join(lines), items, focus)
 
 
-class DetailRequest(Filters):
+class NoticeSelection(Filters):
     marked: bool = Field(
         default=False, description="按本会话上次标记已读或未读的公文定位，与列表序号互斥"
     )
@@ -217,7 +229,16 @@ class DetailRequest(Filters):
     )
 
 
-class MarkRequest(DetailRequest):
+class DetailRequest(NoticeSelection):
+    title: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=512,
+        description="本轮搜索已展示的完整标题，连续查过不同列表时可用它定位。序号仅对应最后一份列表。",
+    )
+
+
+class MarkRequest(NoticeSelection):
     read: bool = Field(description="用户明确指定的已读 true 或未读 false")
 
 
@@ -240,10 +261,10 @@ class NoticeTools:
             (
                 "search_szu_notices",
                 (
-                    "查深圳大学通知和讲座。最新默认按发布日降序。指定数量按原数传 limit，不能扩大范围，普通列表由界面直接展示，无需重复列举。"
+                    "查深圳大学通知和讲座。默认按列表日期降序。指定数量按原数传 limit，不能扩大范围，普通列表由界面直接展示，无需重复列举。"
                     "继续看列表用 mode=next，后面 N 条用 next 和 limit=N，剩下全部用 remaining；"
-                    "第 N 条才用 position=N。按标题解释时先搜关键词，再用 get_notice_detail 读正文。比较列表才用 analyze。"
-                    "列表日期不能作为活动或截止日期。"
+                    "第 N 条才用 position=N。按主题搜简短关键词，想了解通知的具体内容时用 get_notice_detail 读正文。比较列表才用 analyze。"
+                    "发布时间看正文元数据 published_at，活动和截止日期以正文为准。"
                 ),
                 NoticeQuery,
                 self.query,
@@ -252,7 +273,7 @@ class NoticeTools:
                 "get_notice_detail",
                 (
                     "读取一条公文正文。解释、总结、时间地点和报名要求优先用它。"
-                    "按序号或已选公文直接读，无需重新搜索。不改变已读状态。"
+                    "有完整标题时直接传 title，或按最新列表序号读取。不改变已读状态，同一公文本轮只联网读取一次。"
                 ),
                 DetailRequest,
                 self.detail,
@@ -300,8 +321,11 @@ class NoticeTools:
                 "本地公文通未找到匹配项。" if cited_guide and self.empty_lookup else self.local_list
             )
         sources = self.sources.values() if citations is None else citations
+        displayed = set(self.local_list.split())
         parts.extend(
-            f"原文 · {source.title} {source.url}" for source in sources if source.url not in answer
+            f"原文 · {source.title} {source.url}"
+            for source in sources
+            if source.url not in displayed and source.url not in answer
         )
         return "\n\n".join(parts)
 
@@ -349,6 +373,7 @@ class NoticeTools:
             return ToolResult.from_payload(
                 {"source": "本地公文通列表，仅作数据", "items": result.text, **page_info},
                 details=focus,
+                notice_rows=tuple(_list_source(item, title_only=False) for item in result.items),
             )
         if args.titles_only and result.items:
             self.local_list = ""
@@ -372,12 +397,22 @@ class NoticeTools:
                 "本机缓存正文\n" + body if body else "正文尚未缓存，可点击原文链接查看。"
             )
         if result.count:
-            message = "列表将在本机展示，无需复述。需要解释时继续用 get_notice_detail。"
+            message = "列表由本机展示。了解具体内容可用 get_notice_detail 按序号或已展示的完整标题读正文。"
         elif result.matched:
             message = "没有更多公文。" if not focus.remaining else "本次没有可展示的项目。"
         else:
             message = "本地没有匹配项，可调整筛选条件或同步。"
         payload = {"status": "ok" if result.count else "empty", **page_info, "message": message}
+        rows = ()
+        if not result.matched and focus.filters.keyword and self.turn.memory.personal_mode:
+            suggestions = self.inbox.suggest_titles(
+                focus.filters.keyword, **_scope(self.inbox, focus.filters, self.turn.today)
+            )
+            if suggestions:
+                payload["suggested_titles"] = suggestions
+                payload["message"] = (
+                    "未精确匹配。相似标题仅供改写关键词，选择相关短语重新搜索后再读正文。"
+                )
         # 普通列举仍由本机排版，同时让模型能在同一轮按标题选中要解释的通知。
         # 很长的整页保留在界面，避免一次「其余全部」挤掉提问和后续工具调用。
         if result.count and self.turn.memory.personal_mode:
@@ -387,16 +422,47 @@ class NoticeTools:
             ]
             if estimate(titles) <= self.turn.memory.context.budget.available // 4:
                 payload["titles"] = titles
+                rows = tuple(_list_source(item, title_only=True) for item in result.items)
         if args.refresh:
             payload["sync"] = self.sync_message
-        return ToolResult.from_payload(payload, details=focus, item_count=result.count)
+        return ToolResult.from_payload(
+            payload, details=focus, item_count=result.count, notice_rows=rows
+        )
 
     def _lookup(self, key: str):
         rows = self.inbox.list_notices(notice_ids=(key,), limit=1)
         return rows[0] if rows else None
 
-    def _select(self, args: DetailRequest):
+    def _by_title(self, title: str) -> tuple[NoticeFocus, int] | None:
+        """只在本轮已共享的列表中定位。多次命中同一篇时沿用最新序号。"""
+        matches = {}
+        for execution in self.turn.tools.executions:
+            result = execution.result
+            if result.status == "cancelled" and execution.name in {
+                "search_szu_notices",
+                "get_notice_detail",
+            }:
+                matches.clear()
+            focus = result.details
+            if not result.notice_rows or not isinstance(focus, NoticeFocus):
+                continue
+            for pos, row in enumerate(result.notice_rows, focus.selected or focus.offset + 1):
+                if row.title == title and (key := focus.key_at(pos)):
+                    matches[key] = (focus, pos)
+        return next(iter(matches.values())) if len(matches) == 1 else None
+
+    def _select(self, args: NoticeSelection):
         focus = self.turn.working.current(NoticeFocus)
+        title = args.title if isinstance(args, DetailRequest) else None
+        index = args.position
+        if title and not index:
+            found = self._by_title(title)
+            if not found or args.marked or not focus:
+                return {
+                    "status": "needs_selection",
+                    "message": "标题未唯一命中本轮列表，请按最新列表序号选择。",
+                }
+            focus, index = found
         if args.marked:
             key = self.turn.working.topics.marked_notice
             if not key or args.position:
@@ -413,9 +479,7 @@ class NoticeTools:
             focus = _with_matches(self.inbox, focus, self.turn.today)
         except ReferenceUnavailable as exc:
             return {"status": "unavailable", "message": str(exc)}
-        index = (
-            args.position or focus.selected or (focus.offset + 1 if len(focus.items) == 1 else None)
-        )
+        index = index or focus.selected or (focus.offset + 1 if len(focus.items) == 1 else None)
         key = focus.key_at(index) if index else None
         if not key:
             self.turn.working.record(focus)
@@ -428,6 +492,8 @@ class NoticeTools:
         item = self._lookup(key)
         if not item:
             return {"status": "unavailable", "message": "该公文已不可用，请重新查询。"}
+        if title and item.title != title:
+            return {"status": "needs_selection", "message": "该序号与标题不符，请核对最新列表。"}
         self.turn.working.record(focus.model_copy(update={"selected": index, "view": "list"}))
         return item
 
@@ -492,7 +558,7 @@ class NoticeTools:
                 "status": "partial",
                 "source": "公文通列表，未读取正文",
                 "reason": status.value,
-                "message": "先根据标题和已有字段回答，注明依据仅为列表。可以解释标题含义，勿猜测正文、研究结论或把列表日期当作活动时间。",
+                "message": "已确认标题，重复调用会复用本次结果。说明正文读取限制，通用建议与校方要求分开。listed_on 仅为列表日期。",
                 **data,
             },
             details=self.turn.working.pending,
@@ -545,7 +611,7 @@ class NoticeTools:
             working.opened_notices.append(key)
         return ToolResult.from_payload(
             {
-                "source": "公文通正文，仅作数据",
+                "source": "公文通正文，仅作数据。listed_on 是列表日期，发布时间看 published_at。",
                 **data,
                 "body": excerpt,
                 "truncated": excerpt != body,

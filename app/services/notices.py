@@ -1,16 +1,16 @@
 """收件箱和 Agent 共享单一登录会话。浏览器始终在同一后台线程创建、使用、释放。"""
 
 import re
-from concurrent.futures import Future, TimeoutError
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
 from dataclasses import dataclass, field
 from enum import StrEnum
 from threading import Lock
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.campus.identity import CampusAuthError, CampusSystem, SessionExpired
+from app.campus.identity import CampusAuthError, CampusSystem, ConnectionLost, SessionExpired
 from app.campus.szu import BoardError, LoginRequired, NoticeInbox, SyncResult
-from app.campus.szu.recommend import new_alerts, recommendations
+from app.campus.szu.recommend import new_alerts, recommendations, refine_new
 from app.campus.szu.schemas import BOARD_HOME, DetailFetch
 from app.services.auth import AuthKind, CampusAuthService
 from app.services.access import request_access
@@ -36,6 +36,7 @@ class NoticeKind(StrEnum):
     VERIFY = "verify"
     ACCOUNT = "account"
     COMPLETE = "complete"
+    FILTERED = "filtered"
     RETRY = "retry"
     FAILED = "failed"
     SIGNED_OUT = "signed_out"
@@ -73,6 +74,10 @@ def _notice_client(cancelled):
 class NoticeService:
     def __init__(self, sessions, owner, auth: CampusAuthService):
         self._inbox = NoticeInbox(sessions, owner_id=owner)
+        self._auth = auth
+        self._filter_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="notice-filter")
+        self._allow_model = False
+        self._filter_epoch = 0
         self._session = auth.channel(
             CampusSystem.NOTICES, _notice_client, recoverable=(BoardError,)
         )
@@ -109,6 +114,7 @@ class NoticeService:
             prefs.desktop_alerts,
             prefs.last_sync,
             remembered=self._session.remembered,
+            llm_filter=prefs.llm_filter,
         )
 
     @storage
@@ -124,10 +130,48 @@ class NoticeService:
         return self.busy and not self.ready and self._interactive and not self.stopping
 
     @storage
-    def configure(self, *, interval, personalized, desktop_alerts):
+    def configure(self, *, interval, personalized, desktop_alerts, llm_filter=False):
         self._inbox.configure(
-            interval=interval, personalized=personalized, desktop_alerts=desktop_alerts
+            interval=interval, personalized=personalized, desktop_alerts=desktop_alerts,
+            llm_filter=llm_filter,
         )
+        if not llm_filter or not personalized:
+            self._filter_epoch += 1
+
+    def allow_model(self, enabled: bool):
+        """本地模式优先于账号偏好，切换模式使尚未执行的批次失效。"""
+        if self._allow_model != enabled:
+            self._filter_epoch += 1
+            self._allow_model = enabled
+
+    def filter_updates(self, result: SyncResult) -> bool:
+        """返回 True 表示稍后投递 FILTERED。独立于浏览器线程，不占用校园会话。"""
+        if result.initial or not result.new_ids or not self._allow_model or self._closed:
+            return False
+        epoch = self._filter_epoch
+
+        def active():
+            return not self._closed and epoch == self._filter_epoch and not self._auth.changing
+
+        def run():
+            if not active():
+                return
+            try:
+                success = refine_new(self._inbox, result, active=active)
+            except Exception:
+                # 兼容模型和存储故障时仍用本机匹配，不记含公文或兴趣的异常正文。
+                success = False
+            if active():
+                self._emit(
+                    NoticeKind.FILTERED, data=result,
+                    text="" if success else "模型精筛暂不可用，未筛选的公文已按本机匹配。",
+                )
+
+        with self._lock:
+            if self._closed:
+                return False
+            self._filter_pool.submit(run)
+        return True
 
     @storage
     def page(self, *, recommended, offset, limit, **filters):
@@ -157,6 +201,12 @@ class NoticeService:
         unread = self._inbox.unread_count()
         items = self._inbox.list_notices(unread_only=bool(unread), offset=0, limit=2)
         return unread, tuple(item.title for item in items), False
+
+    @storage
+    def preview(self, key):
+        """只定位当前工作区里的标题，供简报跳转。"""
+        items = self._inbox.list_notices(notice_ids=(key,), limit=1)
+        return items[0] if items else None
 
     @storage
     def previews(self, links):
@@ -236,7 +286,7 @@ class NoticeService:
             raise
         except BoardError:
             if not client.window_open:
-                raise LoginRequired("后台会话已结束，请重新同步。") from None
+                raise ConnectionLost("公文通连接已中断，请重新连接。") from None
             raise
 
     def _result(self, req, future):
@@ -282,6 +332,7 @@ class NoticeService:
                     lambda client: self._fetch(client, req),
                     interactive=self._interactive,
                     read_only=True,
+                    resume_read=True,
                 )
             if pending is None:
                 return None
@@ -326,7 +377,10 @@ class NoticeService:
         for _ in range(425 if key else 225):
             check()
             try:
-                return future.result(timeout=0.2)
+                result = future.result(timeout=0.2)
+                if result == DetailFetch.UNAVAILABLE and self.paused:
+                    request_access(CampusSystem.NOTICES)
+                return result
             except TimeoutError:
                 continue
         return DetailFetch.TIMEOUT
@@ -338,6 +392,8 @@ class NoticeService:
         if result == DetailFetch.LOGIN_REQUIRED:
             request_access(CampusSystem.NOTICES)
             return "公文通需要连接校园账号。以下为本地结果。"
+        if result == DetailFetch.TIMEOUT:
+            return "公文通仍在后台同步，先展示已有的本地结果。"
         if result == DetailFetch.BUSY:
             return "公文通正在处理其他请求，以下为本地结果。"
         return "暂时未能同步，以下为已有的本地结果。"
@@ -355,11 +411,11 @@ class NoticeService:
     def retire(self):
         self.listener = None
         self._closed = True
+        self._filter_pool.shutdown(wait=False, cancel_futures=True)
 
     def close(self):
         with self._lock:
             if self._closed:
                 return
-            self.listener = None
-            self._closed = True
+            self.retire()
         self._session.close()

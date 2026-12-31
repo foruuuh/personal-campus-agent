@@ -79,7 +79,9 @@ class NoticeFilters(Filters):
         default="", max_length=10, description="教务、科研、行政、学工、讲座、生活，留空查所有栏目"
     )
     keyword: str = Field(
-        default="", max_length=60, description="标题、活动时间或地点中的一个短语，无关键词留空"
+        default="",
+        max_length=60,
+        description="标题、活动时间或地点的关键词，空格分隔表示需同时包含。无关键词留空",
     )
     period: Literal["不限", "今天", "本周", "近七天"] = Field(
         default="不限", description="仅按列表日期筛选，不代表活动日期"

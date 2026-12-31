@@ -15,10 +15,12 @@ from uuid import uuid4
 from app.campus.identity import (
     CampusAuthError,
     CampusSystem,
+    ConnectionLost,
     Credentials,
     Realm,
     SavedLogin,
     SessionExpired,
+    SiteOffline,
     SiteSession,
 )
 from app.campus.verification import LoginPrompts, VerificationView
@@ -59,7 +61,9 @@ class PortalClient(Protocol):
 
 
 class Pause(StrEnum):
+    OFFLINE = "offline"  # 站点未响应。只允许启动时延迟补连一次。
     STOPPED = "stopped"  # 暂停后台恢复。
+    WAIT_SSO = "wait_sso"  # 被另一站点的单点验证阻挡，本站还没尝试。
     SIGN_IN = "sign_in"  # 认证失败或凭据不再适用，下次请用户重新登录。
 
 
@@ -130,6 +134,8 @@ class AuthSession[C: LoginClient]:
 
     @property
     def paused(self) -> bool:
+        if self._pause == Pause.WAIT_SSO:
+            return self._auth._sso_paused
         return self._pause is not None
 
     @property
@@ -174,12 +180,18 @@ class AuthSession[C: LoginClient]:
         job = self._background
         return self._restoring or (job is not None and not job.done())
 
-    def connect_background(self):
+    def connect_background(self, *, retry_offline=False):
         """同一站点只创建一个恢复任务，失败后等待用户处理。"""
         with self._auth._lock:
             if self._background and not self._background.done():
                 return self._background
-            if self.ready or self.busy or self.stopping or not self.automatic:
+            retry = (
+                retry_offline
+                and self._pause == Pause.OFFLINE
+                and not self._guest
+                and self._auth._store.has_session(self.system)
+            )
+            if self.ready or self.busy or self.stopping or not (retry or self.automatic):
                 return None
             job = self._submit(self._resume, changing=False)
             if job is not None and not job.done():
@@ -393,6 +405,7 @@ class AuthSession[C: LoginClient]:
             with auth._sso_lock:
                 self._check()
                 if auth._sso_paused and challenge is None:
+                    self._pause = Pause.WAIT_SSO
                     raise CampusAuthError("校园单点连接已暂停，请在校园账号中手动恢复。")
                 shared = auth._sso or store.sso()
                 if shared is not None:
@@ -402,6 +415,7 @@ class AuthSession[C: LoginClient]:
                         self._check()
                         if auth._sso is None or auth._sso == shared:
                             auth._sso = None
+                            auth._sso_paused = False
                             store.clear_sso()
                     except Exception:
                         # 额外验证、限流或网络异常时，其他站点不能紧接着再试同一票据。
@@ -453,15 +467,21 @@ class AuthSession[C: LoginClient]:
             return ""
         if self._pause == Pause.SIGN_IN:
             raise SessionExpired("请手动登录校园账号。")
+        offline_retry = self._pause == Pause.OFFLINE
         self._restoring = True
+        self._pause = None
         self._emit(AuthKind.CONNECTING)
         try:
             return self._restore(legacy=legacy, challenge=challenge)
+        except SiteOffline:
+            self._pause = Pause.STOPPED if offline_retry or challenge else Pause.OFFLINE
+            raise
         except SessionExpired:
             self._pause = Pause.SIGN_IN
             raise
         except Exception as exc:
-            self._pause = Pause.STOPPED
+            if self._pause != Pause.WAIT_SSO:
+                self._pause = Pause.STOPPED
             if isinstance(exc, (CampusAuthError, *self._recoverable)):
                 raise CampusAuthError(str(exc)) from None
             raise CampusAuthError("暂时无法恢复连接，已保留会话，请稍后重试。") from None
@@ -564,11 +584,29 @@ class AuthSession[C: LoginClient]:
             self._client = client
             self._pause = None
         warning = self._save_cookies(refresh_sso=True) or warning
+        if verified and login.persistent and not warning:
+            try:
+                if not store.has_session(self.system) and not (
+                    realm == Realm.CAS and store.has_sso()
+                ):
+                    warning = "本次已登录，但没有可保存的会话，重启后需重新连接。"
+            except Exception:
+                warning = "本次已登录，无法确认会话是否已保存，重启后可能需要重新连接。"
         if verified or warning:
             self._emit(AuthKind.ACCOUNT, remembered=self.remembered, warning=warning)
         return warning
 
-    def _run(self, operation, credentials, interactive, read_only):
+    def _has_sso(self):
+        auth = self._auth
+        return self.system.realm == Realm.CAS and (auth._sso is not None or auth._store.has_sso())
+
+    def _can_reconnect(self, error):
+        # 已失效的站点票据不能再次尝试。浏览器进程退出时，站点票据仍可能有效。
+        if isinstance(error, ConnectionLost) and self._auth._store.has_session(self.system):
+            return True
+        return not self._auth._sso_paused and self._has_sso()
+
+    def _run(self, operation, credentials, interactive, read_only, resume_read):
         self._emit(AuthKind.STARTED, interactive=interactive)
         if self._guest:
             raise SessionExpired("请先连接校园账号。")
@@ -590,7 +628,22 @@ class AuthSession[C: LoginClient]:
             if not read_only and not self._authenticated:
                 raise CampusAuthError("未能核对校园身份，请重新登录后再操作。")
             started = True
-            result = operation(self._client)
+            try:
+                result = operation(self._client)
+            except (SessionExpired, ConnectionLost) as exc:
+                self._check()
+                if not resume_read or not self._can_reconnect(exc):
+                    raise
+                # 仅可安全重复的查询允许一次恢复。恢复失败交给 _resume 暂停，
+                # 第二次查询在此 except 外层收尾，绝不再次重试。
+                started = False
+                if isinstance(exc, SessionExpired):
+                    self._auth._store.clear_session(self.system)
+                self._disconnect()
+                self._resume()
+                self._check()
+                started = True
+                result = operation(self._client)
             self._save_cookies()
             return result
         except Exception as exc:
@@ -607,11 +660,9 @@ class AuthSession[C: LoginClient]:
             ):
                 if not self._stop.is_set():
                     if isinstance(exc, SessionExpired):
-                        # 已经进入业务函数的请求绝不自动重放。
-                        sso = self.system.realm == Realm.CAS and (
-                            self._auth._sso is not None or self._auth._store.has_sso()
+                        self._pause = (
+                            Pause.STOPPED if started and self._has_sso() else Pause.SIGN_IN
                         )
-                        self._pause = Pause.STOPPED if started and sso else Pause.SIGN_IN
                     elif not self.paused:
                         self._pause = Pause.STOPPED
                 self._disconnect()
@@ -624,17 +675,21 @@ class AuthSession[C: LoginClient]:
         credentials: Credentials | SavedLogin | None = None,
         interactive: bool = False,
         read_only: bool = False,
+        resume_read: bool = False,
     ) -> Future[T] | None:
         if not callable(operation):
             raise TypeError("需要一个校园服务操作。")
         if credentials is not None and self._auth._spaces:
             raise CampusAuthError("请通过校园账号中心登录。")
+        if resume_read and (not read_only or credentials is not None):
+            raise ValueError("仅无凭据的只读查询可在连接中断后续查。")
         return self._submit(
             self._run,
             operation,
             credentials,
             interactive,
             read_only,
+            resume_read and self.ready and self._authenticated and not self.connecting,
             changing=credentials is not None,
             wait_for_connection=read_only and credentials is None,
         )

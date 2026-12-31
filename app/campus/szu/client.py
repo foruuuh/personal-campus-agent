@@ -5,13 +5,13 @@ import warnings
 from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import date
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from playwright.sync_api import BrowserContext, Error, TimeoutError
 
-from app.campus.identity import SiteSession
+from app.campus.identity import SiteOffline, SiteSession
 
-from .auth import AUTH_URL, CASLogin, CaptchaPrompt, Credentials, check_sso, non_login_redirect
+from .auth import AUTH_URL, CASLogin, CaptchaPrompt, Credentials, check_sso, official_login
 from .browser import campus_browser
 from .session import restore_cookies, site_cookies
 from .parser import decode_html, parse_detail, parse_list
@@ -25,6 +25,28 @@ from .schemas import (
     NoticeRef,
     category_name,
 )
+
+
+_HOME_TIMEOUT_MS = 35_000
+
+
+def _board_login_redirect(response) -> bool:
+    """首页可能先跳到公文通自己的 CAS 入口。这里只判定站点状态，绝不向它填表。"""
+    if response.status not in (301, 302, 303, 307, 308):
+        return False
+    location = getattr(response, "headers", {}).get("location")
+    if not isinstance(location, str) or not location:
+        return False
+    try:
+        url = urljoin(BOARD_HOME, location)
+        target = urlsplit(url)
+    except ValueError:
+        return False
+    return official_login(url) or (
+        target.scheme == "https"
+        and target.netloc.lower() == "www1.szu.edu.cn"
+        and target.path.lower() == "/manage/caslogin.asp"
+    )
 
 
 def _latest(items: list[NoticePreview], limit: int) -> list[NoticePreview]:
@@ -88,7 +110,7 @@ class SZUNoticeClient:
         self._check_active()
         restore_cookies(self._browser, BOARD_HOME, session)
         # 不跟随登录跳转，直接校验首页是否为可用的公文列表。
-        parse_list(self._get(BOARD_HOME))
+        parse_list(self._get(BOARD_HOME, restoring=True))
         self._browser.new_page()
 
     def login(
@@ -109,7 +131,9 @@ class SZUNoticeClient:
         try:
             page = context.new_page()
             page.set_default_timeout(5000)
-            response = page.goto(BOARD_HOME, wait_until="domcontentloaded", timeout=30_000)
+            response = page.goto(
+                BOARD_HOME, wait_until="domcontentloaded", timeout=_HOME_TIMEOUT_MS
+            )
             if response and response.ok is False:
                 if cas is None:
                     # 站点拒绝访问不表示整个校园账号已过期。
@@ -155,7 +179,7 @@ class SZUNoticeClient:
         except TimeoutError:
             raise BoardError("连接公文通超时，请检查网络或稍后重试。") from None
         except Error:
-            raise BoardError("学校登录流程中断，请检查网络或重新登录。") from None
+            raise BoardError("公文通连接中断，请检查网络后再试。") from None
         finally:
             flow.close()
         if cas is None:
@@ -164,28 +188,38 @@ class SZUNoticeClient:
             raise cas.timeout_error(page, "公文通列表")
         raise LoginRequired("等待登录超时，请登录后选择「阅览用户」并进入公文通列表。")
 
-    def _get(self, url: str) -> str:
+    def _get(self, url: str, *, restoring=False) -> str:
         """用浏览器的同一会话请求页面，禁止自动跟随抓取请求的跳转。"""
+        home = url == BOARD_HOME
+        timeout = _HOME_TIMEOUT_MS if home else 15_000
         for attempt in range(2):
             self._check_active()
             try:
-                response = self._browser.request.get(url, max_redirects=0, timeout=15_000)
+                response = self._browser.request.get(url, max_redirects=0, timeout=timeout)
                 try:
                     self._check_active()
                     status = response.status
                     if status == 200:
                         return decode_html(response.body())
-                    if url == BOARD_HOME and non_login_redirect(response, url):
-                        raise BoardError("公文通暂时未返回列表，请稍后重试。")
+                    if home and 300 <= status < 400 and not _board_login_redirect(response):
+                        raise BoardError(f"公文通首页未返回列表（HTTP {status}），已保留会话。")
                 finally:
                     response.dispose()
+            except TimeoutError:
+                if restoring:
+                    raise SiteOffline("公文通首页响应超时，已保留会话。") from None
+                raise BoardError("公文通响应超时，请稍后重试。") from None
             except Error:
+                if restoring:
+                    raise SiteOffline("未能连接公文通，已保留会话。") from None
                 if attempt:
                     raise BoardError("公文通连接失败，请检查网络或浏览器窗口。") from None
             else:
-                if 300 <= status < 400 or status in (401, 403):
-                    if url == BOARD_HOME:
-                        raise LoginRequired("无法访问公文通首页，请重新登录并确认阅览权限。")
+                if status == 403:
+                    raise BoardError("校方拒绝访问这项公文内容，请核对阅览权限。")
+                if 300 <= status < 400 or status == 401:
+                    if home:
+                        raise LoginRequired("公文通需要重新验证，请在校园账号中连接。")
                     # 单条失效不等于整个会话过期。仅在异常时回查首页。
                     parse_list(self._get(BOARD_HOME))
                     raise BoardError("本条公文或栏目无法访问，请在公文通核对原文或权限。")

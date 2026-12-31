@@ -65,5 +65,13 @@ class CampusAuthError(Exception):
     """可展示的认证错误，禁止包含账号、浏览器异常和凭据。"""
 
 
+class SiteOffline(CampusAuthError):
+    """用站点票据恢复时未收到网络响应，不包含登录、验证或 HTTP 拒绝。"""
+
+
+class ConnectionLost(CampusAuthError):
+    """站点浏览器已关闭。凭据可能仍然有效。"""
+
+
 class SessionExpired(CampusAuthError):
-    """业务会话失效。停止请求，等待用户主动登录。"""
+    """站点或统一认证明确要求重新验证身份。"""

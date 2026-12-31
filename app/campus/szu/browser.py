@@ -1,7 +1,7 @@
 """按需启动独立的校方登录环境，不落盘保存 Cookie。"""
 
+import os
 from contextlib import ExitStack, contextmanager
-from pathlib import Path
 from threading import local
 
 from playwright.sync_api import Error, sync_playwright
@@ -32,8 +32,18 @@ def campus_browser(*, headless: bool, error: type[Exception]):
     with ExitStack() as stack:
         try:
             engine = stack.enter_context(_chromium())
-            channel = None if Path(engine.executable_path).is_file() else "chrome"
-            browser = stack.enter_context(engine.launch(channel=channel, headless=headless))
+            # executable_path 指向完整版，即使独立的 Headless Shell 已安装也可能不存在。
+            # 让 Playwright 按运行模式选择匹配版本。只在缺少程序时兼容仅安装 Chrome 的电脑。
+            try:
+                instance = engine.launch(headless=headless)
+            except Error as exc:
+                if (
+                    os.environ.get("CAMPUS_PLAYWRIGHT_ONLY") == "1"
+                    or "Executable doesn't exist" not in exc.message
+                ):
+                    raise
+                instance = engine.launch(channel="chrome", headless=headless)
+            browser = stack.enter_context(instance)
             context = stack.enter_context(browser.new_context(accept_downloads=False))
         except Error:
             raise error(

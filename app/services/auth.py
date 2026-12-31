@@ -14,6 +14,7 @@ from app.campus.identity import (
     Realm,
     SavedLogin,
     SessionExpired as SessionExpired,
+    SiteOffline as SiteOffline,
     SiteSession,
 )
 from app.services.accounts import CredentialStore
@@ -35,6 +36,8 @@ class AuthStatus:
     label: str = ""
     persistent: bool = False
     recoverable: bool = False
+    waiting_for_sso: bool = False
+    disconnected: tuple[CampusSystem, ...] = ()
 
 
 class CampusAuthService:
@@ -115,7 +118,8 @@ class CampusAuthService:
     def _status(self, group, realm, *, overall=False):
         cas = realm == Realm.CAS
         label = self._label if cas else ""
-        connected = any(c.ready and c._authenticated for c in group)
+        active = {c.system for c in group if c.ready and c._authenticated}
+        connected = bool(active)
         recoverable = any(c.recoverable for c in group)
         if self._exiting:
             state = AuthState.SIGNING_OUT
@@ -127,7 +131,7 @@ class CampusAuthService:
             state = AuthState.SIGNING_IN
         elif connected:
             state = AuthState.CONNECTED
-        elif any(c._pause == Pause.STOPPED for c in group) and recoverable:
+        elif any(c.paused and c.recoverable for c in group):
             state = AuthState.OFFLINE
         elif recoverable:
             state = AuthState.SAVED
@@ -142,8 +146,12 @@ class CampusAuthService:
             all(c.paused for c in group),
             state,
             label,
-            cas and self._persistent,
+            cas
+            and self._persistent
+            and (self._store.has_sso() or any(self._store.has_session(c.system) for c in group)),
             recoverable,
+            any(c._pause == Pause.WAIT_SSO and c.paused and c.recoverable for c in group),
+            tuple(c.system for c in group if c.system not in active),
         )
 
     def _group(self, realm):
@@ -162,7 +170,7 @@ class CampusAuthService:
         return channel._submit(channel._resume, legacy, challenge, changing=legacy)
 
     @storage
-    def ensure_services(self, owner: int):
+    def ensure_services(self, owner: int, *, retry_offline=False):
         """桌面就绪后只恢复本站会话或共享票据。不会读密码或启动业务同步。"""
         with self._lock:
             if (
@@ -176,7 +184,10 @@ class CampusAuthService:
             jobs = {}
             for system in (CampusSystem.NOTICES, CampusSystem.SPORTS):
                 channel = self._channels.get(system)
-                if channel and (job := channel.connect_background()) is not None:
+                if (
+                    channel
+                    and (job := channel.connect_background(retry_offline=retry_offline)) is not None
+                ):
                     jobs[system] = job
             return jobs
 

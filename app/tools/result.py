@@ -38,6 +38,8 @@ class ToolResult:
     compact: tuple[str, ...] = field(default=(), repr=False)
     # 一次检索可返回不同页面，引用必须配对到本次实际提供的片段。
     references: tuple[Source, ...] = field(default=(), repr=False)
+    # 公文列表按行保留本轮实际共享的字段。与办事指南的页面编号分开解析。
+    notice_rows: tuple[Source, ...] = field(default=(), repr=False)
 
     def __post_init__(self):
         if self.committed and not self.local_reply:
@@ -64,6 +66,7 @@ class ToolResult:
         preview: Preview | None = None,
         compact: tuple[dict, ...] = (),
         references: tuple[Source, ...] = (),
+        notice_rows: tuple[Source, ...] = (),
     ) -> "ToolResult":
         """只序列化明确提供的公开数据，保留原有工具的 JSON 格式。"""
         if not isinstance(payload, dict):
@@ -75,6 +78,7 @@ class ToolResult:
             details=details,
             source=source,
             references=references,
+            notice_rows=notice_rows,
             item_count=item_count,
             preview=preview,
             compact=tuple(

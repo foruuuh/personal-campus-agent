@@ -327,7 +327,9 @@ def apply_theme(window: QWidget, mode="light"):
     for key in (role.Text, role.WindowText, role.ButtonText):
         palette.setColor(QPalette.ColorGroup.Disabled, key, QColor(COLORS["secondary"]))
     window.setPalette(palette)
-    sheet = Template((HERE / "style.qss").read_text(encoding="utf-8"))
+    base = HERE / "style.qss"
+    sheets = [base, *sorted(p for p in HERE.glob("*.qss") if p != base)]
+    sheet = Template("\n".join(p.read_text(encoding="utf-8") for p in sheets))
     styles = sheet.substitute(COLORS, chatFont=f"{CHAT_FONT_PX}px")
     # 资源路径交给 Qt 解析，避免 Windows 盘符、空格或括号破坏 QSS 的 url()。
     QDir.setSearchPaths("campus", [str(HERE.resolve())])

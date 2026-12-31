@@ -134,6 +134,7 @@ class InboxOptions:
     desktop_alerts: bool = False
     last_sync: datetime | None = None
     remembered: bool = False
+    llm_filter: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)

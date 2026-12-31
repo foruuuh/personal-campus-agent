@@ -15,9 +15,11 @@ from app.memory.background import BackgroundMemory
 from app.memory.consolidation import consolidate
 from app.memory.store import MemoryStore
 from app.services.auth import CampusAuthService
+from app.services.briefing.daily import DailyBriefing
 from app.services.contracts import ReviewItem, StorageError
 from app.services.notices import NoticeService
 from app.services.records import HistoryService, LongTermService, SessionService, storage
+from app.services.reminders import ReminderService
 from app.services.shuttle import CampusShuttle
 from app.services.sports import SportsService
 from app.services.workspaces import WorkspaceStore
@@ -112,6 +114,8 @@ class CampusService:
         self.learning = LearningService(self._background, store)
         self.long_term = LongTermService(store)
         self.notices = NoticeService(sessions, owner, self.auth)
+        self.reminders = ReminderService(sessions, owner)
+        self.briefing = DailyBriefing(sessions, owner)
         self.shuttle = CampusShuttle()
         self.sports = SportsService(self.auth, sessions, owner)
 

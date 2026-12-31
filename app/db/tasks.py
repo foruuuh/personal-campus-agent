@@ -23,6 +23,13 @@ STATUS = {"todo": "待开始", "doing": "进行中", "done": "已完成", "cance
 OPEN = ("todo", "doing")
 
 
+def deadline_passed(due: str, now: datetime) -> bool:
+    """带时刻的待办精确到分钟，全天待办过了当日才算逾期。"""
+    if " " in due:
+        return now >= datetime.fromisoformat(due)
+    return now.date() > date.fromisoformat(due)
+
+
 def deadline(value: str, today: date) -> str | None:
     """保持原有精度。周一为每周第一天，周五指本周五，不猜测具体时刻。"""
     if not value.strip():
@@ -94,8 +101,14 @@ class Task:
             return 0
         return max(0, (today - date.fromisoformat(self.data.due[:10])).days)
 
-    def overdue(self, today: date) -> bool:
-        return self.overdue_days(today) > 0
+    def overdue(self, today: date, *, now: datetime | None = None) -> bool:
+        if not self.active or not self.data.due:
+            return False
+        now = now or datetime.now()
+        # 对历史日期的查询没有时刻依据，仍按日历计算。
+        if now.date() != today:
+            return self.overdue_days(today) > 0
+        return deadline_passed(self.data.due, now)
 
     @property
     def recorded(self) -> str:

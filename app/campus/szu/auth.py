@@ -158,6 +158,16 @@ class CASLogin:
         """仅接管校方统一认证页，其他页面仍由业务客户端处理。"""
         if self.submitted or self.credentials is None:
             return self.follow(page)
+        if (
+            not self._attempted
+            and isinstance(self.captcha, LoginPrompts)
+            and trusted(page.url)
+            and page.locator(EXTRA_STEP).count()
+        ):
+            # 先出现独立挑战页时还没有锁定表单。等用户操作后，由下一轮检查原标签页。
+            _precheck(page, self.captcha, self.check_active)
+            self._deadline = None
+            return True
         if not official_login(page.url):
             return False
         if self._attempted:
@@ -179,13 +189,39 @@ class CASLogin:
         return True
 
 
+def _precheck(page: Page, captcha: CaptchaPrompt | None, check_active: Callable[[], None]):
+    """暂停正在进行的表单步骤，等待本人验证。此处不执行填表、导航或提交。"""
+    check_active()
+    try:
+        return check_challenge(page, before_submit=True)
+    except ExtraVerification:
+        if not isinstance(captcha, LoginPrompts):
+            raise
+    manual = VerificationPage(page, captcha)
+    try:
+        while True:
+            check_active()
+            manual.check()
+            if page.is_closed() or not trusted(page.url):
+                raise CampusAuthError("校方验证页面已离开，未提交密码。")
+            try:
+                return check_challenge(page)
+            except ExtraVerification:
+                manual.update()
+                page.wait_for_timeout(25)
+            except LoginRequired as exc:
+                raise CampusAuthError(str(exc)) from None
+    finally:
+        manual.close()
+
+
 def submit_form(
     page: Page, login: Credentials, captcha: CaptchaPrompt | None, check_active: Callable[[], None]
 ) -> frozenset[int]:
     # 锁定最初可见的表单节点。页面重载或替换后，不能在新表单继续填密码。
     form = page.locator("form#pwdFromId:visible").element_handle(timeout=5000)
 
-    def verify():
+    def check_form():
         check_active()
         if (
             not official_login(page.url)
@@ -200,7 +236,20 @@ def submit_form(
             )
         ):
             raise LoginRequired("学校认证地址或表单已变化，已停止登录。")
-        return check_challenge(page, before_submit=True)
+
+    def verify():
+        check_form()
+        hints = _precheck(page, captcha, check_active)
+        # 校方可能在交互中重绘表单。原节点和账号须保持不变，不能重走填写流程。
+        if isinstance(captcha, LoginPrompts):
+            check_form()
+            if username is not None and not form.evaluate(
+                """(f, [el, expected]) =>
+                    f.querySelector('#username') === el && el.value === expected""",
+                [username, login.account],
+            ):
+                raise CampusAuthError("校方验证后账号已变化，未提交密码。")
+        return hints
 
     def field(selector):
         element = form.query_selector(selector)
@@ -208,6 +257,7 @@ def submit_form(
             raise CampusAuthError("认证页面尚未就绪，未提交登录。")
         return element
 
+    username = None
     verify()
     _log.info("CAS 表单已就绪")
     username = field("#username")

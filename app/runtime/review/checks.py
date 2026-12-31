@@ -17,7 +17,7 @@ from app.knowledge.evidence import (
 from app.runtime.events import GuidePreview, Kind
 from app.runtime.output import ApprovedBody, Revision
 from app.runtime.presentation import DisplayOptions
-from app.runtime.review.citations import verify_citations
+from app.runtime.review.citations import notice_finding, verify_citations
 from app.runtime.review.prompts import DIRECT_INSTRUCTION, GUIDE_REVIEW, GUIDE_SYNTHESIS
 from app.runtime.review.prompts import RETRY as _RETRY
 from app.runtime.review.protocol import Verdict
@@ -58,6 +58,8 @@ class AnswerReview:
         run = self.tools.run
         if run.change_attempted or run.receipts or run.pending or run.scheduled:
             return None
+        if notice := notice_finding(run.executions):
+            return notice
         facts = venue_findings(run.executions)
         if not facts:
             return None
@@ -164,6 +166,15 @@ class AnswerReview:
             "function": {"name": name, "arguments": json.dumps(args)},
         }
 
+    def _notice_revision(self, response: Verdict) -> Revision:
+        # 审阅指出缺证与本地发现引文错配，都可通过原执行器补读一次。
+        self.tools.emit(Kind.REVIEW, status="missing_notice")
+        return Revision(
+            *_RETRY["missing_notice"],
+            lookup=self._lookup(response, "missing_notice"),
+            verified_alternative=notice_finding(self.tools.executions, notice_requested=True),
+        )
+
     def __call__(self, text: str) -> Revision | ApprovedBody | None:
         if not self.enabled:
             return None
@@ -188,7 +199,7 @@ class AnswerReview:
                     "status": e.result.status,
                     "committed": e.result.committed,
                     "data": e.result.content,
-                    "citable": e.result.source is not None or bool(e.result.references),
+                    "citable": bool(e.result.source or e.result.notice_rows or e.result.references),
                 }
                 for n, e in enumerate(records, 1)
             ],
@@ -327,6 +338,8 @@ class AnswerReview:
             issue = "action"
         if issue == "booking" and not self.tools.is_available(booking_tool):
             return Revision("", "当前会话无法发起场馆操作，未提交。")
+        if issue == "missing_notice":
+            return self._notice_revision(response)
         if issue in _RETRY:
             correction, fallback = _RETRY[issue]
             if issue == "action" and self.tools.is_available("reopen_task_draft"):
@@ -396,6 +409,8 @@ class AnswerReview:
                 # 纯指南的最后一次修订无需再规划业务。混合问题保留全部任务上下文。
                 synthesis = f"{GUIDE_SYNTHESIS}\n本机日期 {self.today}"
             verified = None
+            if issue in {"incomplete", "conflict"} and not local:
+                verified = notice_finding(self.tools.executions)
             if (
                 issue in {"incomplete", "conflict"}
                 and not local
@@ -422,6 +437,8 @@ class AnswerReview:
                     fallback=validated.fallback + candidate_links(records),
                 )
             return validated
+        if validated == "missing_notice":
+            return self._notice_revision(response)
         self.citations = validated.notices
         self.guide_codes = validated.guides
         self.tools.evidence.verify(self.guide_codes)

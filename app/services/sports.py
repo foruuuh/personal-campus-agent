@@ -154,6 +154,7 @@ class SportsService:
             lambda client: query_schedule(client, query, refresh=refresh, cancelled=cancelled),
             interactive=interactive,
             read_only=True,
+            resume_read=True,
         )
 
     def lookup(self, query, check):
@@ -182,8 +183,7 @@ class SportsService:
         finally:
             cancelled.set()
 
-    @staticmethod
-    def _wait(future, check):
+    def _wait(self, future, check):
         deadline = monotonic() + 90
         while True:
             check()
@@ -196,6 +196,8 @@ class SportsService:
                 request_access(CampusSystem.SPORTS)
                 raise SportsError("体育场馆需要重新连接校园账号。") from None
             except CampusAuthError:
+                if self._session.paused:
+                    request_access(CampusSystem.SPORTS)
                 raise SportsError("体育场馆暂时无法连接，请稍后重试。") from None
             except SportsError:
                 raise
