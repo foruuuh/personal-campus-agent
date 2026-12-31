@@ -3,6 +3,7 @@
 import re
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 from html import escape
 from unicodedata import category, east_asian_width
 
@@ -19,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.desktop.menus import selectable
+from app.desktop.menus import append_draft, selectable
 from app.desktop.cards import TASK_OPERATIONS, TaskToggle
 from app.desktop.activity import ToolDisclosure as ToolDisclosure
 from app.desktop.theme import (
@@ -148,7 +149,7 @@ class AnswerTable(QFrame):
             for j, (value, bold) in enumerate(row):
                 cell = QHBoxLayout()
                 cell.setContentsMargins(
-                    14 if not j else 9, 7, 12 if j == len(headers) - 1 else 5, 7
+                    14 if not j else 9, 8, 12 if j == len(headers) - 1 else 5, 8
                 )
                 cell.setSpacing(6)
                 title = headers[j]
@@ -164,9 +165,20 @@ class AnswerTable(QFrame):
                 else:
                     if title in TASK_COLUMNS and i <= len(tasks) and tasks[i - 1].title == value:
                         cell.addWidget(TaskToggle(tasks[i - 1]))
-                    cell.addWidget(_text(value, bold=bold or "时段" in title or title == "时间"), 1)
+                    strong = bold or "时段" in title or title == "时间"
+                    cell.addWidget(_text(value, bold=strong, size=CHAT_FONT_PX - 1), 1)
                 grid.addLayout(cell, 2 * i, j)
             grid.setRowMinimumHeight(2 * i, 35 if not i else 41)
+
+
+def draft_table(raw):
+    """输出途中的表格与最终回答用同一个组件。含链接等复杂单元格时按文字表格显示。"""
+    rows = table_rows(parse_markdown(raw).children[0])
+    if rows:
+        return AnswerTable(rows)
+    view = label(raw, 13, MUTED)
+    view.setWordWrap(True)
+    return view
 
 
 def _event_time(raw):
@@ -222,7 +234,7 @@ class NoticeCard(QFrame):
         if weekday:
             layout.addWidget(EventDay(weekday, item.event_time))
         else:
-            layout.addWidget(glyph("article", ACCENT, 28))
+            layout.addWidget(glyph("article", MUTED, 28))
         rule = QFrame(objectName="divider")
         rule.setFixedHeight(42)
         layout.addWidget(rule)
@@ -282,6 +294,78 @@ def _source(raw, items):
     return None
 
 
+_PAPER = re.compile(r"https://arxiv\.org/(?:abs|pdf)/([\w.\-/]+?)(?:\.pdf)?")
+
+
+def _paper(item):
+    """列表项以 arXiv 链接开头时取出标题、出处和简介，其他写法保持原样。"""
+    if any(child.type != "paragraph" for child in item.children):
+        return None
+    parts = [node for child in item.children for node in child.children[0].children]
+    parts = [node for node in parts if node.type != "text" or node.content.strip()]
+    if parts and parts[0].type == "strong" and len(parts[0].children) == 1:
+        parts[0] = parts[0].children[0]
+    if not parts or parts[0].type != "link":
+        return None
+    url = _PAPER.fullmatch(str(parts[0].attrs.get("href", "")))
+    title = _plain(parts[:1]).strip()
+    if not url or not title:
+        return None
+    note = " ".join(_plain(parts[1:]).split()).lstrip("：:—–-· ")
+    source = re.match(r"[（(]([^（）()]{1,80})[）)]\s*[：:—–-]*\s*", note)
+    if source:
+        note = note[source.end() :]
+    return url[1], title, source[1] if source else "", note
+
+
+def _plain(nodes):
+    return "".join(
+        " " if n.type in ("softbreak", "hardbreak") else n.content or _plain(n.children)
+        for n in nodes
+    )
+
+
+class PaperList(QWidget):
+    """论文按行排列，用细线分隔。链接只由 arXiv 编号拼出。"""
+
+    def __init__(self, papers):
+        super().__init__(objectName="paperList")
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        for index, (key, title, source, note) in enumerate(papers):
+            if index:
+                column.addWidget(QFrame(objectName="line"))
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 12, 0, 12)
+            row.setSpacing(18)
+            words = QVBoxLayout()
+            words.setSpacing(4)
+            words.addWidget(_text(title, bold=True))
+            if note:
+                words.addWidget(_text(note, size=CHAT_FONT_PX - 1))
+            if source:
+                words.addWidget(_text(source, color=MUTED, size=12))
+            row.addLayout(words, 1)
+            for text, tip, run in (
+                ("读摘要", "把问题填入输入框，由你发送", partial(self.ask, title, key)),
+                ("打开原文", f"https://arxiv.org/abs/{key}", partial(self.open, key)),
+            ):
+                link = QPushButton(text, objectName="paperLink")
+                link.setCursor(Qt.CursorShape.PointingHandCursor)
+                link.setToolTip(tip)
+                link.setAccessibleName(f"{text}：{title}")
+                link.clicked.connect(run)
+                row.addWidget(link, 0, _ALIGN.AlignTop)
+            column.addLayout(row)
+
+    def ask(self, title, key, *_):
+        append_draft(self.window(), f"讲讲《{title}》的摘要（arXiv:{key}）")
+
+    def open(self, key, *_):
+        QDesktopServices.openUrl(QUrl(f"https://arxiv.org/abs/{key}"))
+
+
 def guide_footer(raw, *, candidate=False):
     guides = linked_guides(raw)
     if not guides:
@@ -290,7 +374,7 @@ def guide_footer(raw, *, candidate=False):
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 2, 0, 2)
     layout.setSpacing(8)
-    layout.addWidget(glyph("book-open", ACCENT, 18), 0, _ALIGN.AlignTop)
+    layout.addWidget(glyph("book-open", MUTED, 18), 0, _ALIGN.AlignTop)
     if candidate:
         layout.addWidget(label("候选资料", 13, MUTED), 0, _ALIGN.AlignTop)
     links = label("", size=13, color=MUTED)
@@ -343,7 +427,11 @@ def reply_blocks(text, lookup=None, tasks=()):
             start, end = child.map
             raw = "\n".join(lines[start:end]).rstrip()
             component = None
-            if child.type == "table":
+            if child.type in ("bullet_list", "ordered_list"):
+                papers = [_paper(item) for item in child.children]
+                if all(papers):
+                    component = PaperList(papers)
+            elif child.type == "table":
                 if rows := table_rows(child):
                     component = AnswerTable(rows, tasks)
             elif child.type == "paragraph" and (footer := guide_footer(raw)):

@@ -2,7 +2,7 @@
 QFrame#noticePanel QPushButton#noticeOption {
     font-size:13px; color:$muted; padding:6px; border-radius:8px;
 }
-QFrame#noticePanel QPushButton#noticeOption:enabled:hover { color:$accent; background:$soft; }
+QFrame#noticePanel QPushButton#noticeOption:enabled:hover { color:$ink; background:$soft; }
 QFrame#noticePanel QPushButton#noticeOption:disabled { color:$control; }
 /* 同级列表按标题对齐。只有当前项显示标记操作，不改变所在行高度。 */
 QFrame#noticePanel QPushButton#noticeRow:hover,
@@ -12,9 +12,9 @@ QFrame#noticePanel QPushButton#noticeRow:focus {
 QFrame#noticePanel QPushButton#noticeRow:focus { border-color:$focus; }
 QFrame#noticePanel QPushButton#noticeRow:pressed { background:$selection; }
 QPushButton#noticeMark {
-    font-size:12px; color:$accent; padding:3px 5px; border-radius:6px;
+    font-size:12px; color:$muted; padding:3px 5px; border-radius:6px;
 }
 QPushButton#noticeMark:enabled:hover, QPushButton#noticeMark:focus {
-    color:$accent; background:$surface; border-color:$focus;
+    color:$ink; background:$surface; border-color:$focus;
 }
 QPushButton#noticeMark:enabled:pressed { background:$selection; }

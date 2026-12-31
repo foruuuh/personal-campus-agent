@@ -35,70 +35,91 @@ from PySide6.QtWidgets import (
 
 HERE = Path(__file__).parent / "assets"
 LIGHT = {
-    "ink": "#242125",
-    "canvas": "#faf9f9",
-    "rail": "#f6f3f4",
-    "scroll": "#d7cdd0",
-    "focus": "#b48194",
+    "ink": "#222225",
+    "canvas": "#fdfdfd",
+    "rail": "#f7f7f8",
+    "scroll": "#d4d4d8",
+    "focus": "#a9a9b0",
     "surface": "#ffffff",
-    "subtle": "#f3eeef",
+    "raised": "#ffffff",
+    "subtle": "#f3f3f5",
     "accent": "#913956",
     "hover": "#713148",
-    "soft": "#f2e8ec",
-    "selection": "#e8d8df",
-    "muted": "#6b5d63",
-    "placeholder": "#74666c",
-    "line": "#e5dde0",
-    "control": "#95858b",
-    "secondary": "#7a6d73",
+    "soft": "#efeff1",
+    "selection": "#e4e4e8",
+    "muted": "#66666d",
+    "placeholder": "#707077",
+    "line": "#e8e8eb",
+    "control": "#8f8f96",
+    "secondary": "#73737a",
     "warning": "#806044",
     "danger": "#984a36",
     "danger_hover": "#7a3829",
     "danger_surface": "#f6ede8",
     "favorite": "#80651e",
-    "guide": "#f3ecd9",
-    "shadow": "#3f2530",
-    "tip": "#49343e",
-    "tipText": "#fffafc",
+    "guide": "#f6f0e1",
+    "shadow": "#2a2a30",
+    "tip": "#3a3a40",
+    "tipText": "#fbfbfc",
     "reverse": "#3b6475",
     "success": "#337450",
     "fill": "#993854",
     "inverse": "#ffffff",
 }
 DARK = {
-    "ink": "#f0e9ec",
-    "canvas": "#19181a",
-    "rail": "#201e21",
-    "scroll": "#50474d",
-    "focus": "#ba7b90",
-    "surface": "#272529",
-    "subtle": "#322e33",
+    "ink": "#ececef",
+    "canvas": "#18181a",
+    "rail": "#1f1f22",
+    "scroll": "#4a4a50",
+    "focus": "#77777f",
+    "surface": "#242427",
+    "raised": "#4c4c53",
+    "subtle": "#2d2d31",
     "accent": "#f39ab6",
     "hover": "#aa4564",
-    "soft": "#442c37",
-    "selection": "#553543",
-    "muted": "#c4b6bc",
-    "placeholder": "#ac9ca2",
-    "line": "#40393e",
-    "control": "#8f8087",
-    "secondary": "#ac9fa5",
+    "soft": "#333338",
+    "selection": "#404046",
+    "muted": "#b9b9c0",
+    "placeholder": "#a3a3aa",
+    "line": "#39393e",
+    "control": "#85858c",
+    "secondary": "#a8a8af",
     "warning": "#efc589",
     "danger": "#f5a591",
     "danger_hover": "#b65443",
     "danger_surface": "#4a302d",
     "favorite": "#eac887",
     "guide": "#40352a",
-    "shadow": "#09070a",
-    "tip": "#573b49",
-    "tipText": "#fff4f8",
+    "shadow": "#08080a",
+    "tip": "#45454b",
+    "tipText": "#f7f7f9",
     "reverse": "#92cadd",
     "success": "#89d2a9",
     "fill": "#973c5a",
     "inverse": "#ffffff",
 }
+# 校园线稿自成一套暖色，界面改用中性灰后仍保留校徽的红。
+ART_LIGHT = {
+    "#913956": "#913956",
+    "#b48194": "#b48194",
+    "#e8d8df": "#e8d8df",
+    "#f2e8ec": "#f2e8ec",
+    "#f3ecd9": "#f3ecd9",
+    "#faf9f9": LIGHT["canvas"],
+    "#ffffff": LIGHT["surface"],
+}
+ART_DARK = {
+    "#913956": "#f39ab6",
+    "#b48194": "#ba7b90",
+    "#e8d8df": "#553543",
+    "#f2e8ec": "#442c37",
+    "#f3ecd9": "#40352a",
+    "#faf9f9": DARK["canvas"],
+    "#ffffff": DARK["surface"],
+}
 COLORS = LIGHT.copy()
 _ROLES = {
-    v: k for palette in (LIGHT, DARK) for k, v in palette.items() if k not in ("inverse", "fill")
+    v: k for palette in (LIGHT, DARK) for k, v in palette.items() if k not in ("inverse", "fill", "raised")
 }
 _ICONS = {}
 THEMES = {"system": "跟随系统", "light": "浅色", "dark": "深色"}
@@ -222,8 +243,8 @@ class CampusArt(QSvgWidget):
 
     def recolor(self):
         svg = (HERE / "welcome.svg").read_text(encoding="utf-8")
-        for role in ("accent", "focus", "selection", "soft", "guide", "canvas", "surface"):
-            svg = svg.replace(LIGHT[role], COLORS[role])
+        for source, shade in (ART_DARK if COLORS["ink"] == DARK["ink"] else ART_LIGHT).items():
+            svg = svg.replace(source, shade)
         self.load(QByteArray(svg.encode()))
         self.renderer().setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
 
@@ -261,7 +282,7 @@ ACCENT = COLORS["accent"]
 MUTED = COLORS["muted"]
 DANGER = COLORS["danger"]
 HEADER_HEIGHT = 64
-CHAT_FONT_PX = 14
+CHAT_FONT_PX = 15
 
 
 def shortcut(key: str) -> str:
@@ -277,7 +298,7 @@ def school_icon() -> QIcon:
     seal = reader.read()
     if seal.isNull():
         raise RuntimeError("无法读取深圳大学校徽")
-    # 圆形头像框，避免暖白聊天背景上露出标识说明页的白色四角。
+    # 圆形头像框，避免聊天背景上露出标识说明页的白色四角。
     frame = QPixmap(seal.size())
     frame.fill(Qt.GlobalColor.transparent)
     circle = QPainterPath()
@@ -338,7 +359,7 @@ def apply_theme(window: QWidget, mode="light"):
 
 
 def icon(name: str, color: str = MUTED):
-    active = COLORS["accent"] if _role(color) in ("muted", "ink") else tone(color)
+    active = COLORS["ink"] if _role(color) in ("muted", "ink") else tone(color)
     result = qta.icon(
         "ph." + name, color=tone(color), color_active=active, color_disabled=COLORS["control"]
     )

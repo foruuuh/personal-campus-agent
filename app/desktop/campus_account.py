@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from app.desktop.menus import LineEdit, Menu
 from app.desktop.school_verification import SchoolVerificationDialog
 from app.desktop.dialogs import Panel, fill_account_menu
-from app.desktop.theme import ACCENT, MUTED, CampusArt, glyph, icon, label, school_badge, tip_text
+from app.desktop.theme import MUTED, CampusArt, glyph, icon, label, school_badge, tip_text
 from app.services import CampusSystem, Credentials, SavedLogin, StorageError
 from app.services.auth import ACCOUNT_ENTRY, AuthState, CampusAuthError, SessionExpired, SiteOffline
 from app.services.accounts import credential_store_name
@@ -117,7 +117,7 @@ class LoginDialog(QDialog):
             row = QHBoxLayout(self.saved_card)
             row.setContentsMargins(14, 14, 10, 14)
             row.setSpacing(12)
-            row.addWidget(glyph("user-circle", ACCENT, 34))
+            row.addWidget(glyph("user-circle", MUTED, 34))
             row.addWidget(label(identity or "已保存的校园账号", role="itemTitle"), 1)
             self.other = QPushButton("手动输入", objectName="loginLink")
             self.other.clicked.connect(lambda: self.set_manual(True))
@@ -320,7 +320,7 @@ class CampusAccountController(QObject):
         self.message.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.message.setWordWrap(True)
         row.addWidget(self.message, 1)
-        self.dismiss_error = QPushButton(icon("x", ACCENT), "", objectName="flat")
+        self.dismiss_error = QPushButton(icon("x", MUTED), "", objectName="flat")
         self.dismiss_error.setAccessibleName("关闭账号提示")
         self.dismiss_error.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dismiss_error.setFixedSize(26, 26)

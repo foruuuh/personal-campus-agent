@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.desktop.booking_card import ask_booking, show_rules, show_orders
-from app.desktop.theme import ACCENT, HEADER_HEIGHT, MUTED, glyph, label, shortcut, tip_text
+from app.desktop.theme import HEADER_HEIGHT, INK, MUTED, glyph, label, shortcut, tip_text
 from app.desktop.widgets import button
 from app.services import CampusSystem, StorageError
 from app.services.auth import AuthKind, CampusAuthError
@@ -57,7 +57,7 @@ def fill(box, options, selected=None):
 
 def venue_header(venue):
     row = QHBoxLayout()
-    row.addWidget(glyph("map-pin", ACCENT, 18))
+    row.addWidget(glyph("map-pin", MUTED, 18))
     title = label(venue, 14, bold=True)
     title.setWordWrap(True)
     row.addWidget(title, 1)
@@ -168,7 +168,7 @@ class SportsPanel(QWidget):
                 size=21,
             )
         )
-        row.addWidget(glyph("basketball", ACCENT, 21))
+        row.addWidget(glyph("basketball", INK, 21))
         row.addWidget(label("体育场馆", role="pageTitle"))
         row.addStretch()
 
@@ -213,7 +213,7 @@ class SportsPanel(QWidget):
         center = QVBoxLayout(card)
         center.setContentsMargins(36, 30, 36, 30)
         center.setSpacing(10)
-        mark = glyph("basketball", ACCENT, 30)
+        mark = glyph("basketball", MUTED, 30)
         mark.setObjectName("serviceMark")
         mark.setFixedSize(54, 54)
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -265,7 +265,7 @@ class SportsPanel(QWidget):
         left.setSpacing(8)
         heading = QHBoxLayout()
         heading.setContentsMargins(7, 0, 7, 3)
-        heading.addWidget(glyph("clock", ACCENT, 17))
+        heading.addWidget(glyph("clock", MUTED, 17))
         heading.addWidget(label("当日时段", 14, bold=True))
         heading.addStretch()
         self.slot_count = label("", 12, role="counter")
@@ -596,7 +596,7 @@ class SportsPanel(QWidget):
         row = QHBoxLayout(card)
         row.setContentsMargins(16, 14, 16, 14)
         row.setSpacing(10)
-        row.addWidget(glyph("moon-stars", ACCENT, 20))
+        row.addWidget(glyph("moon-stars", MUTED, 20))
         title = label("当日场次已结束", 14, bold=True)
         title.setWordWrap(True)
         row.addWidget(title, 1)
@@ -614,7 +614,7 @@ class SportsPanel(QWidget):
                     "查询下一开放日的场次",
                     show_next_day,
                     role="trace",
-                    color=ACCENT,
+                    color=MUTED,
                 )
             )
         return card

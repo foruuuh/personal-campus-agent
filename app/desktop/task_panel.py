@@ -122,7 +122,7 @@ class TaskEditor(Panel):
     def toggle_notes(self, expanded):
         for field in (self.progress, self.dependency):
             self.notes_form.setRowVisible(field, expanded)
-        self.more_fields.setIcon(icon("caret-up" if expanded else "caret-down", ACCENT))
+        self.more_fields.setIcon(icon("caret-up" if expanded else "caret-down", MUTED))
         action = "收起" if expanded else "补充"
         title = action + "进展和前置事项"
         if not expanded and (self.progress.text() or self.dependency.text()):
@@ -302,7 +302,7 @@ class TaskPanel(Panel):
         self.edit = button(controls, "编辑待办", self.edit_task)
         self.edit.setIcon(icon("pencil-simple"))
         self.complete = button(controls, "标为完成", self.complete_task)
-        self.complete.setIcon(icon("check-circle", ACCENT))
+        self.complete.setIcon(icon("check-circle", MUTED))
         button(controls, "关闭", self.accept)
         self.body.addLayout(controls)
         self.table.currentCellChanged.connect(self.select_task)

@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from math import ceil
+from time import perf_counter
 
 from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -14,6 +15,7 @@ from PySide6.QtGui import (
     QTextCursor,
     QTextDocument,
     QTextFormat,
+    QTextListFormat,
 )
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
@@ -31,10 +33,11 @@ from PySide6.QtWidgets import (
 
 from app.desktop.menus import Menu, PlainEdit, TextBrowser, append_draft, selectable
 from app.desktop.overview import Welcome
-from app.desktop.activity import AVATAR_SIZE, BODY_INDENT, LiveActivity, assistant_header, fade
+from app.desktop.activity import LiveActivity, fade, reply_time
 from app.desktop.cards import ReceiptCard, result_cards, TaskToggle
 from app.desktop.choices import Followups
-from app.desktop.reply_blocks import NoticeCard, display_markdown, task_view
+from app.desktop.drafts import close_gaps, keep_breaks, segments, tidy
+from app.desktop.reply_blocks import NoticeCard, display_markdown, draft_table, task_view
 from app.services.contracts import GuidePreview, Result, SportsPreview
 from app.desktop.reply_blocks import AnswerTable, ToolDisclosure, guide_footer, reply_blocks
 from app.desktop.schedule import ScheduleCard, parse_schedule, scheduled_sport
@@ -115,7 +118,7 @@ class Suggestion(QPushButton):
     def configure(self, name, title, prompt):
         self.prompt = prompt
         self.setText("  " + title)
-        self.setIcon(icon(name, ACCENT))
+        self.setIcon(icon(name, MUTED))
         self.setAccessibleName(title)
         self.setToolTip(tip_text(prompt))
 
@@ -183,6 +186,13 @@ class Starters(QWidget):
             item.configure(*option)
 
 
+_BULLETS = (
+    QTextListFormat.Style.ListDisc,
+    QTextListFormat.Style.ListCircle,
+    QTextListFormat.Style.ListSquare,
+)
+
+
 class RichAnswer(TextBrowser):
     """只用 Qt 的文本排版，模型返回的链接与资源不能发起外部访问。"""
 
@@ -203,6 +213,28 @@ class RichAnswer(TextBrowser):
         self.document().documentLayout().documentSizeChanged.connect(self._resize)
         self.render(text)
 
+    def draft(self, text):
+        """输出途中就按最终样式排版，光标留在末尾，已有的选区不丢。"""
+        cursor = self.textCursor()
+        anchor, position = cursor.anchor(), cursor.position()
+        selected = cursor.hasSelection()
+        pulsing = self.pulse.isActive()
+        self.render(text)
+        self.streaming = True
+        if pulsing or getattr(self.window(), "motion", False):
+            self.pulse.start()
+        if selected:
+            end = self.document().characterCount() - 1
+            cursor = self.textCursor()
+            cursor.setPosition(min(anchor, end))
+            cursor.setPosition(min(position, end), QTextCursor.MoveMode.KeepAnchor)
+            self.setTextCursor(cursor)
+
+    def settle(self):
+        self.pulse.stop()
+        self.streaming = False
+        self.viewport().update()
+
     def breathe(self):
         self.phase = (self.phase + 1) % 20
         self.viewport().update()
@@ -212,9 +244,10 @@ class RichAnswer(TextBrowser):
         self.streaming = False
         self.panels = []
         self.inline_code = []
-        visible, marker = display_markdown(text)
+        self.links = []
+        visible, marker = display_markdown(close_gaps(text))
         self.document().setMarkdown(
-            visible,
+            keep_breaks(visible),
             QTextDocument.MarkdownFeature.MarkdownDialectGitHub
             | QTextDocument.MarkdownFeature.MarkdownNoHTML,
         )
@@ -237,6 +270,7 @@ class RichAnswer(TextBrowser):
             and first.count("**") == 2
         )
         previous = None
+        was_list = after_heading = False
         while block.isValid():
             cursor.setPosition(block.position())
             fmt = block.blockFormat()
@@ -244,9 +278,13 @@ class RichAnswer(TextBrowser):
             quote = fmt.intProperty(QTextFormat.Property.BlockQuoteLevel)
             panel = "code" if code else "quote" if quote else None
             fmt.setLineHeight(
-                124 if code else 132, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
+                122 if code else 126, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
             )
-            gap = 15 if fmt.headingLevel() else 4 if block.textList() else 8
+            # 段距要明显大于行距，列表项之间收紧，标题靠近自己的下文。
+            heading = fmt.headingLevel()
+            listed = bool(block.textList())
+            gap = 24 if heading else 6 if listed and was_list else 9 if after_heading else 14
+            was_list, after_heading = listed, bool(heading)
             if panel:
                 # 只记录块边界。窗口变宽或改变主题时按排版后的实际位置重画。
                 if previous == panel:
@@ -265,23 +303,32 @@ class RichAnswer(TextBrowser):
             fmt.setBottomMargin(0)
             cursor.setBlockFormat(fmt)
             # 控制大标题的字号，保留行内链接和强调格式。代码块使用平台自带的等宽字体。
-            if code or fmt.headingLevel() or (lead and block.position() == 0):
-                style = QTextCharFormat()
+            if code or heading or (lead and block.position() == 0):
                 if code:
+                    style = QTextCharFormat()
                     style.setFont(self._monospace())
+                    cursor.movePosition(
+                        QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
+                    )
+                    cursor.mergeCharFormat(style)
                 else:
-                    # Qt 自带的 Markdown 一级标题增幅过大，限制到两级。
-                    adjustment = {0: 1, 1: 2, 2: 1}.get(fmt.headingLevel(), 0)
-                    style.setProperty(QTextFormat.Property.FontSizeAdjustment, adjustment)
-                cursor.movePosition(
-                    QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
-                )
-                cursor.mergeCharFormat(style)
+                    # Qt 自带的标题字号跨度过大，只比正文略大，靠粗细和留白分层。
+                    self._resize_text(
+                        cursor, block, CHAT_FONT_PX + {0: 1, 1: 5, 2: 4, 3: 2}.get(heading, 0)
+                    )
+            if listed and block.textList().format().style() in _BULLETS:
+                # 圆点的大小取自段落字体，缩小后不会比文字还抢眼。
+                style = QTextCharFormat()
+                style.setProperty(QTextFormat.Property.FontPixelSize, CHAT_FONT_PX - 4)
+                cursor.setPosition(block.position())
+                cursor.setBlockCharFormat(style)
             if not code:
                 fragment = block.begin()
                 while not fragment.atEnd():
                     span = fragment.fragment()
-                    if span.charFormat().fontFixedPitch():
+                    if span.charFormat().isAnchor():
+                        self.links.append((span.position(), span.length()))
+                    elif span.charFormat().fontFixedPitch():
                         self.inline_code.append((span.position(), span.length()))
                     fragment += 1
             previous = panel
@@ -295,6 +342,21 @@ class RichAnswer(TextBrowser):
         cursor.endEditBlock()
 
     @staticmethod
+    def _resize_text(cursor, block, size):
+        """相对字号的优先级高于像素字号，要逐段去掉后再设置。"""
+        spans = []
+        fragment = block.begin()
+        while not fragment.atEnd():
+            spans.append(fragment.fragment())
+            fragment += 1
+        for position, length, style in [(s.position(), s.length(), s.charFormat()) for s in spans]:
+            style.clearProperty(QTextFormat.Property.FontSizeAdjustment)
+            style.setProperty(QTextFormat.Property.FontPixelSize, size)
+            cursor.setPosition(position)
+            cursor.setPosition(position + length, QTextCursor.MoveMode.KeepAnchor)
+            cursor.setCharFormat(style)
+
+    @staticmethod
     def _monospace():
         fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         fixed.setFamilies(["Menlo", "Cascadia Mono", "Consolas", fixed.family()])
@@ -302,11 +364,19 @@ class RichAnswer(TextBrowser):
         return fixed
 
     def recolor_code(self):
+        # Qt 的 Markdown 链接固定为纯蓝，且不随主题变化。
+        style = QTextCharFormat()
+        style.setForeground(QColor(COLORS["accent"]))
+        for start, length in self.links:
+            cursor = QTextCursor(self.document())
+            cursor.setPosition(start)
+            cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+            cursor.mergeCharFormat(style)
         if self.inline_code:
             style = QTextCharFormat()
             style.setFont(self._monospace())
             style.setBackground(QColor(COLORS["subtle"]))
-            style.setForeground(QColor(COLORS["accent"]))
+            style.setForeground(QColor(COLORS["ink"]))
             cursor = QTextCursor(self.document())
             for start, length in self.inline_code:
                 cursor.setPosition(start)
@@ -327,11 +397,13 @@ class RichAnswer(TextBrowser):
                     top = layout.blockBoundingRect(first).top() - 7
                     bottom = layout.blockBoundingRect(last).bottom() + 8
                     rect = QRectF(0, top, self.viewport().width(), bottom - top)
-                    painter.setBrush(QColor(COLORS["subtle" if kind == "code" else "soft"]))
-                    painter.drawRoundedRect(rect, 9, 9)
-                    if kind == "quote":
-                        painter.setBrush(QColor(COLORS["accent"]))
-                        painter.drawRoundedRect(QRectF(0, top + 5, 3, rect.height() - 10), 1, 1)
+                    if kind == "code":
+                        painter.setBrush(QColor(COLORS["subtle"]))
+                        painter.drawRoundedRect(rect, 9, 9)
+                    else:
+                        # 引用只画一条竖线，和代码块的底色区分开。
+                        painter.setBrush(QColor(COLORS["scroll"]))
+                        painter.drawRoundedRect(QRectF(0, top + 6, 3, rect.height() - 12), 1, 1)
         super().paintEvent(event)
         if self.streaming:
             # 光标不写入文档，选中或复制时不会混进正文。
@@ -343,7 +415,7 @@ class RichAnswer(TextBrowser):
                     1.0 - abs(10 - self.phase) * 0.055 if self.pulse.isActive() else 1.0
                 )
                 painter.fillRect(
-                    rect.x() + 1, rect.y() + 2, 2, rect.height() - 4, QColor(COLORS["accent"])
+                    rect.x() + 1, rect.y() + 2, 2, rect.height() - 4, QColor(COLORS["muted"])
                 )
 
     def _resize(self, size):
@@ -417,8 +489,9 @@ class ReplyRow(QWidget):
         self.lookup = lookup
         local = sender == "本机" or error
         self.box = QVBoxLayout(self)
-        align = 28 if local else BODY_INDENT
-        self.box.setContentsMargins(2, 0, 8, 0)
+        # 图标按钮自带 6px 内距，正文缩进相同距离，两者左缘对齐。
+        align = 28 if local else 6
+        self.box.setContentsMargins(0, 0, 0, 0)
         self.box.setSpacing(6)
         if local:
             head = QHBoxLayout()
@@ -428,11 +501,11 @@ class ReplyRow(QWidget):
             )
             head.addWidget(label(sender, CHAT_FONT_PX, MUTED, bold=True))
             head.addStretch()
+            self.box.addLayout(head)
         else:
-            head = assistant_header(sender, when, model)
-        self.box.addLayout(head)
+            self.setAccessibleName(sender)
         self.content = QVBoxLayout()
-        self.content.setSpacing(11)
+        self.content.setSpacing(14)
         self.content.setContentsMargins(align, 0, 0, 0)
         self.box.addLayout(self.content)
         self.historical = False
@@ -466,6 +539,8 @@ class ReplyRow(QWidget):
             if question:
                 action("pencil-simple", "重新编辑问题", self.reuse)
             action("share-network", "分享预览", lambda: self.window().share_text(self.text))
+            controls.addSpacing(4)
+            controls.addWidget(reply_time(when, model))
         # 操作条只包住图标，留白由外层布局负责，收起时保留相同高度。
         actions = QHBoxLayout()
         actions.setContentsMargins(align - 6, 0, 0, 0)
@@ -503,6 +578,12 @@ class ReplyRow(QWidget):
         else:
             self.body = RichAnswer("")
             self.content.addWidget(self.body)
+            # 输出途中的分段，第一段始终是 body。
+            self.source = ""
+            self.pieces = [("text", "", self.body)]
+            self.redraw = QTimer(self)
+            self.redraw.setSingleShot(True)
+            self.redraw.timeout.connect(self.draw_draft)
             if text:
                 self.finish(text)
 
@@ -598,20 +679,48 @@ class ReplyRow(QWidget):
         QTimer.singleShot(1400, self, restore)
 
     def append(self, delta: str):
-        if not self.body.streaming and getattr(self.window(), "motion", False):
-            self.body.pulse.start()
-        self.body.streaming = True
-        doc = self.body.document()
-        cursor = QTextCursor(doc)
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        block = cursor.block()
-        cursor.insertText(delta)
-        # Markdown 段落间的空行已经有段间距。只折叠空行的高度，保留原始换行符。
-        while block.isValid() and block != cursor.block():
-            if not block.text():
-                block.setVisible(False)
-                doc.markContentsDirty(block.position(), block.length())
-            block = block.next()
+        self.source += delta
+        if not self.redraw.isActive():
+            self.draw_draft()
+
+    def draw_draft(self):
+        """只重排有变化的分段。文字越长间隔越大，排版不会拖慢界面。"""
+        if self.source == getattr(self, "drawn", None):
+            return
+        started = perf_counter()
+        self.drawn = self.source
+        parts = segments(tidy(self.source))
+        if not parts or parts[0][0] != "text":
+            parts.insert(0, ("text", ""))
+        while len(self.pieces) > len(parts):
+            self._drop_piece()
+        for index, (kind, raw) in enumerate(parts):
+            last = index == len(parts) - 1
+            old = self.pieces[index] if index < len(self.pieces) else None
+            if old and old[0] == kind == "text":
+                view = old[2]
+                if old[1] != raw or (last and not view.streaming):
+                    view.draft(raw)
+                if not last:
+                    view.settle()
+            elif old and old[:2] == (kind, raw):
+                continue
+            else:
+                while len(self.pieces) > index:
+                    self._drop_piece()
+                view = draft_table(raw) if kind == "table" else RichAnswer("")
+                self.content.addWidget(view)
+                if kind == "text":
+                    view.draft(raw)
+            view.setVisible(bool(raw))
+            self.pieces[index:] = [(kind, raw, view), *self.pieces[index + 1 :]]
+        self.redraw.start(max(40, int((perf_counter() - started) * 4000)))
+
+    def _drop_piece(self):
+        view = self.pieces.pop()[2]
+        self.content.removeWidget(view)
+        view.hide()
+        view.deleteLater()
 
     def sync_steps(self):
         # 流式文字接替进度面板时就显示摘要，不必等到正文全部输出。
@@ -639,6 +748,9 @@ class ReplyRow(QWidget):
             parts = [plan.before, card, card.tail]
         else:
             parts = reply_blocks(text, self.lookup, tasks)
+        self.redraw.stop()
+        while len(self.pieces) > 1:
+            self._drop_piece()
         first = parts.pop(0) if isinstance(parts[0], str) else ""
         self.body.render(first)
         self.body.setVisible(bool(first.strip()))
@@ -682,7 +794,7 @@ class ReplyRow(QWidget):
         note.setContentsMargins(0, 6, 0, 0)
         note.setSpacing(11)
         note.addWidget(
-            glyph("barbell" if sport == "健身" else "basketball", ACCENT, 23),
+            glyph("barbell" if sport == "健身" else "basketball", MUTED, 23),
             0,
             Qt.AlignmentFlag.AlignTop,
         )
@@ -738,7 +850,7 @@ def question_row(text):
     # QSS 已设置气泡内距，关闭 QLabel 额外的自动缩进以保证换行测量准确。
     bubble.setIndent(0)
     width = max(bubble.fontMetrics().horizontalAdvance(s) for s in text.split("\n"))
-    max_width = 660
+    max_width = 560
     if bubble.minimumSizeHint().width() > max_width // 2:
         bubble = _LongQuestion(text)
     bubble.setMaximumWidth(min(max_width, width + 32))
@@ -746,7 +858,6 @@ def question_row(text):
     selectable(bubble)
     layout.addStretch(1)
     layout.addWidget(bubble, 6)
-    layout.addWidget(avatar("student", AVATAR_SIZE), 0, Qt.AlignmentFlag.AlignTop)
     return row
 
 
@@ -776,6 +887,7 @@ class ChatPage(QStackedWidget):
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.pinned = True
+        self.inset = 0
         content = QWidget()
         self.feed = QVBoxLayout(content)
         self.feed.setContentsMargins(9, 18, 12, 10)
@@ -784,7 +896,7 @@ class ChatPage(QStackedWidget):
         self.access_card = None
         self.day = None
         self.first_date = self.last_date = None
-        self.feed.setSpacing(18)
+        self.feed.setSpacing(22)
         self.activity = None
         self.latest = None
         self.steps = []
@@ -797,7 +909,7 @@ class ChatPage(QStackedWidget):
         self.scroll.setWidget(content)
         viewport = self.scroll.viewport()
         self.jump = QToolButton(viewport, objectName="jumpToLatest")
-        self.jump.setIcon(icon("arrow-down", ACCENT))
+        self.jump.setIcon(icon("arrow-down", MUTED))
         self.jump.setIconSize(QSize(20, 20))
         self.jump.setFixedSize(34, 34)
         self.jump.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -810,6 +922,14 @@ class ChatPage(QStackedWidget):
         bar.valueChanged.connect(self.track_scroll)
         bar.rangeChanged.connect(self.resize_feed)
         self.addWidget(self.scroll)
+
+    def fit(self, inset):
+        """正文收窄居中，滚动条仍留在内容区最右侧。"""
+        self.inset = inset
+        bar = self.scroll.verticalScrollBar()
+        # 滚动条出现时会占去一段宽度，从右边距里扣除，气泡仍与输入框对齐。
+        taken = bar.sizeHint().width() if bar.maximum() else 0
+        self.feed.setContentsMargins(max(3, inset - 3), 18, max(12, inset - taken), 10)
 
     def prepend(self, turns, more):
         self.setCurrentIndex(1)
@@ -875,6 +995,7 @@ class ChatPage(QStackedWidget):
 
     def resize_feed(self, minimum, maximum):
         # 只有本来就在末尾时才跟随，允许用户在生成期间往上阅读。
+        self.fit(self.inset)
         if self.pinned:
             self.scroll.verticalScrollBar().setValue(maximum)
         self._sync_jump()

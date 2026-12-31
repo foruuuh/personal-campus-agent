@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.desktop.theme import ACCENT, MUTED, glyph, label
+from app.desktop.theme import MUTED, glyph, label
 
 
 _KEYS = {
@@ -155,7 +155,7 @@ class SchoolVerificationDialog(QDialog):
         body.setContentsMargins(20, 16, 20, 16)
         body.setSpacing(14)
         head = QHBoxLayout()
-        head.addWidget(glyph("shield-check", ACCENT, 22))
+        head.addWidget(glyph("shield-check", MUTED, 22))
         head.addWidget(label(self.windowTitle(), role="pageTitle"))
         head.addStretch()
         head.addWidget(label("authserver.szu.edu.cn", 13, MUTED))

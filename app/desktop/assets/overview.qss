@@ -1,13 +1,13 @@
 QLabel#overviewGreeting { color:$ink; font-size:29px; font-weight:600; }
 QLabel#overviewDate { color:$muted; font-size:14px; }
-QFrame#todaySection { background:$surface; border:1px solid $line; border-radius:16px; }
+QFrame#todaySection { background:transparent; border:none; }
 QLabel#overviewTitle { font-size:15px; font-weight:600; }
 QPushButton#overviewLink { font-size:13px; color:$muted; padding:4px 7px; }
 QPushButton#overviewEntry { padding:0; border-radius:8px; }
-QPushButton#overviewEntry:hover, QPushButton#overviewLink:hover { background:$subtle; color:$accent; }
+QPushButton#overviewEntry:hover, QPushButton#overviewLink:hover { background:$subtle; color:$ink; }
 QPushButton#overviewEntry:focus, QPushButton#overviewLink:focus { border-color:$focus; }
 QPushButton#overviewEntry:pressed { background:$soft; }
-QLabel#tileMark { background:$subtle; border-radius:9px; }
+QLabel#tileMark { background:transparent; }
 QLabel#overviewItem { font-size:14px; color:$ink; }
 QLabel#overviewNote { font-size:12px; color:$muted; }
 QLabel#overviewNote[tone="late"] { color:$danger; background:$danger_surface; padding:2px 5px; border-radius:6px; }
@@ -16,9 +16,9 @@ QFrame#bookingCheck { background:$guide; border:1px solid $line; border-radius:1
 QPushButton#checkOrder { background:$surface; border:1px solid $line; font-size:13px; font-weight:500; padding:5px 10px; }
 QPushButton#checkOrder:hover, QPushButton#checkOrder:focus { border-color:$warning; color:$warning; }
 
-/* 侧栏用浅底分组，强调色留给选中项。 */
+/* 侧栏选中项用灰底加粗，强调色只留在图标上。 */
 QFrame#rail { background:$rail; }
-QFrame#rail QPushButton#nav:enabled:hover { background:$subtle; }
+QFrame#rail QPushButton#nav:enabled:hover { background:$soft; }
 QFrame#rail QPushButton#newChat {
     background:$surface; color:$ink; border:1px solid $line; font-weight:500;
 }
@@ -27,11 +27,11 @@ QFrame#rail QPushButton#newChat:disabled { color:$control; background:$rail; }
 QFrame#rail QLabel#shortcut { color:$secondary; background:transparent; }
 QPushButton#nav[nested="true"] { padding-left:33px; color:$muted; font-size:13px; min-height:31px; }
 QPushButton#nav[pinned="true"] { padding:0 7px; font-size:13px; min-height:31px; }
-QFrame#rail QPushButton#nav[active="true"] { background:$soft; border-color:transparent; color:$accent; }
+QFrame#rail QPushButton#nav[active="true"] { background:$selection; border-color:transparent; color:$ink; }
 QFrame#rail QLabel#counter, QFrame#rail QLabel#unread {
     color:$muted; background:$selection; font-size:12px; font-weight:500; border-radius:9px;
 }
 QListWidget#historyList { font-size:13px; }
 QListWidget#historyList::item { padding:7px; margin:1px 0; }
-QListWidget#historyList::item:enabled:hover { background:$surface; }
+QListWidget#historyList::item:enabled:hover { background:$soft; }
 QFrame#todayHeader { background:transparent; border:none; }

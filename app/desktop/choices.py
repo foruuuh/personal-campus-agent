@@ -4,7 +4,7 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QFrame, QPushButton, QSizePolicy
 
 from app.desktop.menus import append_draft
-from app.desktop.theme import ACCENT, icon, tip_text
+from app.desktop.theme import MUTED, icon, tip_text
 
 
 class Choices(QFrame):
@@ -19,7 +19,7 @@ class Choices(QFrame):
         button = QPushButton(text.replace("&", "&&"), self, objectName=role)
         button.setProperty("caption", text)
         if symbol:
-            button.setIcon(icon(symbol, ACCENT))
+            button.setIcon(icon(symbol, MUTED))
         button.setAccessibleName(detail or text)
         button.setToolTip(tip_text(detail or text))
         button.setCursor(Qt.CursorShape.PointingHandCursor)

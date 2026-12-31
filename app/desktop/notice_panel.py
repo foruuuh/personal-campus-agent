@@ -211,7 +211,7 @@ class NoticePanel(QFrame):
         layout.setSpacing(8)
         header = QHBoxLayout()
         header.setSpacing(5)
-        header.addWidget(glyph("bell", ACCENT, 21))
+        header.addWidget(glyph("bell", INK, 21))
         header.addWidget(label("公文通", role="pageTitle"))
         header.addStretch()
         self.account_btn = button(
@@ -237,7 +237,7 @@ class NoticePanel(QFrame):
         self.close_button = button("x", "", "收起公文通", self.dismissed, color=MUTED, size=17)
         header.addWidget(self.close_button)
         layout.addLayout(header)
-        self.message = label("", 13, ACCENT)
+        self.message = label("", 13, MUTED)
         self.message.setWordWrap(True)
         self.message.hide()
         layout.addWidget(self.message)
@@ -265,7 +265,7 @@ class NoticePanel(QFrame):
             "增量同步六个栏目",
             self.sync,
             role="subtle",
-            color=ACCENT,
+            color=MUTED,
             size=16,
         )
         top.addWidget(self.sync_btn)
@@ -324,7 +324,7 @@ class NoticePanel(QFrame):
         empty.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         empty.setSpacing(10)
         center = Qt.AlignmentFlag.AlignHCenter
-        self.blank_icon = glyph("tray", ACCENT, 30)
+        self.blank_icon = glyph("tray", MUTED, 30)
         self.blank_icon.setFixedSize(54, 54)
         self.blank_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.blank_icon.setObjectName("serviceMark")
@@ -363,7 +363,7 @@ class NoticePanel(QFrame):
             "定时同步与消息提醒",
             self.settings,
             role="subtle",
-            color=ACCENT,
+            color=MUTED,
             size=15,
         )
         footer.addWidget(self.settings_btn)
@@ -391,7 +391,7 @@ class NoticePanel(QFrame):
             "返回公文列表",
             self.return_to_list,
             role="subtle",
-            color=ACCENT,
+            color=MUTED,
             size=16,
         )
         nav.addWidget(self.back)
@@ -402,7 +402,7 @@ class NoticePanel(QFrame):
             "切换阅读状态",
             self.toggle_current,
             role="subtle",
-            color=ACCENT,
+            color=MUTED,
             size=16,
         )
         nav.addWidget(self.toggle)
@@ -423,7 +423,7 @@ class NoticePanel(QFrame):
                 "用系统浏览器访问学校原文，可能需要重新登录",
                 self.original,
                 role="subtle",
-                color=ACCENT,
+                color=MUTED,
                 size=16,
             )
         )
@@ -435,7 +435,7 @@ class NoticePanel(QFrame):
                 "从公文通重新获取正文",
                 self.refresh_detail,
                 role="subtle",
-                color=ACCENT,
+                color=MUTED,
                 size=16,
             )
         )
@@ -470,7 +470,7 @@ class NoticePanel(QFrame):
     def notify(self, message="", *, error=False):
         tint(
             self.message,
-            DANGER if error else ACCENT,
+            DANGER if error else MUTED,
             "danger_surface" if error else "soft",
             "border-radius:8px; padding:6px 9px;",
         )
@@ -644,7 +644,7 @@ class NoticePanel(QFrame):
         text = "标为未读" if read else "标为已读"
         self.toggle.setText("  " + text)
         self.toggle.setAccessibleName(text)
-        self.toggle.setIcon(icon("envelope" if read else "envelope-open", ACCENT))
+        self.toggle.setIcon(icon("envelope" if read else "envelope-open", MUTED))
 
     def toggle_current(self):
         self.mark(self.current.notice_id, not self.is_read)
@@ -768,7 +768,7 @@ class NoticePanel(QFrame):
         if not connecting and self.inbox.paused:
             summary = "连接已暂停 · 仅显示本地公文"
         self.summary.setText(summary)
-        for control, color in ((self.login, "white"), (self.sync_btn, ACCENT)):
+        for control, color in ((self.login, "white"), (self.sync_btn, MUTED)):
             if control.property("symbol") != symbol:
                 control.setProperty("symbol", symbol)
                 control.setIcon(icon(symbol, color))

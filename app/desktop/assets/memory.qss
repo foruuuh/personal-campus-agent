@@ -1,12 +1,12 @@
 QFrame#memoryShelf { background:$surface; border-left:1px solid $line; }
-QFrame#memoryHeader { background:$surface; border-bottom:1px solid $line; }
+QFrame#memoryHeader { background:$surface; border:none; }
 QLabel#memoryTitle { color:$ink; font-size:16px; font-weight:600; }
 QFrame#memoryTabs { background:$subtle; border-radius:10px; }
 QPushButton#memoryTab {
     padding:5px 0; font-size:13px; color:$muted; border:1px solid transparent; border-radius:8px;
 }
-QPushButton#memoryTab:hover { color:$accent; background:$soft; }
-QPushButton#memoryTab:checked { color:$ink; background:$surface; font-weight:600; }
+QPushButton#memoryTab:hover { color:$ink; background:$soft; }
+QPushButton#memoryTab:checked { color:$ink; background:$raised; font-weight:600; }
 QPushButton#memoryTab:focus { border-color:$focus; }
 QFrame#memoryProposal { background:$surface; border:1px solid $line; border-radius:12px; }
 QLabel#memoryMeta { color:$muted; }
@@ -15,5 +15,5 @@ QLabel#memoryProposedText { color:$muted; padding:2px 0; }
 QFrame#memoryProposal QPushButton#primary { min-height:30px; font-size:13px; padding:0 12px; }
 QPushButton#memoryAction, QPushButton#memoryManage { color:$muted; font-size:13px; }
 QPushButton#memoryAction:enabled:hover, QPushButton#memoryManage:enabled:hover {
-    color:$accent; background:$soft;
+    color:$ink; background:$soft;
 }

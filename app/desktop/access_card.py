@@ -3,7 +3,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QVBoxLayout
 
-from app.desktop.theme import ACCENT, MUTED, glyph, label
+from app.desktop.theme import MUTED, glyph, label
 from app.services import CampusSystem
 
 
@@ -20,7 +20,7 @@ class AccessCard(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(16, 12, 16, 12)
         row.setSpacing(12)
-        row.addWidget(glyph("graduation-cap", ACCENT, 20))
+        row.addWidget(glyph("graduation-cap", MUTED, 20))
         info = QVBoxLayout()
         info.addWidget(label(" · ".join(names[s] for s in result.access), 14, bold=True))
         note = "登录后只继续本次查询，其他对话保留在原工作区。"

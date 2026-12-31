@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QTextBrowser,
 )
 
-from app.desktop.theme import ACCENT, DANGER, MUTED, icon
+from app.desktop.theme import DANGER, MUTED, icon
 
 
 _EDIT_ITEMS = {
@@ -48,7 +48,7 @@ class Menu(QMenu):
         group = Menu(self)
         group.setTitle(title.replace("&", "&&"))
         self.addMenu(group)
-        _decorate(group.menuAction(), "folder", ACCENT)
+        _decorate(group.menuAction(), "folder", MUTED)
         return group
 
     def open_at(self, pos):

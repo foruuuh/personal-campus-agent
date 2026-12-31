@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.desktop.menus import Menu, PlainEdit
-from app.desktop.theme import ACCENT, MUTED, THEMES, glyph, icon, label
+from app.desktop.theme import INK, MUTED, THEMES, glyph, icon, label
 from app.services import CampusSystem, StorageError
 
 
@@ -79,7 +79,7 @@ class RecordTable(QTableWidget):
         placeholder.setSpacing(9)
         placeholder.setContentsMargins(0, 2, 0, 2)
         placeholder.addStretch()
-        placeholder.addWidget(glyph(symbol, ACCENT, 29), 0, Qt.AlignmentFlag.AlignHCenter)
+        placeholder.addWidget(glyph(symbol, MUTED, 29), 0, Qt.AlignmentFlag.AlignHCenter)
         self.placeholder = label(empty, 14, MUTED)
         placeholder.addWidget(self.placeholder, 0, Qt.AlignmentFlag.AlignHCenter)
         placeholder.addStretch()
@@ -137,15 +137,23 @@ class Panel(QDialog):
         self.body.setSpacing(13)
         heading = QHBoxLayout()
         self.top = heading
-        heading.setSpacing(10)
-        badge = glyph(symbol, ACCENT, 22)
-        badge.setFixedSize(40, 40)
+        heading.setSpacing(9)
+        badge = glyph(symbol, INK, 22)
+        badge.setFixedSize(24, 34)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         badge.setObjectName("softMark")
         heading.addWidget(badge)
         heading.addWidget(label(title, role="pageTitle"))
         heading.addStretch()
         self.body.addLayout(heading)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # 固定的最小宽度会盖过布局算出的尺寸，较宽的内容和折行文字需要补足。
+        need = self.body.minimumSize()
+        width = max(self.width(), min(need.width(), self.maximumWidth()))
+        height = max(need.height(), self.body.minimumHeightForWidth(width))
+        self.resize(width, max(self.height(), height))
 
     def info(self, text):
         caption = label(text, 13, MUTED)

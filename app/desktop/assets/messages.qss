@@ -1,7 +1,7 @@
 /* 对话记录 */
 QLabel#question, QTextBrowser#question {
-    background:$soft; color:$ink; font-size:$chatFont; padding:10px 15px;
-    border-radius:15px; border-top-right-radius:5px;
+    background:$subtle; color:$ink; font-size:$chatFont; padding:10px 15px;
+    border-radius:16px;
 }
 QFrame#replyActions { background:transparent; border:none; }
 QToolButton#replyAction { background:transparent; border:1px solid transparent; border-radius:8px; padding:0; }
@@ -16,16 +16,15 @@ QToolButton#replyAction:focus, QToolButton#jumpToLatest:focus { border:1px solid
 
 /* 对话中的工具进度和收起后的操作摘要 */
 QPushButton#toolSummary, QPushButton#toolSummary[running="true"] {
-    color:$muted; background:$subtle; font-size:12px; padding:2px 24px 2px 8px;
+    color:$muted; background:transparent; font-size:13px; padding:2px 24px 2px 0;
     border-radius:9px; min-height:20px; text-align:left;
 }
-QPushButton#toolSummary[running="true"] { color:$accent; background:$soft; font-weight:600; }
-QPushButton#toolSummary:enabled:hover, QPushButton#toolSummary:checked {
-    background:$soft; color:$accent;
+QPushButton#toolSummary[running="true"] { color:$ink; font-weight:500; }
+QPushButton#toolSummary:enabled:hover {
+    background:transparent; color:$ink;
 }
-QPushButton#toolSummary:pressed { background:$selection; }
-QPushButton#moreQueries { color:$accent; font-size:12px; padding:3px 6px; }
-QFrame#toolDetail { background:$rail; border-radius:11px; border:1px solid $line; }
+QPushButton#moreQueries { color:$muted; font-size:12px; padding:3px 6px; }
+QFrame#toolDetail { background:$rail; border-radius:11px; border:none; }
 QFrame#stepLine { background:$line; min-width:1px; max-width:1px; }
 QLabel#toolSteps { color:$secondary; padding:6px 0 0 27px; border-top:1px solid $line; }
 
@@ -33,5 +32,7 @@ QLabel#toolSteps { color:$secondary; padding:6px 0 0 27px; border-top:1px solid 
 QFrame#answerTable, QFrame#noticeSource { background:$surface; border:1px solid $line; border-radius:12px; }
 QFrame#answerHeader { background:$subtle; border-top-left-radius:11px; border-top-right-radius:11px; }
 QLabel#priorityHigh, QLabel#priorityMedium, QLabel#priorityLow { border-radius:7px; padding:2px 8px; }
-QPushButton#sourceLink { color:$accent; background:$soft; padding:5px 8px; font-size:13px; font-weight:600; }
+QPushButton#sourceLink { color:$ink; background:$subtle; padding:5px 9px; font-size:13px; font-weight:500; }
 QPushButton#sourceLink:enabled:hover { background:$selection; }
+QPushButton#paperLink { color:$muted; font-size:13px; padding:2px 6px; }
+QPushButton#paperLink:enabled:hover { color:$ink; background:$subtle; }

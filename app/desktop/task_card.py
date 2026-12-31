@@ -17,7 +17,17 @@ from PySide6.QtWidgets import (
 
 from app.desktop.menus import LineEdit, Menu, use_step_menu
 from app.desktop.dialogs import Panel
-from app.desktop.theme import ACCENT, DANGER, MUTED, glyph, icon, label, style_calendar, tip_text
+from app.desktop.theme import (
+    ACCENT,
+    DANGER,
+    INK,
+    MUTED,
+    glyph,
+    icon,
+    label,
+    style_calendar,
+    tip_text,
+)
 from app.desktop.widgets import button
 from app.services.contracts import PRIORITY, PausedTasks, TaskDraft, TaskEdit, TaskReview, title_key
 
@@ -221,7 +231,7 @@ class TaskCard(QFrame):
         top = QHBoxLayout(head)
         top.setContentsMargins(17, 12, 17, 12)
         top.setSpacing(9)
-        top.addWidget(glyph("clipboard-text", ACCENT, 21))
+        top.addWidget(glyph("clipboard-text", INK, 21))
         top.addWidget(label(f"待确认待办 · {len(review.drafts)} 项", 16, bold=True))
         top.addStretch()
         tag = label("待你确认", 13, bold=True, role="badge")

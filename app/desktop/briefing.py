@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from app.desktop.briefing_panel import BriefingPanel, BriefingSettings
 from app.desktop.portrait_panel import PortraitPanel
-from app.desktop.widgets import ACCENT, button
+from app.desktop.widgets import MUTED, button
 from app.services import StorageError
 
 
@@ -23,7 +23,7 @@ class BriefingController:
             "打开每日简报",
             self.open,
             role="noticeAlert",
-            color=ACCENT,
+            color=MUTED,
             size=17,
         )
         self.banner.hide()

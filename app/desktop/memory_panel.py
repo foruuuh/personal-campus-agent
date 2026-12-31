@@ -17,7 +17,7 @@ from app.desktop.menus import LineEdit, PlainEdit
 from app.desktop.portrait_panel import PortraitPanel
 from app.desktop.records_panel import RecordsPanel
 from app.desktop.rows import Row, install_rows
-from app.desktop.theme import ACCENT, MUTED, icon, label, tip_text
+from app.desktop.theme import MUTED, icon, label, tip_text
 from app.services.contracts import EDUCATION_LABELS, LABELS, SharePolicy, StaleClaim, StorageError
 
 ORIGINS = {
@@ -141,7 +141,7 @@ class MemoryPanel(Panel):
             self.settings.setIcon(icon("sliders-horizontal"))
             self.about = button(self.top, "关于我", self.show_portrait)
             self.about.setObjectName("portraitLink")
-            self.about.setIcon(icon("user-circle", ACCENT))
+            self.about.setIcon(icon("user-circle", MUTED))
             self.about.setToolTip("查看和管理个人画像")
         navigation = QHBoxLayout()
         navigation.addWidget(label("资料与学习偏好", role="itemTitle"))

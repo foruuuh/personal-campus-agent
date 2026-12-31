@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 from app.desktop.menus import selectable
 from app.desktop.choices import Choices
 from app.desktop.activity import FAILED, NAMES, SPORTS_AVAILABILITY, STATUS, fade
-from app.desktop.theme import ACCENT, CHAT_FONT_PX, MUTED, glyph, icon, label
+from app.desktop.theme import ACCENT, CHAT_FONT_PX, INK, MUTED, glyph, icon, label
 from app.services import StorageError
 from app.services.contracts import (
     CAMPUSES,
@@ -29,14 +29,14 @@ from app.services.sports import SportsQuery
 def action(name, title, run, *, primary=False):
     item = QPushButton(title, objectName="cardAction" if primary else "cardLink")
     if name:
-        item.setIcon(icon(name, "white" if primary else ACCENT))
+        item.setIcon(icon(name, "white" if primary else MUTED))
     item.clicked.connect(run)
     item.setCursor(Qt.CursorShape.PointingHandCursor)
     return item
 
 
 def caption(text, *, bold=False):
-    item = label(text, 14 if bold else 13, color=ACCENT if bold else MUTED, bold=bold)
+    item = label(text, 14 if bold else 13, color=INK if bold else MUTED, bold=bold)
     item.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     item.setWordWrap(True)
     return item
@@ -50,8 +50,8 @@ class Card(QFrame):
         self.column.setSpacing(10)
         self.head = QHBoxLayout()
         self.head.setSpacing(10)
-        badge = glyph(symbol, ACCENT, 20)
-        badge.setFixedSize(33, 33)
+        badge = glyph(symbol, MUTED, 20)
+        badge.setFixedSize(20, 28)
         badge.setObjectName("softMark")
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.head.addWidget(badge)
@@ -426,7 +426,7 @@ class ShuttleCard(Card):
             row.addWidget(label(name, 14, bold=True))
             row.addWidget(caption("下一站  " + stop if stop else "下一站未公布"), 1)
             if preview.origin and distance != "—":
-                row.addWidget(label("距上车站 " + distance, 13, ACCENT))
+                row.addWidget(label("距上车站 " + distance, 13, INK))
             self.column.addLayout(row)
         if not preview.vehicles:
             self.column.addWidget(caption("暂时没有匹配的车辆定位"))

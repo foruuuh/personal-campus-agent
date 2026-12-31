@@ -52,13 +52,13 @@ class Entry(QPushButton):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.setMinimumHeight(46)
         row = QHBoxLayout(self)
-        row.setContentsMargins(7, 1, 7, 1)
+        row.setContentsMargins(3, 1, 3, 1)
         row.setSpacing(9)
         mark = glyph(symbol, MUTED if service else "control", 18)
         if service:
             mark.setObjectName("tileMark")
             mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            mark.setFixedSize(30, 30)
+            mark.setFixedSize(20, 30)
         row.addWidget(mark)
         body = QVBoxLayout()
         body.setSpacing(0)
@@ -102,9 +102,9 @@ class Section(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.column = QVBoxLayout(self)
         self.column.setSpacing(1)
-        self.column.setContentsMargins(10, 8, 10, 8)
+        self.column.setContentsMargins(0, 8, 0, 8)
         head = QHBoxLayout()
-        head.setContentsMargins(7, 0, 0, 0)
+        head.setContentsMargins(2, 0, 0, 4)
         head.addWidget(label(title, role="overviewTitle"))
         head.addStretch()
         self.link = link = QPushButton(action, objectName="overviewLink")
@@ -117,6 +117,7 @@ class Section(QFrame):
     def add_row(self, symbol, callback, *, service=False):
         item = Entry(symbol, service=service)
         item.divider = QFrame(objectName="line")
+        item.divider.setVisible(not self.rows)
         self.column.addWidget(item.divider)
         item.clicked.connect(lambda: callback(item.key))
         self.column.addWidget(item, 1)
@@ -147,7 +148,7 @@ class Dashboard(QWidget):
         column.addWidget(self.pending)
         self.pending.hide()
         line = QHBoxLayout()
-        line.setSpacing(16)
+        line.setSpacing(36)
         self.tasks = Section("待办", "查看全部", lambda: self.window().show_tasks())
         self.tasks.values = ()
         for _ in range(3):
@@ -200,7 +201,7 @@ class Dashboard(QWidget):
         self.empty.setVisible(not data.tasks)
         for i, row in enumerate(self.tasks.rows):
             show = i < len(data.tasks)
-            row.divider.setVisible(show)
+            row.divider.setVisible(show and not i)
             row.setVisible(show)
             if show:
                 task = data.tasks[i]

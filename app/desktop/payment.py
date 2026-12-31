@@ -4,7 +4,7 @@ from PySide6.QtCore import QTimer, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QPushButton, QVBoxLayout, QStackedLayout
 
-from app.desktop.theme import ACCENT, MUTED, glyph, label
+from app.desktop.theme import MUTED, glyph, label
 from app.services.auth import CampusAuthError
 from app.services.contracts import PAID, UNPAID, PaymentPage, ORDERS_URL
 from app.services.sports import SportsError
@@ -29,7 +29,7 @@ class PaymentDialog(QDialog):
         self.body.setContentsMargins(18, 16, 18, 16)
         self.body.setSpacing(12)
         head = QHBoxLayout()
-        head.addWidget(glyph("credit-card", ACCENT, 22))
+        head.addWidget(glyph("credit-card", MUTED, 22))
         head.addWidget(label("校方支付", role="pageTitle"))
         head.addStretch()
         self.state = label("正在核对订单…", 13, bold=True, role="badge")
@@ -43,7 +43,7 @@ class PaymentDialog(QDialog):
         center.setContentsMargins(24, 24, 24, 24)
         center.setSpacing(14)
         center.addStretch()
-        mark = glyph("credit-card", ACCENT, 30)
+        mark = glyph("credit-card", MUTED, 30)
         mark.setFixedSize(54, 54)
         mark.setObjectName("softMark")
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from app.desktop.dialogs import Panel, button
 from app.desktop.menus import use_step_menu
-from app.desktop.theme import ACCENT, MUTED, glyph, icon, label
+from app.desktop.theme import MUTED, glyph, icon, label
 
 
 class BriefingSettings(Panel):
@@ -82,7 +82,7 @@ class BriefingEntry(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         item = entry.item
         symbol, kind, tone = {
-            "task": ("calendar-check", "待办", ACCENT),
+            "task": ("calendar-check", "待办", MUTED),
             "notice": ("bell", "公文通", "reverse"),
             "goal": ("target", "个人目标", "success"),
         }[item.kind]
@@ -178,7 +178,7 @@ class BriefingPanel(Panel):
         rows.setSpacing(10)
         if not digest.entries:
             rows.addStretch()
-            mark = glyph("sun-horizon", ACCENT, 26)
+            mark = glyph("sun-horizon", MUTED, 26)
             mark.setFixedSize(52, 52)
             mark.setObjectName("emptyMark")
             mark.setAlignment(Qt.AlignmentFlag.AlignCenter)

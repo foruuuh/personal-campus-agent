@@ -14,19 +14,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.desktop.menus import selectable
-from app.desktop.theme import (
-    ACCENT,
-    CHAT_FONT_PX,
-    COLORS,
-    DANGER,
-    MUTED,
-    glyph,
-    icon,
-    label,
-    school_badge,
-    tip_text,
-)
+from app.desktop.theme import COLORS, DANGER, INK, MUTED, glyph, icon, label, tip_text
+from app.mcp.tools import server_of
 from app.services.contracts import GuidePreview, ShuttlePreview, SportsPreview, TaskPreview
 
 NAMES = {
@@ -63,7 +52,23 @@ NAMES = {
     "get_notice_detail": "读取公文正文",
     "sync_szu_notices": "同步公文通",
     "mark_notice_read": "更新公文已读状态",
+    "mcp_arxiv_search_papers": "在 arXiv 查找论文",
+    "mcp_arxiv_get_abstract": "阅读论文摘要",
+    "mcp_arxiv_download_paper": "获取论文全文",
+    "mcp_arxiv_get_paper_outline": "查看论文目录",
+    "mcp_arxiv_read_paper_section": "阅读论文章节",
 }
+
+
+def tool_title(name: str) -> str:
+    """样例里的外部工具有固定说法，其他由配置决定，只说明在用哪个服务。"""
+    if name in NAMES:
+        return NAMES[name]
+    if server := server_of(name):
+        return f"查询外部服务 {server}"
+    return "调用工具"
+
+
 OK = {
     "ok",
     "empty",
@@ -112,24 +117,14 @@ SPORTS_AVAILABILITY = {
     "unchecked": "已查时段",
 }
 
-AVATAR_SIZE = 32
-HEADER_SPACING = 10
-BODY_INDENT = AVATAR_SIZE + HEADER_SPACING
 
-
-def assistant_header(sender="校园助手", when=None, model=None):
-    """等待、流式输出及最终回答共用一份署名布局，切换时正文保持左对齐。"""
-    row = QHBoxLayout()
-    row.setSpacing(HEADER_SPACING)
-    row.addWidget(school_badge(AVATAR_SIZE))
-    row.addWidget(label(sender, CHAT_FONT_PX, bold=True))
+def reply_time(when=None, model=None):
+    """回复不再逐条署名。时间和模型放在操作条末尾，需要时才看。"""
     stamp = when or datetime.now()
     info = label(stamp.strftime("%H:%M"), 12, "secondary")
     details = stamp.strftime("%Y-%m-%d %H:%M")
     info.setToolTip(tip_text(f"{details}  ·  {model}" if model else details))
-    row.addWidget(info)
-    row.addStretch()
-    return row
+    return info
 
 
 def fade(widget):
@@ -144,6 +139,12 @@ def fade(widget):
     animation.setEasingCurve(QEasingCurve.Type.OutCubic)
     animation.finished.connect(lambda: widget.setGraphicsEffect(None))
     animation.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+
+
+def _found_papers(step):
+    if step.tool == "mcp_arxiv_search_papers" and step.status == "ok" and step.item_count:
+        return f"在 arXiv 找到 {step.item_count} 篇论文"
+    return ""
 
 
 def summary(events):
@@ -200,6 +201,9 @@ def summary(events):
     if len(events) == 1 and events[0].status == "cancelled":
         return "操作已取消", "minus-circle"
     if all(e.status in OK for e in events):
+        titles = list(dict.fromkeys(_found_papers(e) or tool_title(e.tool) for e in events))
+        if len(titles) <= 2 and all(e.status == "ok" for e in events):
+            return "，".join(titles), "check-circle"
         return f"已完成 {len(events)} 项操作", "check-circle"
     return f"工具记录 · {len(events)} 次调用", "activity"
 
@@ -334,7 +338,7 @@ def timeline(events, running=None):
                 if step.status in FAILED
                 else "minus-circle"
             )
-            color = DANGER if step.status in FAILED else ACCENT if step.status in OK else MUTED
+            color = DANGER if step.status in FAILED else MUTED
             marker = glyph(symbol, color, 18)
         track.addWidget(marker)
         if index + 1 < len(items):
@@ -352,9 +356,11 @@ def timeline(events, running=None):
         if queries:
             _guide_rows(words, queries)
             continue
-        title = NAMES.get(step.tool, "调用工具")
+        title = tool_title(step.tool)
         if active:
             text = f"正在{title}…"
+        elif found := _found_papers(step):
+            text = found
         elif step.tool == "search_szu_notices" and step.status == "empty":
             text = "本地公文通 · 本次没有匹配项"
         elif (
@@ -385,7 +391,7 @@ def timeline(events, running=None):
         caption = label(
             text + ("  ·  缓存" if step.cached else ""),
             13,
-            ACCENT if active else COLORS["ink"],
+            INK,
             bold=active,
         )
         caption.setToolTip(title)
@@ -398,7 +404,7 @@ def timeline(events, running=None):
             layout = QHBoxLayout(tile)
             layout.setContentsMargins(14, 10, 14, 10)
             layout.addWidget(
-                glyph("barbell" if "健身" in preview.sport else "basketball", ACCENT, 23)
+                glyph("barbell" if "健身" in preview.sport else "basketball", MUTED, 23)
             )
             layout.addSpacing(6)
             block = QVBoxLayout()
@@ -413,7 +419,7 @@ def timeline(events, running=None):
             )
             block.addWidget(label(meta, 13, MUTED))
             layout.addLayout(block, 1)
-            layout.addWidget(glyph("dots-three-bold", ACCENT, 20))
+            layout.addWidget(glyph("dots-three-bold", MUTED, 20))
             tile_row = QHBoxLayout()
             tile_row.addWidget(tile, 1)
             tile_row.addStretch()
@@ -458,7 +464,7 @@ class ToolDisclosure(QWidget):
         stack.setSpacing(6)
         title, symbol = ("正在处理", "activity") if running else summary(events)
         color = (
-            DANGER if symbol == "warning-circle" else MUTED if symbol == "minus-circle" else ACCENT
+            DANGER if symbol == "warning-circle" else MUTED
         )
         toggle = QPushButton(icon(symbol, color), " " + title, objectName="toolSummary")
         toggle.setProperty("running", bool(running))
@@ -479,19 +485,6 @@ class ToolDisclosure(QWidget):
         inner.setContentsMargins(10, 9, 10, 9)
         inner.setSpacing(8)
         inner.addWidget(timeline(events, running))
-        if not running and not live and not any(e.tool == "search_campus_guides" for e in events):
-            # 不重复铺满相同的调试行，工具顺序和缓存状态仍可核对。
-            rows = (f"{e.tool} · {e.status}" + (" · 缓存" if e.cached else "") for e in events)
-            lines = []
-            for text, group in groupby(rows):
-                count = sum(1 for _ in group)
-                lines.append(text if count == 1 else f"{text} × {count}")
-            trace = label("\n".join(lines), 12, role="toolSteps")
-            trace.setWordWrap(True)
-            selectable(trace)
-            trace.hide()
-            toggle.toggled.connect(trace.setVisible)
-            inner.addWidget(trace)
         stack.addWidget(detail)
         detail.hide()
 
@@ -511,17 +504,16 @@ class LiveActivity(QWidget):
     def __init__(self):
         super().__init__()
         self.column = QVBoxLayout(self)
-        self.column.setContentsMargins(2, 0, 8, 0)
+        self.column.setContentsMargins(6, 0, 0, 0)
         self.column.setSpacing(6)
-        self.column.addLayout(assistant_header())
         self.panel = None
         self.candidate = None
         self.waiting = QWidget()
         row = QHBoxLayout(self.waiting)
-        row.setContentsMargins(BODY_INDENT, 3, 0, 0)
+        row.setContentsMargins(0, 3, 0, 0)
         row.setSpacing(8)
         row.addWidget(Spinner(self.waiting))
-        self.phase = label("", 13, ACCENT)
+        self.phase = label("", 13, MUTED)
         row.addWidget(self.phase)
         self.elapsed = label("", 13, MUTED)
         row.addWidget(self.elapsed)
@@ -552,8 +544,8 @@ class LiveActivity(QWidget):
             self.candidate.deleteLater()
         self.candidate = footer
         if footer:
-            footer.layout().setContentsMargins(BODY_INDENT, 2, 0, 2)
-            self.column.insertWidget(2, footer)
+            footer.layout().setContentsMargins(0, 2, 0, 2)
+            self.column.insertWidget(1 if self.panel else 0, footer)
 
     def display(self, steps, running):
         expanded = True
@@ -563,8 +555,8 @@ class LiveActivity(QWidget):
             self.panel.hide()
             self.panel.deleteLater()
         self.panel = ToolDisclosure(steps, running, expanded=expanded, live=True)
-        self.panel.layout().setContentsMargins(BODY_INDENT, 0, 0, 3)
-        self.column.insertWidget(1, self.panel)
+        self.panel.layout().setContentsMargins(0, 0, 0, 3)
+        self.column.insertWidget(0, self.panel)
         if running:
             self.timer.stop()
             self.waiting.hide()

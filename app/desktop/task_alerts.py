@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
 from app.desktop.reminders import ReminderPanel
-from app.desktop.widgets import ACCENT, button
+from app.desktop.widgets import MUTED, button
 from app.services import StorageError
 
 
@@ -29,7 +29,7 @@ class TaskAlerts:
             "查看并整理待办提醒",
             lambda: self.open(window),
             role="noticeAlert",
-            color=ACCENT,
+            color=MUTED,
             size=16,
         )
         self.banner.hide()

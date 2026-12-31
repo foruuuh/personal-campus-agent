@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout
 
 from app.desktop.menus import selectable
 from app.desktop.cards import action
-from app.desktop.theme import ACCENT, CHAT_FONT_PX, COLORS, MUTED, glyph, label
+from app.desktop.theme import CHAT_FONT_PX, COLORS, INK, MUTED, glyph, label
 
 _TIME = r"(?:[01]?\d|2[0-3]):[0-5]\d"
 _SLOT = re.compile(
@@ -149,7 +149,7 @@ class ScheduleCard(QFrame):
         head = QHBoxLayout(strip)
         head.setContentsMargins(17, 14, 17, 14)
         head.setSpacing(8)
-        head.addWidget(glyph("timer", ACCENT, 20))
+        head.addWidget(glyph("timer", MUTED, 20))
         title = label(plan.title, 16, bold=True)
         title.setWordWrap(True)
         head.addWidget(title, 1)
@@ -177,7 +177,7 @@ class ScheduleCard(QFrame):
             for j, visible in enumerate((i > 0, i < len(plan.slots) - 1)):
                 if j:
                     marker.addWidget(
-                        glyph("circle-fill", ACCENT, 13), 0, Qt.AlignmentFlag.AlignCenter
+                        glyph("circle-fill", MUTED, 13), 0, Qt.AlignmentFlag.AlignCenter
                     )
                 line = QFrame()
                 line.setFixedWidth(2)
@@ -197,8 +197,8 @@ class ScheduleCard(QFrame):
                 content = QHBoxLayout(badge)
                 content.setSpacing(4)
                 content.setContentsMargins(7, 3, 7, 3)
-                content.addWidget(glyph(symbol, ACCENT, 15))
-                caption = label(tag, 13, ACCENT)
+                content.addWidget(glyph(symbol, MUTED, 15))
+                caption = label(tag, 13, INK)
                 caption.setMinimumWidth(caption.fontMetrics().horizontalAdvance(tag) + 1)
                 content.addWidget(caption)
                 self.tags.append((badge, bool(slot.tag)))

@@ -77,7 +77,8 @@ class MemoryShelf(QFrame):
         super().__init__(parent, objectName="memoryShelf")
         self.session = None
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        # 左侧留出 1px，标题栏不盖住分隔线。
+        layout.setContentsMargins(1, 0, 0, 0)
         layout.setSpacing(0)
         header = QFrame(objectName="memoryHeader")
         header.setFixedHeight(HEADER_HEIGHT)
