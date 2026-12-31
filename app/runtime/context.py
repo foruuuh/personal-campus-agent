@@ -33,12 +33,18 @@ class ContextManager:
 
     @property
     def follows_query(self) -> bool:
-        """紧邻一轮的工具事实可能被续问。仅影响是否核验，不预判话题或指定工具。"""
+        """紧邻一轮的校园事实可能被续问。仅影响是否核验，不预判话题或指定工具。
+
+        待办是用户自己的记录，不需要校方依据，续问时不因此核验。
+        """
         if not self.turn.use_history or not self.memory.allow_context:
             return False
         context = self.memory.context
         last = context.digest.covered + len(context)
-        return any(ns and ns[-1] == last for ns in self.turn.working.topics.turns.values())
+        return any(
+            topic != "tasks" and numbers and numbers[-1] == last
+            for topic, numbers in self.turn.working.topics.turns.items()
+        )
 
     def prepare(self, messages):
         prepared = self.turn.prepare_messages(messages, auto_recall=self.auto_recall)
@@ -108,28 +114,6 @@ class ContextManager:
             f"\n【深圳时间】本轮开始于 {self.now:%Y-%m-%d %H:%M}（UTC+8）。"
             "校园服务按深圳时间理解相对日期与时段，实时状态看最新查询。"
         )
-        if turn.tools.is_available("search_campus_guides"):
-            instruction += (
-                "\n深大办事实务用 search_campus_guides 核实。概览和对比用 overview=true，"
-                "按用户提出的主题或人群合为一批 query 和 aspects。用简短检索词，避免把猜测的手续加进问题。"
-                "先看 coverage 和原文，足以回答用户所问就综合作答。重要缺口才用 within 集中补读，避免换词反复查同一事。"
-                "办理材料须注明适用对象、环节与可选关系。"
-                "以原文的学校、校区、学院、身份、学年为准，往期安排注明年份，entry 仅指路。"
-                "假设身份只用于本题。只回答查实的部分，未覆盖的要点说明缺口。公开指南不能证明个人记录。链接由本机附上。"
-            )
-        if turn.tools.is_available("query_sports_venues"):
-            instruction += (
-                "\n场馆的 venue_overview 汇总本轮多次查询，sampled 是抽样，未查不能推断有无空场。"
-                "找场地时优先说可行选项，minutes_to_start 是查询时距开场的分钟数，不猜用户位置或路程。"
-                "可约时段只证明各自的余量，不能据此推断能否连订或不可用的原因。"
-                "time_range 是筛选条件，实际场次看 times，暂不可选不代表已满。"
-                "正文聚焦当前问题和建议理由，次要选项可交给卡片，避免重复整张时间表或沿用上一题的建议。"
-            )
-        if turn.tools.is_available("book_sports_venue"):
-            instruction += (
-                "\n查场馆时按需核实余量或报价。只有用户委托预约或取消才发起操作，"
-                "由本人点击确认卡后提交。旧卡不再有效，重复委托也需核实。"
-            )
         focus = turn.working.previous
         browsing = (
             isinstance(focus, NoticeFocus)
@@ -144,16 +128,9 @@ class ContextManager:
         # 补上本机工具留下的对话空缺。不能把更早的操作错放到最新一次问答后。
         before_last = None
         if self.memory.personal_mode and include_history:
-            instruction += "同会话摘录可能不连续，按本轮话题选用。"
+            instruction += "\n同会话摘录可能不连续。"
             if turn.tools.is_available("recall_operations"):
-                instruction += "需要找回早先操作对象时可用 recall_operations。"
-
-            instruction += (
-                "可沿用历史资料回答比较、计算等追问。需要最新状态时主动查到能回答问题的依据。"
-                "回答聚焦当前问题，沿用原名和原列表序号。未知状态、原因和操作流程不要猜测。"
-                "有时效的校内安排和提醒优先查公文通。区分通知原文和个人建议，"
-                "具体要求以正文为准。公文链接由本机附上。"
-            )
+                instruction += "找回早先展示过的对象可用 recall_operations。"
         elif include_history and event:
             observation = {"role": "assistant", "content": event}
             if focus and focus.interrupted and not self.memory.pending_is_latest:

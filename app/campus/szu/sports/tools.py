@@ -346,6 +346,7 @@ def register_sports_tool(tools, lookup, working):
             "两者都省略只查时间表。unavailable 只代表本次筛选暂无可预约，unknown 表示信息不足。",
             Request,
             run,
+            nullable=True,
         )
     )
 
@@ -498,7 +499,7 @@ def register_booking_tools(tools, bookings, review, check, working):
         tools.register(
             Tool(
                 "book_sports_venue",
-                "发起体育场馆预约确认卡。已知校区、项目、日期和开始时间即可调用。先核对本人已有订单，再查余量，"
+                "用户委托预约时，发起体育场馆预约确认卡。已知校区、项目、日期和开始时间即可调用。先核对本人已有订单，再查余量，"
                 "唯一可用场地自动匹配。多选时查 query_sports_venues，用户委托任选时自行挑选。"
                 "本工具等待本人点击后才提交，不代付。",
                 BookingArgs,
@@ -509,7 +510,7 @@ def register_booking_tools(tools, bookings, review, check, working):
         tools.register(
             Tool(
                 "cancel_sports_booking",
-                "取消一笔已有的场馆预约。用 list_sports_bookings 对应订单的 reference，程序出示确认卡后执行。",
+                "用户委托取消时，取消一笔已有的场馆预约。用 list_sports_bookings 对应订单的 reference，程序出示确认卡后执行。",
                 Cancel,
                 propose,
                 changes_state=True,

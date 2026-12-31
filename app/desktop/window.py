@@ -67,7 +67,7 @@ from app.desktop.widgets import (
     label,
 )
 from app.services import CampusService, CampusSystem, Event, Kind, StorageError
-from app.services.contracts import INDEPENDENT, MAIN, ChatScope, PausedTasks
+from app.services.contracts import INDEPENDENT, MAIN, ChatScope, PausedTasks, RunStatus
 from app.services.auth import AuthState, CampusAuthError
 
 
@@ -1967,6 +1967,11 @@ class Window(QWidget):
             self.page.discard_preview()
         for notice in task.notices:
             self.page.add_text(notice, sender="本机")
+        if task.result.status == RunStatus.UNVERIFIED and not task.result.receipts:
+            # 正文已注明没有核验。这是一份回答，不是程序报错，链接也要能点开。
+            self.page.add_text(task.result, sender="校园助手")
+            self.complete_turn()
+            return
         if task.result.failed or task.result.local:
             self.page.add_text(task.result, sender="本机", error=task.result.failed)
             self.complete_turn()

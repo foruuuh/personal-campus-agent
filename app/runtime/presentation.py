@@ -16,6 +16,14 @@ from app.runtime.review.protocol import LayoutChoice
 from app.tools.result import Execution
 
 
+# 随汇总一起交给主模型。没有查过场馆的对话不必携带这些说明。
+_READING = (
+    "本字段汇总本轮多次查询。sampled 为抽样，未查的时段不等于没有空场。"
+    "minutes_to_start 是查询时距开场的分钟数。available 只证明各时段各自的余量，不说明能否连订。"
+    "requested_range 是筛选条件，不是营业时间。"
+)
+
+
 def with_overview(messages, records: list[Execution], schemas, budget):
     """给主模型补充跨场馆视图，不替换调用记录，也不牺牲历史和原始证据预算。"""
     overview = venue_overview(records)
@@ -23,16 +31,26 @@ def with_overview(messages, records: list[Execution], schemas, budget):
         return messages
     # 只改发给模型的消息副本。按本轮调用顺序定位，不把可能复用的 call_id 当主键。
     last = max(i for i, m in enumerate(messages) if m["role"] == "user")
-    indices = [i for i in range(last + 1, len(messages)) if messages[i]["role"] == "tool"]
-    if len(indices) != len(records):
-        return messages
+    # 被退回的调用也有配对消息，但没有执行记录。依次配对，跳过没有执行过的调用。
+    remaining = iter(range(last + 1, len(messages)))
+    indices = []
+    for record in records:
+        found = next(
+            (
+                i
+                for i in remaining
+                if messages[i]["role"] == "tool" and messages[i]["tool_call_id"] == record.call_id
+            ),
+            None,
+        )
+        if found is None:
+            return messages
+        indices.append(found)
     ref = max(row["ref"] for row in overview["items"])
     i = indices[ref - 1]
     original = messages[i]
-    if original["tool_call_id"] != records[ref - 1].call_id:
-        return messages
     data = json.loads(original["content"])
-    data["venue_overview"] = overview
+    data["venue_overview"] = {**overview, "reading": _READING}
     augmented = {**original, "content": json.dumps(data, ensure_ascii=False, separators=(",", ":"))}
     merged = [*messages[:i], augmented, *messages[i + 1 :]]
     if request_cost(merged, schemas) > budget.available:
@@ -133,6 +151,11 @@ class DisplayOptions:
         if choice.blocks and not blocks:
             return self.default()
         return Presentation(tuple(blocks), _questions(choice.followups))
+
+    def personal(self) -> Presentation | None:
+        """只查了用户自己的记录时不经过核验员选布局，直接附上最近一份待办清单。"""
+        blocks = tuple(DisplayBlock("tasks", (p,)) for p in self.choices["tasks"].values())
+        return Presentation(blocks) if blocks else None
 
     def default(self):
         """只有模型未提供可用布局才需要兼容视图。空数组是模型主动选择纯文字。"""

@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from app.db.history import History
 from app.db.tasks import (
     PRIORITY,
+    STATUS,
     Task,
     TaskConflict,
     TaskDraft,
@@ -45,6 +46,14 @@ from .schemas import (
 )
 
 logger = logging.getLogger("campus.trace")
+
+# 只改这些字段时直接执行。旧版本仍保留，用户说一声就能改回。
+# 截止时间、标题、进展和前置事项会影响提醒或覆盖用户写的内容，仍需确认。
+REVERSIBLE_FIELDS = frozenset({"status", "priority"})
+
+
+def _changed_fields(before: TaskDraft, after: TaskDraft) -> set[str]:
+    return {k for k in TaskDraft.model_fields if getattr(before, k) != getattr(after, k)}
 
 
 class TaskTurn:
@@ -121,7 +130,7 @@ class TaskTurn:
             (
                 "save_task",
                 "改期、改名、改优先级或状态直接用本工具。完整原名用 target_title，序号用 position，不必知道 ID。只填变化字段。"
-                "本机定位后确认一次，无需先查清单。删除用 delete_tasks。"
+                "无需先查清单。只改状态或优先级立即生效，可再次调用改回原值，其他字段由用户确认一次。删除用 delete_tasks。"
                 + (
                     "新建待办用 propose_tasks。"
                     if review_tasks
@@ -138,6 +147,7 @@ class TaskTurn:
                     schema,
                     self._guard(handler),
                     changes_state=handler in (self.save, self.delete),
+                    nullable=handler == self.list_tasks,
                 )
             )
 
@@ -210,7 +220,7 @@ class TaskTurn:
         if new:
             rendered = "\n\n".join(
                 f"#{t.id} · 版本 {t.version} · {t.recorded} · "
-                f"{'聊天确认' if t.origin == 'chat' else '本机编辑'}\n{describe(t.data, t.topic)}"
+                f"{'聊天中更新' if t.origin == 'chat' else '本机编辑'}\n{describe(t.data, t.topic)}"
                 for t in new
             )
             if (
@@ -685,6 +695,15 @@ class TaskTurn:
             return {"status": "invalid", "message": "请核对标题、日期和进展。"}
         return self._preview_save(data, previous)
 
+    def _can_apply(self, before: TaskDraft, after: TaskDraft) -> bool:
+        """本轮用户已经拒绝过待办变更时，不能换一种字段组合绕过。"""
+        return (
+            "cancelled" not in (before.status, after.status)
+            and _changed_fields(before, after) <= REVERSIBLE_FIELDS
+            and not self.turn.permissions.declined("tasks.write")
+            and self.turn.permissions.current()
+        )
+
     def _preview_save(self, data: TaskDraft, previous: Task | None):
         topic_id = data.topic_id
         try:
@@ -707,7 +726,8 @@ class TaskTurn:
             f"将保存任务到本机 · {before}\n{describe(data, topic)}\n\n"
             "确认后主聊天和所属专题可见以上任务字段。跨会话查看原话需另行确认。"
         )
-        if not self.turn.permissions.approve("tasks.write", prompt):
+        direct = previous is not None and self._can_apply(previous.data, data)
+        if not direct and not self.turn.permissions.approve("tasks.write", prompt):
             return self._defer(
                 PendingSave(data, _ref(previous) if previous else None),
                 "已取消任务变更，原有进展保持不变。",
@@ -722,6 +742,13 @@ class TaskTurn:
         except TaskConflict:
             return self._stop("任务已有变更或存在同名待办，请重新核对后再操作。")
         receipt = f"本机已{'更新' if previous else '添加'}任务 #{saved.id} · 版本 {saved.version}\n{describe(saved.data, topic)}"
+        if direct:
+            before = [
+                f"{label} {names[getattr(previous.data, key)]}"
+                for key, label, names in (("status", "状态", STATUS), ("priority", "优先级", PRIORITY))
+                if getattr(previous.data, key) != getattr(saved.data, key)
+            ]
+            receipt += f"\n原为  {'，'.join(before)}。说「撤销」可以改回。"
         self.turn.memory.pending_action = None
         if previous:
             focus = self.turn.working.record_change(_ref(saved))
@@ -730,5 +757,5 @@ class TaskTurn:
                 filters=TaskFilters(), snapshot=ViewSnapshot((_ref(saved),)), operation="add"
             )
             self.turn.working.record(focus)
-        logger.info("[Tasks] 已确认任务变更 · 版本 %d", saved.version)
+        logger.info("[Tasks] 已保存任务变更 · 版本 %d", saved.version)
         return ToolResult.local(receipt, status="saved", details=focus, committed=True)

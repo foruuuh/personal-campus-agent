@@ -24,7 +24,6 @@ class RunState:
     pending: dict[str, str] = field(default_factory=dict)
     confirmations: dict[str, Confirmation] = field(default_factory=dict)
     rounds: int = 0
-    synthesizing: bool = False
     read_only: bool = False
     change_attempted: bool = False
     body: str | None = None

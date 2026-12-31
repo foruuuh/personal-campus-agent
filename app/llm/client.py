@@ -332,8 +332,6 @@ def _request(messages, tool_choice, tools: ToolRegistry, on_delta=None):
     }
     if schemas:
         options.update(tools=schemas, tool_choice=tool_choice)
-    elif tools.run.synthesizing:
-        options.update(temperature=0, response_format={"type": "json_object"})
 
     deadline = monotonic() + transport.REQUEST_SECONDS
 

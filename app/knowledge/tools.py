@@ -37,7 +37,7 @@ class GuideQuery(BaseModel):
     )
     overview: bool = Field(
         default=False,
-        description="需要简明指南、流程、对比时用 true，优先取核心条款，各问题均有出处后直接整理要点并复核。仍需探索或有其他任务时用 false。",
+        description="想先看整体流程或做对比时用 true，优先返回核心条款。之后仍可继续检索或补读。",
     )
 
 
@@ -114,8 +114,7 @@ def _evidence(
     if rows and overview:
         # 提醒模型以用户的问题为纲，不把检索时自行扩展的关键词都当作交付项。
         payload["progress"] = (
-            "已取回概览依据。用几个短句回答用户原问题即可，非用户指定的支线留给追问。"
-            "可按‘共同动作、各对象特有要求’组织。只在原问题缺少关键证据时补查。"
+            "以上是概览，已优先取核心条款。足够回答就直接回答，缺少关键条件可用 within 补读或继续检索。"
         )
     return ToolResult.from_payload(
         payload,
@@ -144,7 +143,6 @@ class GuideResearch:
         if self.store is not self.tools.evidence:
             self.store = self.tools.evidence
             self.cache.clear()
-        self.store.brief_requested = False
         within = tuple(dict.fromkeys(args.within))
         before = {key.code for key in self.store.selected}
         if set(within) - before - set(self.store.previous_codes):
@@ -209,9 +207,6 @@ class GuideResearch:
             )
             coverage.append({"query": query, "codes": list(codes)})
         codes = tuple(dict.fromkeys(code for item in coverage for code in item["codes"]))
-        self.store.brief_requested = (
-            args.overview and bool(selected) and all(item["codes"] for item in coverage)
-        )
         new = tuple(code for code in codes if code not in before)
         preview = GuidePreview(
             source_line([(new or codes)[0]]) if codes else "",
@@ -261,10 +256,11 @@ def register_knowledge_tool(tools: ToolRegistry, working: WorkingMemory):
             "search_campus_guides",
             "查询深大公开办事指南，涵盖图书馆与学习空间、网络账号与校园卡、校园生活、"
             "本科教务、研究生培养与科研、奖助与缴费、毕业档案与就业、招生交流、校历与部门。"
-            "概览或人群比较用 overview=true。按用户问到的主题或人群拆题，query 和 aspects 分别检索、合并去重。"
-            "coverage 列出每项命中，passages 提供新增原文和上下文。"
-            "已有出处可用 within 直读具体章节。deferred_codes 仅有编号。entry 仅指向入口。"
-            "个人记录、实时余量和最新公文需另查。",
+            "概览或人群比较用 overview=true。多个主题或人群拆成 query 和 aspects 一起查。"
+            "coverage 列出每项命中，passages 是新增原文，within 可直读已有出处的具体章节。"
+            "deferred_codes 仅有编号，entry 仅指路。"
+            "采用原文时核对学校、校区、学院、身份和学年是否相符，材料写明适用对象和环节，往期安排注明年份。"
+            "公开指南不能证明个人办理状态，个人记录、实时余量和最新公文需另查。",
             GuideQuery,
             GuideResearch(tools, working),
         )

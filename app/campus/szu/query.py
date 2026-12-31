@@ -261,7 +261,7 @@ class NoticeTools:
             (
                 "search_szu_notices",
                 (
-                    "查深圳大学通知和讲座。默认按列表日期降序。指定数量按原数传 limit，不能扩大范围，普通列表由界面直接展示，无需重复列举。"
+                    "查深圳大学通知和讲座，有时效的校内安排优先查这里。默认按列表日期降序。指定数量按原数传 limit，不能扩大范围，普通列表由界面直接展示，无需重复列举。"
                     "继续看列表用 mode=next，后面 N 条用 next 和 limit=N，剩下全部用 remaining；"
                     "第 N 条才用 position=N。按主题搜简短关键词，想了解通知的具体内容时用 get_notice_detail 读正文。比较列表才用 analyze。"
                     "发布时间看正文元数据 published_at，活动和截止日期以正文为准。"
@@ -286,7 +286,14 @@ class NoticeTools:
             ),
         ):
             turn.tools.register(
-                Tool(name, desc, schema, handler, changes_state=handler == self.mark)
+                Tool(
+                    name,
+                    desc,
+                    schema,
+                    handler,
+                    changes_state=handler == self.mark,
+                    nullable=handler == self.query,
+                )
             )
         if refresh:
             turn.tools.register(

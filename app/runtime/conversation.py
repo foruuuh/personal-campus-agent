@@ -137,6 +137,7 @@ def create_agent(
                 prompt,
                 turn.today,
                 required=verify_context or (personal and turn.tools.has_change_tools),
+                follow_up=context.follows_query or bool(context.previous_guides),
                 now=now,
                 evidence=evidence,
                 default_notice_position=notice_tools.default_position if notice_tools else None,
@@ -147,12 +148,11 @@ def create_agent(
                     **prompt[0],
                     "content": prompt[0]["content"]
                     + OUTPUT_GUIDE
-                    + f"一次最多调用 {MAX_CALLS_PER_ROUND} 个工具，可以分批查询。",
+                    + f"一次最多调用 {MAX_CALLS_PER_ROUND} 个工具，可以分批。",
                 }
                 turn.tools.output = OutputPolicy(
                     review=review,
                     allow_chat=not verify_context,
-                    brief=review.brief,
                     enrich=with_overview,
                     on_overflow=review.observed_answer,
                 )

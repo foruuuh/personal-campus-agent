@@ -402,7 +402,7 @@ class TaskPanel(Panel):
         self.source_note.setVisible(len(self.history) == 1)
         for revision in self.history:
             when = revision.recorded
-            origin = "本机编辑" if revision.origin == "manual" else "聊天确认"
+            origin = "本机编辑" if revision.origin == "manual" else "聊天中更新"
             if revision.turn_id:
                 origin += f" · 问答 #{revision.turn_id}"
             elif revision.archived_at:

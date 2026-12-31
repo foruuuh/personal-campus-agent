@@ -11,14 +11,13 @@ CHAT = "[[chat]]"
 DONE = "[[done]]"
 INFO = "[[info]]"
 OUTPUT_GUIDE = (
-    "\n把用户的各项要求逐一处理。写操作的结果由本机另行显示，"
-    "不要代写回执（包括“记下了”）、重复变更或重试用户拒绝的操作。继续完成独立的查询。"
-    "无需查证的普通闲聊、写作或通用知识解释以 [[chat]] 开头，紧接正文。"
-    "涉及真实操作、个人记录或学校资料的回答直接写正文，不加这个标记。"
+    "\n操作回执和来源链接由系统附在正文后，正文不用代写。"
+    "不依赖学校资料、个人记录或操作结果的回答（闲聊、建议、计算、写作、通用知识）"
+    "以 [[chat]] 开头，紧接正文。其他回答直接写正文。"
 )
 RECEIPT_GUIDE = (
-    "\n本轮已有本机回执。若所有目标都已处理且没有其他内容要回答，仅输出 [[done]]。"
-    "若另有独立的信息需求，以 [[info]] 开头，只回答该需求，每个要点独立成行。"
+    "\n系统已显示本轮操作的回执。没有其他内容要回答时仅输出 [[done]]。"
+    "还有别的问题要回答时以 [[info]] 开头，只写那一部分，每个要点独立成行。"
 )
 
 
@@ -53,7 +52,6 @@ class Revision(NamedTuple):
     lookup: dict | None = None
     scope: frozenset[str] | None = None
     unsupported: tuple[str, ...] = ()
-    synthesis: str = ""
     verified_alternative: ApprovedBody | None = None
 
 
@@ -62,7 +60,6 @@ class OutputPolicy:
     review: Callable[[str], Revision | ApprovedBody | None] | None = None
     # 只在完全没有工具记录、无待核实的历史证据时允许普通解释走直出通道。
     allow_chat: bool = False
-    brief: Callable[[], str] | None = None
     enrich: Callable | None = None
     # 即使不再带工具定义仍放不下时，只允许返回可直接展示的本轮事实。
     on_overflow: Callable[[], ApprovedBody | None] | None = None

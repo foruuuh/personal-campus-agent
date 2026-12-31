@@ -16,13 +16,6 @@ class Citation(BaseModel):
     quote: str = Field(min_length=1, max_length=1024)
 
 
-class GuideDraft(BaseModel):
-    """纯指南修订稿。每个要点单独核对，原始 JSON 不进入会话。"""
-
-    model_config = ConfigDict(strict=True, extra="forbid")
-    points: list[Annotated[str, Field(min_length=1, pattern=r"^[^\r\n]+$")]] = Field(min_length=1)
-
-
 class DateComparison(BaseModel):
     """模型提取语义和两边的公历日期，程序只核对关系本身。"""
 

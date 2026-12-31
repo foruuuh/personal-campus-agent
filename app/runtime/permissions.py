@@ -82,6 +82,9 @@ class PermissionManager:
             self._grants.add(key)
         return True
 
+    def declined(self, action: str) -> bool:
+        return action in self._declined
+
     def restrict_to(self, *names: str, status: Decision = "cancelled") -> None:
         allowed = set(names)
         self._allowed = allowed if self._allowed is None else self._allowed & allowed

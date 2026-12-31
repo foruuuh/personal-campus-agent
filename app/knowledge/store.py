@@ -72,7 +72,6 @@ class EvidenceStore:
     def clear(self):
         # 上下文只提供前轮已核对的页码，必须从当前知识库重新取证。
         self.previous_codes: tuple[str, ...] = ()
-        self.brief_requested = False
         self.staged: set[EvidenceKey] = set()
         self.retrieved: set[EvidenceKey] = set()
         self.selected: set[EvidenceKey] = set()

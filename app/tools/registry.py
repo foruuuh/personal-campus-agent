@@ -14,6 +14,46 @@ from app.tools.result import Execution, ToolResult
 logger = logging.getLogger("campus.trace")
 
 
+def slim_schema(node, *, keep_null: bool = False):
+    """去掉对选参没有帮助的自动标题、空值分支和空默认值。只影响声明，参数仍按原模型校验。"""
+    if isinstance(node, list):
+        return [slim_schema(item, keep_null=keep_null) for item in node]
+    if not isinstance(node, dict):
+        return node
+    result = {}
+    for key, value in node.items():
+        if key == "title":
+            continue
+        if key in ("properties", "$defs"):
+            # 这一层的键是业务字段名或类型名，名为 title 的字段必须保留。
+            result[key] = {k: slim_schema(v, keep_null=keep_null) for k, v in value.items()}
+        elif key in ("enum", "const", "default", "required"):
+            result[key] = value
+        else:
+            result[key] = slim_schema(value, keep_null=keep_null)
+    if keep_null:
+        return result
+    if "anyOf" in result:
+        branches = [b for b in result["anyOf"] if b != {"type": "null"}]
+        if len(branches) == 1:
+            del result["anyOf"]
+            result = {**branches[0], **result}
+        else:
+            result["anyOf"] = branches
+    if "default" in result and result["default"] is None:
+        del result["default"]
+    return result
+
+
+def argument_problems(exc: ValidationError) -> list[dict[str, str]]:
+    """告诉模型哪个字段为什么不合格。不回传它填写的原值，避免个人资料再次进入上下文。"""
+    problems = []
+    for error in exc.errors(include_input=False, include_url=False, include_context=False)[:5]:
+        field = ".".join(str(part) for part in error["loc"]) or "arguments"
+        problems.append({"field": field, "reason": error["msg"].removeprefix("Value error, ")})
+    return problems
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
@@ -27,6 +67,8 @@ class Tool:
     preview_batch: Callable | None = None
     # 用途声明只用于识别和当前目标冲突的提议，不代替工具的实际授权。
     changes_state: bool = False
+    # 显式传 null 有“清空原条件”的含义时，声明中保留空值分支。
+    nullable: bool = False
 
     def schema(self) -> dict:
         return {
@@ -34,7 +76,9 @@ class Tool:
             "function": {
                 "name": self.name,
                 "description": self.description,
-                "parameters": self.args_model.model_json_schema(),
+                "parameters": slim_schema(
+                    self.args_model.model_json_schema(), keep_null=self.nullable
+                ),
             },
         }
 
@@ -97,6 +141,14 @@ class ToolRegistry:
     @property
     def has_change_tools(self) -> bool:
         return any(t.changes_state and self.is_available(t.name) for t in self._tools.values())
+
+    def names(self, *, keep: str) -> frozenset[str]:
+        """可用的只读工具，加上指定的一个变更工具。"""
+        return frozenset(
+            t.name
+            for t in self._tools.values()
+            if self.is_available(t.name) and (not t.changes_state or t.name == keep)
+        )
 
     def can_reuse(self, name: str) -> bool:
         return self.is_available(name) and self._tools[name].reusable
@@ -198,9 +250,14 @@ class ToolRegistry:
 
         try:
             args = tool.args_model.model_validate_json(arguments)
-        except ValidationError:
+        except ValidationError as exc:
             logger.info("[Arguments] 参数校验失败，已跳过执行")
-            return ToolResult.from_payload({"error": "工具参数无效，请核对参数。"})
+            return ToolResult.from_payload(
+                {
+                    "error": "工具参数无效，未执行。请按 problems 修正后重新调用。",
+                    "problems": argument_problems(exc),
+                }
+            )
 
         raw = tool.handler(args)
         result = raw if isinstance(raw, ToolResult) else ToolResult.from_payload(raw)

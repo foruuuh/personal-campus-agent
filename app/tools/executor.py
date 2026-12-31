@@ -19,8 +19,30 @@ class AgentLoopError(ValueError):
     """本轮无法继续。错误说明可以直接展示给用户。"""
 
 
-class UnknownToolError(AgentLoopError):
-    """整批调用被拒绝，之前轮次的已提交操作仍有效。"""
+class CallRejected(AgentLoopError):
+    """整批调用均未执行，原因可交回模型改正。之前轮次的已提交操作仍有效。"""
+
+    def __init__(self, message: str, feedback: str, call_ids: list[str]):
+        super().__init__(message)
+        self.feedback = feedback
+        self.call_ids = call_ids
+
+    @property
+    def messages(self) -> list[dict]:
+        """每个调用都要有配对的结果，否则下一次请求不符合接口协议。"""
+        content = json.dumps(
+            {"status": "rejected", "error": self.feedback},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        return [
+            {"role": "tool", "tool_call_id": call_id, "content": content}
+            for call_id in self.call_ids
+        ]
+
+
+class UnknownToolError(CallRejected):
+    """模型使用了不存在的工具名。"""
 
 
 class FunctionRequest(BaseModel):
@@ -34,11 +56,13 @@ class ToolCall(BaseModel):
     function: FunctionRequest
 
 
-def validate_calls(raw_calls: list, tools: ToolRegistry) -> list[ToolCall]:
-    """先核对整批调用的格式、ID 和工具名，再执行其中的函数。"""
-    if len(raw_calls) > MAX_CALLS_PER_ROUND:
-        raise AgentLoopError(f"单轮工具调用超过 {MAX_CALLS_PER_ROUND} 次")
+def validate_calls(
+    raw_calls: list, tools: ToolRegistry, scope: frozenset[str] | None = None
+) -> list[ToolCall]:
+    """先核对整批调用的格式、ID 和工具名，再执行其中的函数。
 
+    格式或 ID 损坏时无法配对结果，只能停止。其余问题抛出 CallRejected，由调度器交回模型改正。
+    """
     try:
         calls = [ToolCall.model_validate(raw) for raw in raw_calls]
     except ValidationError as exc:
@@ -46,8 +70,25 @@ def validate_calls(raw_calls: list, tools: ToolRegistry) -> list[ToolCall]:
 
     if len({call.id for call in calls}) != len(calls):
         raise AgentLoopError("同一轮出现重复的工具调用 ID")
+    ids = [call.id for call in calls]
     if any(call.function.name not in tools for call in calls):
-        raise UnknownToolError("模型请求了未注册的工具")
+        raise UnknownToolError(
+            "模型请求了未注册的工具",
+            "工具名不存在，本批调用均未执行。请从已提供的工具中选择，或直接回答。",
+            ids,
+        )
+    if len(calls) > MAX_CALLS_PER_ROUND:
+        raise CallRejected(
+            f"单轮工具调用超过 {MAX_CALLS_PER_ROUND} 次",
+            f"一次最多 {MAX_CALLS_PER_ROUND} 个调用，本批 {len(calls)} 个均未执行。请分批重新调用。",
+            ids,
+        )
+    if scope is not None and any(call.function.name not in scope for call in calls):
+        raise CallRejected(
+            "补查超出本轮操作范围，已停止。",
+            "本轮修订不能使用这个工具，本批调用均未执行。请改用仍然提供的工具，或直接回答。",
+            ids,
+        )
     return calls
 
 

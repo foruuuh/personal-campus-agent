@@ -5,18 +5,16 @@ import logging
 from collections.abc import Callable
 from time import monotonic
 
-from pydantic import ValidationError
-
 from app.core.budget import ContextOverflow
 from app.runtime.events import Kind, RunStatus
 from app.runtime.output import CHAT, DONE, INFO, RECEIPT_GUIDE, ApprovedBody
 from app.runtime.permissions import PermissionManager
-from app.runtime.review.protocol import GuideDraft
 from app.runtime.state import RunState
-from app.tools.executor import AgentLoopError, ToolExecutor, validate_calls
+from app.tools.executor import AgentLoopError, CallRejected, ToolExecutor, validate_calls
 from app.tools.registry import ToolRegistry
 
 logger = logging.getLogger("campus.trace")
+MAX_REJECTED_BATCHES = 2
 
 
 class AgentLoop:
@@ -68,7 +66,7 @@ class AgentLoop:
         executor = ToolExecutor(tools, checkpoint)
         previous = None
         finish = False
-        fallback = "本轮未能整理出可核验的办事要点。"
+        rejected = 0
         for step in range(self.max_tool_rounds + 1):
             checkpoint()
             at_limit = step == self.max_tool_rounds
@@ -80,11 +78,6 @@ class AgentLoop:
             if run.receipts and tools.output.review and context[0].get("role") == "system":
                 system = {**context[0], "content": context[0]["content"] + RECEIPT_GUIDE}
                 request_context = [system, *context[1:]]
-            if not corrected and run.executions and tools.output.brief:
-                if brief := tools.output.brief():
-                    # 模型主动选择概览。只对本次生成替换指令，补证时仍能使用完整对话。
-                    run.synthesizing = final_only = True
-                    request_context = [{"role": "system", "content": brief}, *context[1:]]
             # 预算检查发生在发送前。先让模型用已查结果收尾，绝不重放已执行的工具。
             closing_for_budget = False
             while True:
@@ -114,12 +107,18 @@ class AgentLoop:
                 if final_only:
                     if at_limit:
                         raise AgentLoopError("已到工具轮数上限，模型仍要求调用工具")
-                    validate_calls(calls, tools)
                     raise AgentLoopError("已要求直接回答，模型仍要求调用工具")
-                if scope is not None and any(
-                    c.function.name not in scope for c in validate_calls(calls, tools)
-                ):
-                    raise AgentLoopError("补查超出本轮操作范围，已停止。")
+                try:
+                    validate_calls(calls, tools, scope)
+                except CallRejected as exc:
+                    # 整批都没有执行，可以把原因交回模型改正。连续出错时仍然停止。
+                    rejected += 1
+                    if rejected > MAX_REJECTED_BATCHES:
+                        raise
+                    logger.info("[Agent Loop] 退回一批调用 %s", exc)
+                    context = [*context, reply, *exc.messages]
+                    previous = None
+                    continue
                 batch = executor.execute_batch(calls)
                 context = [*context, reply, *batch.messages]
                 observation = (batch.signature, tuple(m["content"] for m in batch.messages))
@@ -131,21 +130,13 @@ class AgentLoop:
             if not isinstance(text, str) or not text.strip():
                 raise AgentLoopError("模型未返回最终文本")
             text = text.strip()
-            if run.synthesizing:
-                try:
-                    points = GuideDraft.model_validate_json(text).points
-                except ValidationError:
-                    run.fail(unverified=True)
-                    return fallback
-                text = "\n".join(f"- {point}" for point in points)
             if text == DONE:
                 if run.receipts:
                     return ""
-                # 历史中的回执不能结束新请求。只允许未执行过工具的请求重新规划一次。
+                # 历史中的回执不能结束新请求。允许重新规划一次，已执行的操作由执行器防重。
                 if (
                     not corrected
                     and not final_only
-                    and not run.executions
                     and tools.output.review
                     and context
                     and context[0].get("role") == "system"
@@ -196,11 +187,7 @@ class AgentLoop:
                 tools.restrict_to(*scope)
             if not context or context[0].get("role") != "system":
                 raise AgentLoopError("缺少本轮系统消息")
-            run.synthesizing = bool(issue.synthesis)
-            finish = finish or run.synthesizing
-            fallback = issue.fallback
-            instruction = issue.synthesis if run.synthesizing else context[0]["content"]
-            system = {**context[0], "content": instruction + "\n" + issue.correction}
+            system = {**context[0], "content": context[0]["content"] + "\n" + issue.correction}
             context = [system, *context[1:]]
             if issue.unsupported:
                 # 保留原始用户问题，错误片段只以助手自己的草稿身份出现，不进入归档。
