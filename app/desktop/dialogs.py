@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.desktop.menus import Menu, PlainEdit
-from app.desktop.theme import INK, MUTED, THEMES, glyph, icon, label
+from app.desktop.theme import ACCENT, MUTED, THEMES, glyph, icon, label
 from app.services import CampusSystem, StorageError
 
 
@@ -138,7 +138,7 @@ class Panel(QDialog):
         heading = QHBoxLayout()
         self.top = heading
         heading.setSpacing(9)
-        badge = glyph(symbol, INK, 22)
+        badge = glyph(symbol, ACCENT, 22)
         badge.setFixedSize(24, 34)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         badge.setObjectName("softMark")

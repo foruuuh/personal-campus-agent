@@ -40,7 +40,7 @@ class _RowDelegate(QStyledItemDelegate):
         painter.setRenderHint(painter.RenderHint.Antialiasing)
         if selected or hover or focused:
             painter.setPen(QPen(QColor(COLORS["focus"])) if focused else Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(COLORS["soft" if selected else "subtle"]))
+            painter.setBrush(QColor(COLORS["brand" if selected else "subtle"]))
             painter.drawRoundedRect(rect, 9, 9)
         box = rect.adjusted(12, 0, -12, 0)
         if row.symbol:

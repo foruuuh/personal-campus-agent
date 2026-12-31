@@ -46,7 +46,6 @@ from app.desktop.theme import (
     ACCENT,
     COLORS,
     HEADER_HEIGHT,
-    INK,
     MUTED,
     appearance,
     apply_theme,
@@ -147,7 +146,7 @@ class Window(QWidget):
                 size=21,
             )
         )
-        toolbar.addWidget(glyph("bell", INK, 22))
+        toolbar.addWidget(glyph("bell", ACCENT, 22))
         toolbar.addWidget(label("公文通", role="pageTitle"))
         toolbar.addStretch()
         toolbar.addWidget(
@@ -471,7 +470,7 @@ class Window(QWidget):
             "新建不关联任务的独立对话  " + shortcut("N"),
             self.new_chat,
             role="newChat",
-            color="ink",
+            color="white",
             size=17,
         )
         key_layout = QHBoxLayout(self.new_btn)

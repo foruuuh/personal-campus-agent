@@ -1,5 +1,5 @@
-/* 色值由 theme.apply_theme 统一注入。界面以中性灰为底，校徽红只用于主按钮、开关和当前项图标。 */
-QWidget { color:$ink; selection-background-color:$selection; selection-color:$ink; }
+/* 色值由 theme.apply_theme 统一注入。界面以白色为底，校徽红用于操作、选中项和用户消息。 */
+QWidget { color:$ink; selection-background-color:$brand_deep; selection-color:$ink; }
 QWidget#window, QDialog { background:$canvas; }
 QLabel#pageTitle { font-size:18px; font-weight:600; color:$ink; }
 QLabel#itemTitle { font-size:14px; font-weight:500; color:$ink; }
@@ -13,7 +13,7 @@ QFrame#divider { background:$line; max-width:1px; min-width:1px; max-height:24px
 QLabel#softMark { background:transparent; }
 QLabel#emptyMark { background:$soft; border-radius:24px; }
 QLabel#shortcut { color:$inverse; background:rgba(255,255,255,35); border-radius:5px; padding:2px 6px; }
-QLabel#badge, QLabel#modelState, QLabel#duration { color:$muted; background:$subtle; border-radius:8px; padding:2px 8px; }
+QLabel#badge, QLabel#modelState, QLabel#duration { color:$accent; background:$brand; border-radius:8px; padding:2px 8px; }
 QLabel#modelState { font-size:12px; padding:3px 9px; background:$subtle; color:$muted; border-radius:10px; }
 QLabel#modelState[busy="true"] { background:$soft; color:$ink; }
 QLabel#duration { padding:0; }
@@ -29,7 +29,7 @@ QPushButton:focus { border-color:$control; }
 QPushButton#flat { padding:0; }
 QPushButton#trace { font-size:13px; padding:6px 10px; border-radius:9px; }
 QPushButton#starter { background:$surface; border:1px solid $line; }
-QPushButton#trace:hover, QPushButton#starter:hover { background:$soft; color:$ink; }
+QPushButton#trace:hover, QPushButton#starter:hover { background:$brand; color:$accent; border-color:$brand_line; }
 QPushButton#starter { font-size:13px; padding:7px 12px; border-radius:16px; }
 QPushButton#starter:pressed { background:$selection; }
 QPushButton#nav, QPushButton#newChat { text-align:left; padding:0 11px; min-height:35px; font-size:14px; border-radius:9px; }
@@ -45,8 +45,8 @@ QPushButton#railAction:disabled, QPushButton#headAction:disabled { color:$contro
 QPushButton#railAction { font-size:12px; padding:4px 6px; }
 QFrame#rail QLineEdit#historySearch { padding:5px 6px; font-size:13px; }
 QPushButton#nav:enabled:hover { background:$subtle; color:$ink; }
-QPushButton#nav[active="true"] { color:$ink; background:$selection; font-weight:600; border:1px solid transparent; }
-QPushButton#nav[active="true"]:hover { background:$selection; }
+QPushButton#nav[active="true"] { color:$accent; background:$brand; font-weight:600; border:1px solid transparent; }
+QPushButton#nav[active="true"]:hover { background:$brand_deep; }
 QPushButton#nav:disabled { color:$control; }
 QPushButton#newChat, QPushButton#send, QPushButton#primary {
     background:$fill; color:$inverse; font-weight:600; border:1px solid transparent;
@@ -55,7 +55,7 @@ QPushButton#newChat:hover, QPushButton#send:hover, QPushButton#primary:hover { b
 QPushButton#newChat:pressed, QPushButton#send:pressed, QPushButton#primary:pressed { background:$hover; border-color:$ink; }
 QPushButton#newChat:disabled, QPushButton#primary:disabled, QPushButton#send:disabled { background:$selection; color:$secondary; }
 QPushButton#primary { padding:0 14px; min-height:34px; }
-QPushButton#subtle { color:$ink; font-size:13px; padding:6px 8px; font-weight:500; }
+QPushButton#subtle { color:$accent; font-size:13px; padding:6px 8px; font-weight:500; }
 QPushButton#subtle:disabled { color:$control; }
 QDialog QPushButton#portraitLink { color:$ink; background:$subtle; font-weight:500; font-size:13px; border:1px solid transparent; }
 QDialog QPushButton#portraitLink:hover { background:$selection; }
@@ -71,7 +71,7 @@ QPushButton#primary:focus, QPushButton#newChat:focus, QPushButton#send:focus { b
 QListWidget { padding:0; outline:none; border:none; background:transparent; font-size:14px; }
 QListWidget::item { padding:10px 9px; margin:2px 0; border-radius:8px; color:$ink; }
 QListWidget::item:enabled:hover { background:$soft; color:$ink; }
-QListWidget::item:enabled:selected { background:$selection; color:$ink; }
+QListWidget::item:enabled:selected { background:$brand; color:$accent; }
 QFrame#dateChip { background:transparent; }
 QFrame#quoteLine { background:$fill; min-width:3px; max-width:3px; border-radius:1px; }
 QFrame#resultCard { background:$surface; border:1px solid $line; border-radius:14px; }
@@ -82,9 +82,9 @@ QLabel#receiptStatus[tone="error"] { background:$danger_surface; color:$danger; 
 QLabel#priorityHigh { background:$danger_surface; color:$danger; }
 QLabel#priorityMedium { background:$guide; color:$warning; }
 QLabel#priorityLow { background:$subtle; color:$muted; }
-QPushButton#sportShortcut { color:$ink; border:1px solid $line; border-radius:10px; padding:6px 13px; font-size:13px; font-weight:500; }
+QPushButton#sportShortcut { color:$accent; border:1px solid $brand_line; border-radius:10px; padding:6px 13px; font-size:13px; font-weight:500; }
 QFrame#composer { background:$surface; border:1px solid $line; border-radius:19px; }
-QFrame#composer[active="true"] { border-color:$scroll; }
+QFrame#composer[active="true"] { border-color:$brand_line; }
 QFrame#toolBar { background:transparent; }
 QTextBrowser, QPlainTextEdit { border:none; padding:0; font-size:14px; background:transparent; }
 QTextBrowser#chatAnswer, QFrame#composer QPlainTextEdit { font-size:$chatFont; }
@@ -145,7 +145,7 @@ QDialog#campusLogin QPushButton#loginLink:focus { border-color:$focus; }
 QTableWidget#memories { border:none; background:transparent; outline:none; font-size:14px; }
 QTableWidget#memories::item { padding:4px 10px; border-bottom:1px solid $line; }
 QTableWidget#memories::item:enabled:hover { background:$soft; color:$ink; }
-QTableWidget#memories::item:enabled:selected { background:$selection; color:$ink; }
+QTableWidget#memories::item:enabled:selected { background:$brand; color:$accent; }
 QHeaderView { font-size:12px; font-weight:500; }
 QHeaderView { background:transparent; }
 QHeaderView::section { background:transparent; border:none; border-bottom:1px solid $line; padding:8px 10px; color:$muted; }
@@ -153,7 +153,7 @@ QLineEdit, QComboBox, QDateEdit, QTimeEdit, QSpinBox {
     background:$surface; color:$ink; font-size:14px; border:1px solid $line; border-radius:8px; padding:8px 10px;
 }
 QLineEdit:enabled:hover, QComboBox:enabled:hover, QAbstractSpinBox:enabled:hover { border-color:$focus; }
-QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus { border-color:$control; }
+QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus { border-color:$accent; }
 QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled { background:$subtle; color:$secondary; }
 QComboBox { combobox-popup:0; qproperty-maxVisibleItems:8; }
 QComboBox, QDateEdit, QSpinBox, QTimeEdit { padding-right:28px; }
@@ -210,11 +210,11 @@ QPushButton#noticeAlert { background:$soft; border:0; border-radius:0; font-size
 QPushButton#noticeAlert:hover { background:$selection; }
 QFrame#noticePanel { background:transparent; border:none; border-left:1px solid $line; }
 QLineEdit#noticeSearch, QLineEdit#historySearch { font-size:13px; border:1px solid transparent; background:$subtle; padding:8px; }
-QLineEdit#noticeSearch:focus, QLineEdit#historySearch:focus { border-color:$control; background:$surface; }
+QLineEdit#noticeSearch:focus, QLineEdit#historySearch:focus { border-color:$accent; background:$surface; }
 QFrame#noticeTabs { background:$subtle; border-radius:10px; }
 QPushButton#noticeTab { font-size:13px; color:$muted; padding:6px 0; border:none; border-radius:7px; }
 QPushButton#noticeTab:hover { color:$ink; }
-QPushButton#noticeTab:checked { color:$ink; font-weight:500; background:$raised; }
+QPushButton#noticeTab:checked { color:$accent; font-weight:500; background:$raised; }
 QPushButton#noticeRow { border:1px solid transparent; border-radius:11px; padding:0; }
 QPushButton#noticeRow:focus { border-color:$control; }
 QPushButton#noticeRow:hover { background:$soft; }
@@ -254,9 +254,9 @@ QLabel#sportsVenue { padding:16px; color:$ink; }
 QLabel#closedCourt { background:$canvas; color:$muted; padding:8px 4px; font-size:13px; font-weight:500; border-radius:10px; }
 QListWidget#sportsTimes { font-size:13px; }
 QListWidget#sportsTimes::item { padding:9px 8px; border:1px solid transparent; border-radius:9px; }
-QListWidget#sportsTimes::item:enabled:selected { background:$selection; color:$ink; font-weight:600; }
+QListWidget#sportsTimes::item:enabled:selected { background:$brand; color:$accent; font-weight:600; }
 QFrame#sportsCard QListWidget::item:disabled { color:$control; }
-QPushButton#openCourt { background:$surface; color:$ink; border-radius:10px; padding:8px 4px; font-size:13px; font-weight:500; }
+QPushButton#openCourt { background:$surface; color:$accent; border-radius:10px; padding:8px 4px; font-size:13px; font-weight:500; }
 QPushButton#openCourt:disabled { background:$canvas; color:$muted; }
 
 /* 聊天的进度和实时数据卡片 */
@@ -265,18 +265,18 @@ QFrame#liveTile { background:$surface; border-radius:13px; border:1px solid $lin
 QPushButton#taskToggle { padding:0; border-radius:11px; }
 QPushButton#timeOption { background:$rail; border:1px solid $line; min-height:38px; color:$ink; font-size:13px; padding:2px 0; }
 QPushButton#timeOption:hover { border-color:$focus; }
-QPushButton#timeOption:checked { background:$soft; border-color:$accent; color:$accent; font-weight:600; }
+QPushButton#timeOption:checked { background:$brand; border-color:$accent; color:$accent; font-weight:600; }
 QPushButton#timeOption:disabled { color:$secondary; background:$subtle; border-color:transparent; }
 QPushButton#cardAction { color:$inverse; background:$fill; padding:7px 13px; font-size:13px; font-weight:600; }
 QPushButton#cardAction:hover { background:$hover; }
-QPushButton#cardLink { color:$muted; font-size:13px; padding:4px 6px; }
+QPushButton#cardLink { color:$accent; font-size:13px; padding:4px 6px; }
 QLabel#slotStatus { color:$muted; padding:2px 6px; }
 QLabel#slotStatus[available="true"] { color:$success; }
 QPushButton#venueChoice, QPushButton#askNext {
-    font-size:13px; color:$ink; padding:6px 11px;
-    background:$subtle; border:1px solid transparent; border-radius:9px;
+    font-size:13px; color:$accent; padding:6px 11px;
+    background:$brand; border:1px solid transparent; border-radius:9px;
 }
 QPushButton#askNext { background:$surface; color:$ink; border-color:$line; border-radius:14px; }
 QPushButton#venueChoice:hover, QPushButton#askNext:hover,
-QPushButton#venueChoice:focus, QPushButton#askNext:focus { border-color:$focus; color:$ink; background:$soft; }
+QPushButton#venueChoice:focus, QPushButton#askNext:focus { border-color:$brand_line; color:$accent; background:$brand; }
 QPushButton#venueChoice:pressed, QPushButton#askNext:pressed { background:$selection; }

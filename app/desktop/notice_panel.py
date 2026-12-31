@@ -211,7 +211,7 @@ class NoticePanel(QFrame):
         layout.setSpacing(8)
         header = QHBoxLayout()
         header.setSpacing(5)
-        header.addWidget(glyph("bell", INK, 21))
+        header.addWidget(glyph("bell", ACCENT, 21))
         header.addWidget(label("公文通", role="pageTitle"))
         header.addStretch()
         self.account_btn = button(
@@ -362,7 +362,7 @@ class NoticePanel(QFrame):
             "同步与提醒",
             "定时同步与消息提醒",
             self.settings,
-            role="subtle",
+            role="noticeOption",
             color=MUTED,
             size=15,
         )

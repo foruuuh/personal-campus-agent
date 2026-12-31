@@ -29,7 +29,7 @@ from app.services.sports import SportsQuery
 def action(name, title, run, *, primary=False):
     item = QPushButton(title, objectName="cardAction" if primary else "cardLink")
     if name:
-        item.setIcon(icon(name, "white" if primary else MUTED))
+        item.setIcon(icon(name, "white" if primary else ACCENT))
     item.clicked.connect(run)
     item.setCursor(Qt.CursorShape.PointingHandCursor)
     return item
@@ -50,7 +50,7 @@ class Card(QFrame):
         self.column.setSpacing(10)
         self.head = QHBoxLayout()
         self.head.setSpacing(10)
-        badge = glyph(symbol, MUTED, 20)
+        badge = glyph(symbol, ACCENT, 20)
         badge.setFixedSize(20, 28)
         badge.setObjectName("softMark")
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)

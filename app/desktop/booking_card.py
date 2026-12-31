@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.desktop.dialogs import Panel, RecordTable, button
-from app.desktop.theme import INK, MUTED, glyph, label, tip_text
+from app.desktop.theme import ACCENT, MUTED, glyph, label, tip_text
 from app.services.contracts import BookingDecision, RULE_SECTIONS, RULE_SOURCE, ORDERS_URL
 
 
@@ -34,7 +34,7 @@ class BookingCard(QFrame):
         head = QFrame(objectName="scheduleHead")
         top = QHBoxLayout(head)
         top.setContentsMargins(17, 13, 17, 13)
-        top.addWidget(glyph("basketball", INK, 21))
+        top.addWidget(glyph("basketball", ACCENT, 21))
         top.addWidget(label("取消预约" if review.cancel else "确认场馆预约", 16, bold=True))
         top.addStretch()
         top.addWidget(label(review.status or review.mode, 13, MUTED, bold=True))
@@ -63,7 +63,7 @@ class BookingCard(QFrame):
             fee = f"参考价 {reference.amount}"
         else:
             fee = "以校方记录为准" if review.cancel else "以校方支付页为准"
-        line.addWidget(label(fee, 14, INK, bold=True))
+        line.addWidget(label(fee, 14, ACCENT, bold=True))
         details.addLayout(line)
         if reference:
             source = label(

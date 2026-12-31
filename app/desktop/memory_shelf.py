@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from app.desktop.memory_panel import claim_summary, ordered_claims
 from app.desktop.portrait_panel import PortraitPanel
 from app.desktop.records_panel import KINDS, RecordsPanel
-from app.desktop.theme import HEADER_HEIGHT, INK, MUTED, glyph, label, tip_text
+from app.desktop.theme import ACCENT, HEADER_HEIGHT, MUTED, glyph, label, tip_text
 from app.desktop.widgets import button
 from app.services.contracts import CATEGORIES, SharePolicy, StorageError, display
 
@@ -85,7 +85,7 @@ class MemoryShelf(QFrame):
         top = QHBoxLayout(header)
         top.setContentsMargins(20, 0, 12, 0)
         top.setSpacing(9)
-        top.addWidget(glyph("brain", INK, 21))
+        top.addWidget(glyph("brain", ACCENT, 21))
         top.addWidget(label("个人记忆", role="memoryTitle"))
         top.addStretch()
         self.close_button = button("x", "", "收起个人记忆", self.closeRequested.emit, color=MUTED)

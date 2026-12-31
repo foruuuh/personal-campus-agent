@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.desktop.theme import HEADER_HEIGHT, INK, MUTED, icon, shortcut, tip_text
+from app.desktop.theme import ACCENT, HEADER_HEIGHT, INK, MUTED, icon, shortcut, tip_text
 from app.desktop.widgets import button, glyph, label
 from app.services.contracts import CAMPUSES, CHINA, DIRECTIONS, ShuttleError
 
@@ -69,7 +69,7 @@ class ShuttlePanel(QWidget):
                 size=21,
             )
         )
-        row.addWidget(glyph("bus", INK, 21))
+        row.addWidget(glyph("bus", ACCENT, 21))
         row.addWidget(label("荔园小巴", role="pageTitle"))
         row.addStretch()
         self.reload_btn = button(
@@ -113,7 +113,7 @@ class ShuttlePanel(QWidget):
         placeholder = QVBoxLayout(self.placeholder)
         placeholder.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         placeholder.setSpacing(10)
-        mark = glyph("map-trifold", MUTED, 30)
+        mark = glyph("map-trifold", ACCENT, 30)
         mark.setObjectName("serviceMark")
         mark.setFixedSize(54, 54)
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)

@@ -7,11 +7,11 @@
 查公文、问办事流程、约场地、管待办，在一个窗口里说一句话就能开始。<br>
 它记得你的课题和习惯，重要的事由你点头才会去做。
 
-![Python](https://img.shields.io/badge/Python-3.13-8f3553?style=flat-square)
-![桌面端](https://img.shields.io/badge/桌面端-Windows%20%7C%20macOS-8f3553?style=flat-square)
-![界面](https://img.shields.io/badge/界面-PySide6-8f3553?style=flat-square)
-![模型](https://img.shields.io/badge/模型-DeepSeek-8f3553?style=flat-square)
-![数据](https://img.shields.io/badge/数据-保存在本机-8f3553?style=flat-square)
+![Python](https://img.shields.io/badge/Python-3.13-950741?style=flat-square)
+![桌面端](https://img.shields.io/badge/桌面端-Windows%20%7C%20macOS-950741?style=flat-square)
+![界面](https://img.shields.io/badge/界面-PySide6-950741?style=flat-square)
+![模型](https://img.shields.io/badge/模型-DeepSeek-950741?style=flat-square)
+![数据](https://img.shields.io/badge/数据-保存在本机-950741?style=flat-square)
 
 [功能](#功能) · [快速开始](#快速开始) · [工作原理](#工作原理) · [使用说明](#使用说明) · [数据与隐私](#数据与隐私)
 

@@ -234,7 +234,7 @@ class NoticeCard(QFrame):
         if weekday:
             layout.addWidget(EventDay(weekday, item.event_time))
         else:
-            layout.addWidget(glyph("article", MUTED, 28))
+            layout.addWidget(glyph("article", ACCENT, 28))
         rule = QFrame(objectName="divider")
         rule.setFixedHeight(42)
         layout.addWidget(rule)
@@ -374,7 +374,7 @@ def guide_footer(raw, *, candidate=False):
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 2, 0, 2)
     layout.setSpacing(8)
-    layout.addWidget(glyph("book-open", MUTED, 18), 0, _ALIGN.AlignTop)
+    layout.addWidget(glyph("book-open", ACCENT, 18), 0, _ALIGN.AlignTop)
     if candidate:
         layout.addWidget(label("候选资料", 13, MUTED), 0, _ALIGN.AlignTop)
     links = label("", size=13, color=MUTED)

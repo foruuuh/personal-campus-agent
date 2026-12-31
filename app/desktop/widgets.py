@@ -118,7 +118,7 @@ class Suggestion(QPushButton):
     def configure(self, name, title, prompt):
         self.prompt = prompt
         self.setText("  " + title)
-        self.setIcon(icon(name, MUTED))
+        self.setIcon(icon(name, ACCENT))
         self.setAccessibleName(title)
         self.setToolTip(tip_text(prompt))
 
@@ -402,7 +402,7 @@ class RichAnswer(TextBrowser):
                         painter.drawRoundedRect(rect, 9, 9)
                     else:
                         # 引用只画一条竖线，和代码块的底色区分开。
-                        painter.setBrush(QColor(COLORS["scroll"]))
+                        painter.setBrush(QColor(COLORS["brand_line"]))
                         painter.drawRoundedRect(QRectF(0, top + 6, 3, rect.height() - 12), 1, 1)
         super().paintEvent(event)
         if self.streaming:
@@ -415,7 +415,7 @@ class RichAnswer(TextBrowser):
                     1.0 - abs(10 - self.phase) * 0.055 if self.pulse.isActive() else 1.0
                 )
                 painter.fillRect(
-                    rect.x() + 1, rect.y() + 2, 2, rect.height() - 4, QColor(COLORS["muted"])
+                    rect.x() + 1, rect.y() + 2, 2, rect.height() - 4, QColor(COLORS["accent"])
                 )
 
     def _resize(self, size):

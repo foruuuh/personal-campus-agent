@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 HERE = Path(__file__).parent / "assets"
+# accent 取自校徽原图。底色保持中性，红色只用在操作、选中项和用户消息上。
 LIGHT = {
     "ink": "#222225",
     "canvas": "#fdfdfd",
@@ -43,8 +44,11 @@ LIGHT = {
     "surface": "#ffffff",
     "raised": "#ffffff",
     "subtle": "#f3f3f5",
-    "accent": "#913956",
-    "hover": "#713148",
+    "accent": "#950741",
+    "hover": "#75052f",
+    "brand": "#f8eaef",
+    "brand_deep": "#f0d8e0",
+    "brand_line": "#d79bb0",
     "soft": "#efeff1",
     "selection": "#e4e4e8",
     "muted": "#66666d",
@@ -63,7 +67,7 @@ LIGHT = {
     "tipText": "#fbfbfc",
     "reverse": "#3b6475",
     "success": "#337450",
-    "fill": "#993854",
+    "fill": "#950741",
     "inverse": "#ffffff",
 }
 DARK = {
@@ -75,8 +79,11 @@ DARK = {
     "surface": "#242427",
     "raised": "#4c4c53",
     "subtle": "#2d2d31",
-    "accent": "#f39ab6",
-    "hover": "#aa4564",
+    "accent": "#f58fb0",
+    "hover": "#c02a62",
+    "brand": "#3f1f2b",
+    "brand_deep": "#522736",
+    "brand_line": "#8a3f58",
     "soft": "#333338",
     "selection": "#404046",
     "muted": "#b9b9c0",
@@ -95,12 +102,12 @@ DARK = {
     "tipText": "#f7f7f9",
     "reverse": "#92cadd",
     "success": "#89d2a9",
-    "fill": "#973c5a",
+    "fill": "#a91650",
     "inverse": "#ffffff",
 }
-# 校园线稿自成一套暖色，界面改用中性灰后仍保留校徽的红。
+# 校园线稿自成一套暖色，主色与校徽一致。
 ART_LIGHT = {
-    "#913956": "#913956",
+    "#913956": "#950741",
     "#b48194": "#b48194",
     "#e8d8df": "#e8d8df",
     "#f2e8ec": "#f2e8ec",
@@ -109,7 +116,7 @@ ART_LIGHT = {
     "#ffffff": LIGHT["surface"],
 }
 ART_DARK = {
-    "#913956": "#f39ab6",
+    "#913956": "#f58fb0",
     "#b48194": "#ba7b90",
     "#e8d8df": "#553543",
     "#f2e8ec": "#442c37",
@@ -336,7 +343,7 @@ def apply_theme(window: QWidget, mode="light"):
         role.ButtonText: "ink",
         role.Text: "ink",
         role.PlaceholderText: "placeholder",
-        role.Highlight: "selection",
+        role.Highlight: "brand_deep",
         role.HighlightedText: "ink",
         role.ToolTipBase: "tip",
         role.ToolTipText: "tipText",

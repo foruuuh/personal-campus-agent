@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QMessageBox, QScrollArea, QVB
 
 from app.core.budget import BASE_DIR
 from app.desktop.dialogs import SettingSwitch
-from app.desktop.theme import HEADER_HEIGHT, INK, MUTED, glyph, label
+from app.desktop.theme import ACCENT, HEADER_HEIGHT, MUTED, glyph, label
 from app.desktop.widgets import button
 
 GUIDE = BASE_DIR / "docs" / "mcp.md"
@@ -74,7 +74,7 @@ class ExternalShelf(QFrame):
         top = QHBoxLayout(header)
         top.setContentsMargins(20, 0, 12, 0)
         top.setSpacing(9)
-        top.addWidget(glyph("puzzle-piece", INK, 21))
+        top.addWidget(glyph("puzzle-piece", ACCENT, 21))
         top.addWidget(label("外部工具", role="memoryTitle"))
         top.addStretch()
         self.close_button = button("x", "", "收起外部工具", self.closeRequested.emit, color=MUTED)

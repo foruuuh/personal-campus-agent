@@ -7,7 +7,7 @@ QDialog QPushButton#appearanceOption {
 }
 QDialog QPushButton#appearanceOption:hover { color:$ink; background:$soft; }
 QDialog QPushButton#appearanceOption:checked {
-    background:$raised; color:$ink; font-weight:600; border-color:$line;
+    background:$raised; color:$accent; font-weight:600; border-color:$line;
 }
 QDialog QPushButton#appearanceOption:focus { border-color:$focus; }
 QDialog QPushButton#scheduleRow {

@@ -1,6 +1,6 @@
 /* 对话记录 */
 QLabel#question, QTextBrowser#question {
-    background:$subtle; color:$ink; font-size:$chatFont; padding:10px 15px;
+    background:$brand; color:$ink; font-size:$chatFont; padding:10px 15px;
     border-radius:16px;
 }
 QFrame#replyActions { background:transparent; border:none; }
@@ -32,7 +32,7 @@ QLabel#toolSteps { color:$secondary; padding:6px 0 0 27px; border-top:1px solid 
 QFrame#answerTable, QFrame#noticeSource { background:$surface; border:1px solid $line; border-radius:12px; }
 QFrame#answerHeader { background:$subtle; border-top-left-radius:11px; border-top-right-radius:11px; }
 QLabel#priorityHigh, QLabel#priorityMedium, QLabel#priorityLow { border-radius:7px; padding:2px 8px; }
-QPushButton#sourceLink { color:$ink; background:$subtle; padding:5px 9px; font-size:13px; font-weight:500; }
-QPushButton#sourceLink:enabled:hover { background:$selection; }
-QPushButton#paperLink { color:$muted; font-size:13px; padding:2px 6px; }
-QPushButton#paperLink:enabled:hover { color:$ink; background:$subtle; }
+QPushButton#sourceLink { color:$accent; background:$brand; padding:5px 9px; font-size:13px; font-weight:500; }
+QPushButton#sourceLink:enabled:hover { background:$brand_deep; }
+QPushButton#paperLink { color:$accent; font-size:13px; padding:2px 6px; }
+QPushButton#paperLink:enabled:hover { color:$accent; background:$brand; }

@@ -16,21 +16,24 @@ QFrame#bookingCheck { background:$guide; border:1px solid $line; border-radius:1
 QPushButton#checkOrder { background:$surface; border:1px solid $line; font-size:13px; font-weight:500; padding:5px 10px; }
 QPushButton#checkOrder:hover, QPushButton#checkOrder:focus { border-color:$warning; color:$warning; }
 
-/* 侧栏选中项用灰底加粗，强调色只留在图标上。 */
+/* 侧栏选中项用浅红底，文字和图标用校徽红。 */
 QFrame#rail { background:$rail; }
 QFrame#rail QPushButton#nav:enabled:hover { background:$soft; }
 QFrame#rail QPushButton#newChat {
-    background:$surface; color:$ink; border:1px solid $line; font-weight:500;
+    background:$fill; color:$inverse; border:1px solid transparent; font-weight:600;
 }
-QFrame#rail QPushButton#newChat:hover, QFrame#rail QPushButton#newChat:focus { border-color:$focus; }
-QFrame#rail QPushButton#newChat:disabled { color:$control; background:$rail; }
-QFrame#rail QLabel#shortcut { color:$secondary; background:transparent; }
+QFrame#rail QPushButton#newChat:hover { background:$hover; }
+QFrame#rail QPushButton#newChat:focus { border-color:$brand_line; }
+QFrame#rail QPushButton#newChat:disabled { color:$secondary; background:$selection; }
+QFrame#rail QLabel#shortcut { color:$inverse; background:transparent; }
+QFrame#rail QLabel#shortcut:disabled { color:$secondary; }
 QPushButton#nav[nested="true"] { padding-left:33px; color:$muted; font-size:13px; min-height:31px; }
 QPushButton#nav[pinned="true"] { padding:0 7px; font-size:13px; min-height:31px; }
-QFrame#rail QPushButton#nav[active="true"] { background:$selection; border-color:transparent; color:$ink; }
+QFrame#rail QPushButton#nav[active="true"] { background:$brand; border-color:transparent; color:$accent; }
 QFrame#rail QLabel#counter, QFrame#rail QLabel#unread {
     color:$muted; background:$selection; font-size:12px; font-weight:500; border-radius:9px;
 }
+QFrame#rail QLabel#unread { color:$inverse; background:$fill; }
 QListWidget#historyList { font-size:13px; }
 QListWidget#historyList::item { padding:7px; margin:1px 0; }
 QListWidget#historyList::item:enabled:hover { background:$soft; }
