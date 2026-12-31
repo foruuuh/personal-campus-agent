@@ -15,6 +15,7 @@ from app.knowledge.evidence import (
     extractive_answer,
     has_only_guides,
 )
+from app.mcp.tools import PREFIX
 from app.runtime.events import GuidePreview, Kind
 from app.runtime.output import ApprovedBody, Revision
 from app.runtime.presentation import DisplayOptions
@@ -282,6 +283,7 @@ class AnswerReview:
                 for e in records
             ),
             venues=bool(overview),
+            external=any(e.name.startswith(PREFIX) for e in records),
             receipts=local,
             display=bool(options.allowed),
         )

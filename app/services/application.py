@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.database import open_database
 from app.db.history import INDEPENDENT, History
+from app.mcp import MCPService
 from app.memory.background import BackgroundMemory
 from app.memory.consolidation import consolidate
 from app.memory.store import MemoryStore
@@ -79,6 +80,8 @@ class CampusService:
         self._sessions = sessions
         self._closed = False
         self._runs = {}
+        # 外部服务与校园账号无关，切换账号时保持连接。创建时不连接。
+        self.mcp = MCPService()
         spaces = WorkspaceStore(sessions, owner)
         self.auth = CampusAuthService(
             sessions,
@@ -160,6 +163,7 @@ class CampusService:
         self.learning.close()
         self.shuttle.close()
         self.notices.close()
+        self.mcp.close()
         self.auth.close()
 
 

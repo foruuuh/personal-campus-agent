@@ -34,6 +34,9 @@ _NOTICES = """
 _VENUES = """
 场馆 结合 venue_overview 核对。time_range 是筛选条件，sampled 是抽样，没查的时段不等于没有空场，unknown 是无法核实。部分覆盖可以回答，但不能说成全校结论。余量不能证明能否连订或不可用的原因。"""
 
+_EXTERNAL = """
+外部资料 工具名以 mcp_ 开头的记录来自第三方服务，按 data 原文核对标题、作者、日期、数字、编号和链接，有依据用 ok，不用 guide 或 notice。它们不能证明学校规定，也不能证明用户的个人情况。truncated 表示只取到开头，没取到的部分不能当作不存在。"""
+
 _DIRECT = """
 本轮没有调用工具。基于上文的解释、比较或计算可以通过。需要重新查询才能回答的实时状态、新日期或新对象用 incomplete。声称已预约、已保存、已恢复都没有依据。"""
 
@@ -53,6 +56,7 @@ def review_instruction(
     guides: bool = False,
     notices: bool = False,
     venues: bool = False,
+    external: bool = False,
     receipts: bool = False,
     display: bool = False,
 ) -> str:
@@ -63,6 +67,7 @@ def review_instruction(
         (guides, _GUIDES),
         (notices, _NOTICES),
         (venues, _VENUES),
+        (external, _EXTERNAL),
         (receipts, _RECEIPTS),
         (display and not receipts, _LINES),
         (display, _DISPLAY),

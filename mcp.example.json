@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "arxiv": {
+      "enabled": false,
+      "title": "arXiv 论文",
+      "summary": "查找论文，阅读摘要",
+      "command": "uvx",
+      "args": ["arxiv-mcp-server==0.8.5", "--storage-path", "papers"],
+      "tools": ["search_papers", "get_abstract"],
+      "features": [
+        {
+          "title": "阅读论文全文",
+          "hint": "会把论文保存到本机",
+          "enabled": false,
+          "tools": ["get_paper_outline", "read_paper_section"],
+          "trusted_tools": ["download_paper"]
+        }
+      ]
+    }
+  }
+}

@@ -17,10 +17,14 @@ dependencies = [
 [project.optional-dependencies]
 desktop = [
     "keyring>=25,<26 ; sys_platform == 'darwin' or sys_platform == 'win32'",
-    "personal-campus-agent[rag,szu]",
+    "personal-campus-agent[mcp,rag,szu]",
     "pyside6-essentials>=6.8,<7",
     "pyside6-webengine>=6.12,<7",
     "qtawesome>=1.4,<2",
+]
+mcp = [
+    # 依赖的 cryptography 不再提供 Intel Mac 安装包，这类机器不装，外部工具保持关闭。
+    "mcp>=2.4,<3 ; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]
 rag = [
     "huggingface-hub>=1,<3",

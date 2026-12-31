@@ -222,6 +222,7 @@ class ChatRun:
             else None,
             shuttle=self._app.shuttle.routes,
             shuttle_watch=self._app.shuttle.watch if features else None,
+            mcp=self._app.mcp if features else None,
         )
         answer = agent.chat(self._question)
         self.state.complete()

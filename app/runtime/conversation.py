@@ -9,6 +9,7 @@ from app.campus.szu.shuttle import ShuttleService, ShuttleWatch, register_shuttl
 from app.campus.szu.sports.tools import register_booking_tools, register_sports_tool
 from app.knowledge.catalog import source_line
 from app.knowledge.tools import guide_evidence, register_knowledge_tool
+from app.mcp import EXTERNAL_GUIDE, MCPService, register_mcp_tools
 from app.memory import Extraction, MemoryAgent, MemoryManager
 from app.memory.agent import SemanticRequest
 from app.memory.background import LearningJob, LearningSource
@@ -53,6 +54,7 @@ def create_agent(
     review_booking: Callable | None = None,
     shuttle: ShuttleService | None = None,
     shuttle_watch: ShuttleWatch | None = None,
+    mcp: MCPService | None = None,
 ) -> CampusAgent:
     memory_agent = MemoryAgent(extract) if auto_extract else None
     shuttle = shuttle or ShuttleService()
@@ -96,6 +98,9 @@ def create_agent(
                     turn.working,
                 )
         register_shuttle_tools(turn.tools, shuttle, shuttle_watch, working=turn.working)
+        external = bool(
+            mcp and not memory.temporary and register_mcp_tools(turn.tools, mcp, check_cancelled)
+        )
         prepared = context.prepare(messages)
 
         review = None
@@ -148,6 +153,7 @@ def create_agent(
                     **prompt[0],
                     "content": prompt[0]["content"]
                     + OUTPUT_GUIDE
+                    + (EXTERNAL_GUIDE if external else "")
                     + f"一次最多调用 {MAX_CALLS_PER_ROUND} 个工具，可以分批。",
                 }
                 turn.tools.output = OutputPolicy(

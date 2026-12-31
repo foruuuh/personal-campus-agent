@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+# 外部服务配置可能含密钥，仓库只保留 mcp.example.json。
+/mcp.json
 /.secrets/
 *.key
 *.pem

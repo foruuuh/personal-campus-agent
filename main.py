@@ -33,6 +33,8 @@ def main():
                 stream.reconfigure(encoding="utf-8")
     try:
         with open_service() as service:
+            if not args.local:
+                service.mcp.start()
             session = service.session(MAIN, personal_mode=not args.confirm_reads)
             chat_loop(session, args)
     except (StorageError, OSError):

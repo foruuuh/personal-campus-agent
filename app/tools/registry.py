@@ -69,6 +69,8 @@ class Tool:
     changes_state: bool = False
     # 显式传 null 有“清空原条件”的含义时，声明中保留空值分支。
     nullable: bool = False
+    # 外部服务自带参数声明时原样使用，不从 args_model 生成。
+    parameters: dict | None = None
 
     def schema(self) -> dict:
         return {
@@ -76,9 +78,9 @@ class Tool:
             "function": {
                 "name": self.name,
                 "description": self.description,
-                "parameters": slim_schema(
-                    self.args_model.model_json_schema(), keep_null=self.nullable
-                ),
+                "parameters": self.parameters
+                if self.parameters is not None
+                else slim_schema(self.args_model.model_json_schema(), keep_null=self.nullable),
             },
         }
 
