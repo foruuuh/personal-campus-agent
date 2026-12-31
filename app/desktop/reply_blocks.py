@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.desktop.drafts import LINE_BREAK, polish
 from app.desktop.menus import append_draft, selectable
 from app.desktop.cards import TASK_OPERATIONS, TaskToggle
 from app.desktop.activity import ToolDisclosure as ToolDisclosure
@@ -41,7 +42,6 @@ from app.services.contracts import (
     ViewSnapshot,
     linked_guides,
     parse_markdown,
-    table_rows,
 )
 
 _LINK = re.compile(r"https://\S+")
@@ -128,18 +128,91 @@ def task_view(text, steps):
     return rendered, ordered
 
 
+def _cell(nodes):
+    """单元格的纯文字与带格式的写法。链接只显示名称，与正文一致，不发起访问。"""
+    plain, rich = "", ""
+    for node in nodes:
+        inner, markup = _cell(node.children)
+        if node.type == "text":
+            inner, markup = node.content, escape(node.content)
+        elif node.type in ("softbreak", "hardbreak"):
+            inner = markup = " "
+        elif node.type == "code_inline":
+            inner = node.content
+            markup = f"<code>{escape(inner)}</code>"
+        elif node.type == "strong":
+            markup = f"<b>{markup}</b>"
+        elif node.type == "em":
+            markup = f"<i>{markup}</i>"
+        elif node.type == "link":
+            markup = f"<a>{markup}</a>"
+        plain += inner
+        rich += markup
+    return plain, rich
+
+
+class Formulas(str):
+    """带公式的单元格原文。"""
+
+
+def answer_table(raw, tasks=()):
+    """所有表格用同一种样式。列数或行数过多时返回 None，按文档内的表格显示。"""
+    polished, formulas = polish(raw)
+    visible, marker = display_markdown(polished)
+    nodes = [n for n in parse_markdown(visible).children if n.type == "table"]
+    if len(nodes) != 1 or len(nodes[0].children) != 2:
+        return None
+    rows, markups = [], []
+    for row in (row for group in nodes[0].children for row in group.children):
+        cells, rich = [], []
+        for cell in row.children:
+            children = [c for c in cell.children[0].children if c.type != "text" or c.content]
+            plain, markup = _cell(children)
+            if marker:
+                plain, markup = plain.replace(marker, ""), markup.replace(marker, "")
+            source = cell.children[0].content
+            if any(mark in source for mark in formulas):
+                # 含公式的单元格交给正文组件排版。
+                for mark, (latex, _) in formulas.items():
+                    source = source.replace(mark, f"\\({latex}\\)")
+                    plain = plain.replace(mark, latex)
+                if marker:
+                    source = source.replace(marker, "")
+                cells.append((plain, False))
+                rich.append(Formulas(source))
+                continue
+            bold = len(children) == 1 and children[0].type == "strong"
+            simple = markup in (escape(plain), f"<b>{escape(plain)}</b>")
+            cells.append((plain.replace(LINE_BREAK, "\n").strip(), bold))
+            rich.append("" if simple else markup.replace(LINE_BREAK, "<br>"))
+        rows.append(cells)
+        markups.append(rich)
+    if not 2 <= len(rows[0]) <= 6 or len(rows) > 41:
+        return None
+    return AnswerTable(rows, tasks, markups)
+
+
+def _span(text):
+    return sum(2 if east_asian_width(c) in ("W", "F") else 1 for c in text)
+
+
 class AnswerTable(QFrame):
-    def __init__(self, rows, tasks=()):
+    def __init__(self, rows, tasks=(), markups=()):
         super().__init__(objectName="answerTable")
         grid = QGridLayout(self)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(0)
         headers = [text for text, _ in rows[0]]
+        planned = any(title in TASK_COLUMNS for title in headers)
         for j, title in enumerate(headers):
             if title in ("#", "序号") and all(len(row[j][0]) <= 3 for row in rows):
                 grid.setColumnMinimumWidth(j, 54)
             else:
-                units = 1 if title == "优先级" else 3 if title in TASK_COLUMNS else 2
+                # 列宽按内容分配，短列不占地方，长列也不会独占整行。
+                longest = max(_span(part) for row in rows for part in row[j][0].split("\n"))
+                units = min(max(longest, 8), 30)
+                if planned:
+                    units = 1 if title == "优先级" else 3 if title in TASK_COLUMNS else 2
                 grid.setColumnStretch(j, units)
         for i, row in enumerate(rows):
             if i > 1:
@@ -166,16 +239,25 @@ class AnswerTable(QFrame):
                     if title in TASK_COLUMNS and i <= len(tasks) and tasks[i - 1].title == value:
                         cell.addWidget(TaskToggle(tasks[i - 1]))
                     strong = bold or "时段" in title or title == "时间"
-                    cell.addWidget(_text(value, bold=strong, size=CHAT_FONT_PX - 1), 1)
+                    if markups and isinstance(markups[i][j], Formulas):
+                        from app.desktop.widgets import RichAnswer
+
+                        cell.addWidget(RichAnswer(markups[i][j], line_height=100), 1)
+                        grid.addLayout(cell, 2 * i, j)
+                        continue
+                    text = _text(value, bold=strong, size=CHAT_FONT_PX - 1)
+                    if markups and markups[i][j]:
+                        text.setTextFormat(Qt.TextFormat.RichText)
+                        tint_links(text, markups[i][j])
+                    cell.addWidget(text, 1)
                 grid.addLayout(cell, 2 * i, j)
             grid.setRowMinimumHeight(2 * i, 35 if not i else 41)
 
 
 def draft_table(raw):
-    """输出途中的表格与最终回答用同一个组件。含链接等复杂单元格时按文字表格显示。"""
-    rows = table_rows(parse_markdown(raw).children[0])
-    if rows:
-        return AnswerTable(rows)
+    """输出途中的表格与最终回答用同一个组件。"""
+    if table := answer_table(raw):
+        return table
     view = label(raw, 13, MUTED)
     view.setWordWrap(True)
     return view
@@ -432,8 +514,7 @@ def reply_blocks(text, lookup=None, tasks=()):
                 if all(papers):
                     component = PaperList(papers)
             elif child.type == "table":
-                if rows := table_rows(child):
-                    component = AnswerTable(rows, tasks)
+                component = answer_table(raw, tasks)
             elif child.type == "paragraph" and (footer := guide_footer(raw)):
                 component = footer
             elif items and child.type in ("paragraph", "list_item"):

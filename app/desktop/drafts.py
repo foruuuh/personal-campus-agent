@@ -2,16 +2,96 @@
 
 import re
 
+from app.desktop.formula import typeset
 from app.services.contracts import parse_markdown
 
 LINE_BREAK = "\u2028"
+# 公式在 Markdown 里先用单个私有字符占位，排版后换成图形。
+_FIRST_MARK = 0xE000
 _FENCE = re.compile(r"\s*(```|~~~)")
 # 刚写到一半、单独出现时还没有意义的标记。
 _MARK_ONLY = re.compile(r"[\s>]*(#{1,6}|\d{1,3}[.)]?|[-*+_=~|:\s]*|`{1,2})\s*")
-_OPEN_LINK = re.compile(r"!?\[([^\[\]]*)(\](\([^()\s]*)?)?$")
+_OPEN_LINK = re.compile(r"(?<!\\)!?\[([^\[\]]*)(\](\([^()\s]*)?)?$")
 _CODE = re.compile(r"`[^`]*`")
 _GAP = re.compile(r"(?<=[，。：；！？、）」》])(\*{0,2}) +(?=[\u4e00-\u9fff])")
 _DIVIDER = re.compile(r"\s*\|?[\s:|-]*-[\s:|-]*\|?\s*")
+_RULE = re.compile(r" {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*")
+_HEADING = re.compile(r" {0,3}#{1,6}\s")
+_BR = re.compile(r"[ \t]*<br\s*/?>[ \t]*", re.I)
+_MATH_BLOCK = re.compile(r"\\\[(.+?)\\\]|\$\$(.+?)\$\$", re.S)
+# 单个 $ 也用于金额和变量名，只认紧贴内容、两侧不接字母数字的一对。
+_MATH_INLINE = re.compile(
+    r"\\\((.+?)\\\)|(?<![\w$\\])\$(?![\s$])((?:\\(?:text|mathrm|textbf)\{[^{}$\n]*\}|[^$\n\u4e00-\u9fff])+?)(?<![\s\\])\$(?![\w$])",
+    re.A,
+)
+_OPEN_MATH = re.compile(
+    r"\\\((?:(?!\\\)).)*$|(?<![\w$\\])\$(?![\s\d$])[^$\u4e00-\u9fff]{0,120}$", re.A
+)
+# 只写出开头的转义符、<br> 和 $$。
+_HALF = re.compile(r"(?<!\\)\\$|<(?:b(?:r\s*/?)?)?$")
+
+
+def _outside_code(text, change):
+    """只改正文，围栏代码和行内代码原样保留。"""
+    parts, plain, fenced = [], [], False
+
+    def flush():
+        if plain:
+            body = "\n".join(plain)
+            pieces, at = [], 0
+            for code in _CODE.finditer(body):
+                pieces += [change(body[at : code.start()]), code.group()]
+                at = code.end()
+            parts.append("".join([*pieces, change(body[at:])]))
+            plain.clear()
+
+    for line in text.split("\n"):
+        if fence := bool(_FENCE.match(line)):
+            fenced = not fenced
+        if fence or fenced:
+            flush()
+            parts.append(line)
+        else:
+            plain.append(line)
+    flush()
+    return "\n".join(parts)
+
+
+def polish(text):
+    """返回适合显示的文字和其中的公式。公式换成占位字符，<br> 换成换行，多余的分隔线去掉。"""
+    formulas = {}
+
+    def mark(hit, display):
+        source = (hit[1] or hit[2]).strip()
+        if typeset(source, display) is None:
+            return f"\n\n```latex\n{source}\n```\n\n" if display else f"`{source}`"
+        code = _FIRST_MARK + len(formulas)
+        while chr(code) in text or chr(code) in formulas:
+            code += 1
+        formulas[chr(code)] = source, display
+        return f"\n\n{chr(code)}\n\n" if display else chr(code)
+
+    if "\\[" in text or "$$" in text:
+        text = _outside_code(text, lambda s: _MATH_BLOCK.sub(lambda hit: mark(hit, True), s))
+    if "\\(" in text or "$" in text:
+        text = _outside_code(text, lambda s: _MATH_INLINE.sub(lambda hit: mark(hit, False), s))
+    if "<" in text:
+        text = _outside_code(text, lambda s: _BR.sub(LINE_BREAK, s))
+    lines, fenced, shown = text.split("\n"), False, []
+    for i, line in enumerate(lines):
+        if _FENCE.match(line):
+            fenced = not fenced
+        if fenced or not _RULE.fullmatch(line):
+            shown.append(line)
+            continue
+        before = next((s for s in reversed(shown) if s.strip()), "")
+        after = next((s for s in lines[i + 1 :] if s.strip()), "")
+        if not before or not after or _HEADING.match(before) or _HEADING.match(after):
+            shown.append("")
+        elif not _RULE.fullmatch(after):
+            # 紧跟正文的 --- 在标准语法里会把上一行变成标题。
+            shown += ["", "---", ""]
+    return "\n".join(shown), formulas
 
 
 def _in_fence(lines):
@@ -26,6 +106,20 @@ def tidy(text):
         if re.fullmatch(r"\s*(`{1,3}|~{1,3})\s*", lines[-1]):
             lines.pop()
         return "\n".join(lines)
+    if "`" not in lines[-1]:
+        lines[-1] = _HALF.sub("", lines[-1])
+        text = "\n".join(lines)
+    # 公式写完再显示，避免先露出源码。
+    for opening, closing in (("\\[", "\\]"), ("$$", "$$")):
+        head, found, tail = text.rpartition(opening)
+        unfinished = text.count("$$") % 2 if opening == closing else closing not in tail
+        if found and unfinished and not _in_fence(head.split("\n")):
+            return tidy(head.rstrip())
+    if "`" not in lines[-1]:
+        closed = _MATH_INLINE.sub(lambda hit: "\0" * len(hit[0]), lines[-1])
+        if hit := _OPEN_MATH.search(closed):
+            lines[-1] = lines[-1][: hit.start()]
+            text = "\n".join(lines)
     if lines[-1].strip() and _MARK_ONLY.fullmatch(lines[-1]):
         return "\n".join(lines[:-1])
     line = lines[-1]

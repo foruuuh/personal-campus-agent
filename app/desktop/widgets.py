@@ -1,21 +1,28 @@
 """桌面端的输入框、欢迎页和对话气泡。所有组件都在 Qt 主线程使用。"""
 
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from math import ceil
 from time import perf_counter
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QMimeData, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFontDatabase,
     QPainter,
+    QPen,
+    QPolygonF,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
     QTextFormat,
+    QTextFrameFormat,
+    QTextLength,
     QTextListFormat,
+    QTextTable,
 )
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
@@ -36,7 +43,8 @@ from app.desktop.overview import Welcome
 from app.desktop.activity import LiveActivity, fade, reply_time
 from app.desktop.cards import ReceiptCard, result_cards, TaskToggle
 from app.desktop.choices import Followups
-from app.desktop.drafts import close_gaps, keep_breaks, segments, tidy
+from app.desktop.drafts import close_gaps, keep_breaks, polish, segments, tidy
+from app.desktop.formula import DISPLAY, OBJECT, SOURCE, FormulaObject
 from app.desktop.reply_blocks import NoticeCard, display_markdown, draft_table, task_view
 from app.services.contracts import GuidePreview, Result, SportsPreview
 from app.desktop.reply_blocks import AnswerTable, ToolDisclosure, guide_footer, reply_blocks
@@ -191,17 +199,27 @@ _BULLETS = (
     QTextListFormat.Style.ListCircle,
     QTextListFormat.Style.ListSquare,
 )
+_LANGUAGES = {
+    "": "文本", "text": "文本", "txt": "文本", "plaintext": "文本", "latex": "公式", "tex": "公式",
+    "py": "Python", "python": "Python", "js": "JavaScript", "javascript": "JavaScript",
+    "ts": "TypeScript", "typescript": "TypeScript", "cpp": "C++", "c++": "C++", "cs": "C#",
+    "csharp": "C#", "sh": "Shell", "shell": "Shell", "bash": "Bash", "zsh": "Shell",
+    "md": "Markdown", "markdown": "Markdown", "matlab": "MATLAB", "go": "Go",
+}  # fmt: skip
+_CODE_HEAD = 30
 
 
 class RichAnswer(TextBrowser):
     """只用 Qt 的文本排版，模型返回的链接与资源不能发起外部访问。"""
 
-    def __init__(self, text):
+    def __init__(self, text, *, line_height=126):
         super().__init__()
         self.setObjectName("chatAnswer")
+        self.line_height = line_height
         self.streaming = False
         self.pulse = QTimer(self, interval=65)
         self.phase = 0
+        self.copiers = []
         self.pulse.timeout.connect(self.breathe)
         self.setOpenLinks(False)
         self.setOpenExternalLinks(False)
@@ -210,6 +228,8 @@ class RichAnswer(TextBrowser):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.document().setDocumentMargin(0)
         self.document().setIndentWidth(25)
+        self.formulas = FormulaObject(self)
+        self.document().documentLayout().registerHandler(OBJECT, self.formulas)
         self.document().documentLayout().documentSizeChanged.connect(self._resize)
         self.render(text)
 
@@ -243,8 +263,10 @@ class RichAnswer(TextBrowser):
         self.pulse.stop()
         self.streaming = False
         self.panels = []
+        self.marks = []
         self.inline_code = []
         self.links = []
+        text, formulas = polish(text)
         visible, marker = display_markdown(close_gaps(text))
         self.document().setMarkdown(
             keep_breaks(visible),
@@ -260,6 +282,19 @@ class RichAnswer(TextBrowser):
             hit = QTextCursor(doc)
             while not (hit := doc.find(marker, hit)).isNull():
                 hit.removeSelectedText()
+        displayed = set()
+        for mark, (source, display) in formulas.items():
+            hit = doc.find(mark)
+            if hit.isNull():
+                continue
+            style = hit.charFormat()
+            style.setObjectType(OBJECT)
+            style.setProperty(SOURCE, source)
+            style.setProperty(DISPLAY, display)
+            style.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignMiddle)
+            hit.insertText("\ufffc", style)
+            if display:
+                displayed.add(hit.blockNumber())
         block = doc.begin()
         first = text.split("\n\n", 1)[0]
         lead = (
@@ -270,21 +305,30 @@ class RichAnswer(TextBrowser):
             and first.count("**") == 2
         )
         previous = None
-        was_list = after_heading = False
+        depth = 0
+        after_heading = False
         while block.isValid():
             cursor.setPosition(block.position())
             fmt = block.blockFormat()
             code = fmt.hasProperty(QTextFormat.Property.BlockCodeFence)
             quote = fmt.intProperty(QTextFormat.Property.BlockQuoteLevel)
+            rule = fmt.hasProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth)
+            formula = block.blockNumber() in displayed
+            table = cursor.currentTable()
             panel = "code" if code else "quote" if quote else None
             fmt.setLineHeight(
-                122 if code else 126, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
+                122 if code else self.line_height,
+                QTextBlockFormat.LineHeightTypes.ProportionalHeight.value,
             )
             # 段距要明显大于行距，列表项之间收紧，标题靠近自己的下文。
             heading = fmt.headingLevel()
             listed = bool(block.textList())
-            gap = 24 if heading else 6 if listed and was_list else 9 if after_heading else 14
-            was_list, after_heading = listed, bool(heading)
+            level = block.textList().format().indent() if listed else 0
+            gap = 24 if heading else 9 if after_heading else 14
+            if level and depth:
+                # 子项贴近所属的上一级，回到上一级时稍微放开。
+                gap = 4 if level > depth or level > 1 else 7
+            depth, after_heading = level, bool(heading)
             if panel:
                 # 只记录块边界。窗口变宽或改变主题时按排版后的实际位置重画。
                 if previous == panel:
@@ -293,13 +337,20 @@ class RichAnswer(TextBrowser):
                     gap = 0 if code else 5
                 else:
                     self.panels.append((panel, block, block))
-                    gap = 18
+                    gap = 18 + _CODE_HEAD if code else 18
                 fmt.setLeftMargin(14 * max(1, quote))
                 fmt.setRightMargin(12)
                 fmt.setNonBreakableLines(False)
             if previous and previous != panel:
                 gap += 9
-            fmt.setTopMargin(gap if block.position() else 0)
+            if rule:
+                fmt.clearProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth)
+                fmt.setLineHeight(5, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+                self.marks.append(("rule", block))
+            if formula:
+                fmt.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+                fmt.setLineHeight(100, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+            fmt.setTopMargin(0 if table or not block.position() else gap)
             fmt.setBottomMargin(0)
             cursor.setBlockFormat(fmt)
             # 控制大标题的字号，保留行内链接和强调格式。代码块使用平台自带的等宽字体。
@@ -316,12 +367,13 @@ class RichAnswer(TextBrowser):
                     self._resize_text(
                         cursor, block, CHAT_FONT_PX + {0: 1, 1: 5, 2: 4, 3: 2}.get(heading, 0)
                     )
-            if listed and block.textList().format().style() in _BULLETS:
-                # 圆点的大小取自段落字体，缩小后不会比文字还抢眼。
-                style = QTextCharFormat()
-                style.setProperty(QTextFormat.Property.FontPixelSize, CHAT_FONT_PX - 4)
-                cursor.setPosition(block.position())
-                cursor.setBlockCharFormat(style)
+            if listed:
+                kind = fmt.marker()
+                if kind != QTextBlockFormat.MarkerType.NoMarker:
+                    done = kind == QTextBlockFormat.MarkerType.Checked
+                    self.marks.append(("done" if done else "todo", block))
+                elif block.textList().format().style() in _BULLETS:
+                    self.marks.append(("dot" if level < 2 else "ring", block))
             if not code:
                 fragment = block.begin()
                 while not fragment.atEnd():
@@ -333,13 +385,60 @@ class RichAnswer(TextBrowser):
                     fragment += 1
             previous = panel
             block = block.next()
+        # 圆点和勾选框自己画，大小、间距和颜色才能与待办页一致。
+        for kind, item in self.marks:
+            if kind != "rule" and (group := item.textList()):
+                style = group.format()
+                if style.style() in _BULLETS:
+                    style.setStyle(QTextListFormat.Style.ListStyleUndefined)
+                    group.setFormat(style)
         frame = doc.rootFrame()
         margins = frame.frameFormat()
-        margins.setTopMargin(9 if self.panels and self.panels[0][1] == doc.begin() else 0)
-        margins.setBottomMargin(9 if previous else 0)
+        leading = self.panels[0][0] if self.panels and self.panels[0][1] == doc.begin() else ""
+        margins.setTopMargin(9 + _CODE_HEAD if leading == "code" else 9 if leading else 0)
+        margins.setBottomMargin(11 if previous else 0)
         frame.setFrameFormat(margins)
         self.recolor_code()
         cursor.endEditBlock()
+        self._sync_copiers()
+
+    def _sync_copiers(self):
+        """每个代码块一个复制按钮。输出途中反复重排时复用，不重新创建。"""
+        blocks = [(a, b) for kind, a, b in self.panels if kind == "code"]
+        while len(self.copiers) < len(blocks):
+            item = QToolButton(self.viewport(), objectName="copyCode")
+            item.setIcon(icon("copy", MUTED))
+            item.setIconSize(QSize(15, 15))
+            item.setFixedSize(26, 24)
+            item.setCursor(Qt.CursorShape.PointingHandCursor)
+            item.setToolTip("复制代码")
+            item.setAccessibleName("复制代码")
+            item.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            item.clicked.connect(partial(self._copy_code, item))
+            self.copiers.append(item)
+        layout = self.document().documentLayout()
+        for index, item in enumerate(self.copiers):
+            item.setVisible(index < len(blocks))
+            if index < len(blocks):
+                top = layout.blockBoundingRect(blocks[index][0]).top()
+                item.move(self.viewport().width() - 32, int(top) - _CODE_HEAD - 4)
+
+    def _copy_code(self, item, *_):
+        blocks = [(a, b) for kind, a, b in self.panels if kind == "code"]
+        block, last = blocks[self.copiers.index(item)]
+        lines = [block.text()]
+        while block != last:
+            block = block.next()
+            lines.append(block.text())
+        QApplication.clipboard().setText("\n".join(lines))
+        item.setIcon(icon("check-bold", ACCENT))
+        item.setToolTip("已复制")
+
+        def restore():
+            item.setIcon(icon("copy", MUTED))
+            item.setToolTip("复制代码")
+
+        QTimer.singleShot(1400, item, restore)
 
     @staticmethod
     def _resize_text(cursor, block, size):
@@ -382,28 +481,65 @@ class RichAnswer(TextBrowser):
                 cursor.setPosition(start)
                 cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
                 cursor.mergeCharFormat(style)
+        for table in self.document().rootFrame().childFrames():
+            if isinstance(table, QTextTable):
+                self._style_table(table)
         self.viewport().update()
+
+    @staticmethod
+    def _style_table(table):
+        """列表里的表格、列数很多的表格留在文档内，外观向独立表格靠拢。"""
+        style = table.format()
+        style.setBorder(1)
+        style.setBorderStyle(QTextFrameFormat.BorderStyle.BorderStyle_Solid)
+        style.setBorderBrush(QColor(COLORS["line"]))
+        style.setBorderCollapse(True)
+        style.setCellPadding(7)
+        style.setCellSpacing(0)
+        style.setTopMargin(10)
+        style.setWidth(QTextLength(QTextLength.Type.PercentageLength, 100))
+        table.setFormat(style)
+        for column in range(table.columns()):
+            cell = table.cellAt(0, column)
+            shade = cell.format()
+            shade.setBackground(QColor(COLORS["subtle"]))
+            cell.setFormat(shade)
+
+    def createMimeDataFromSelection(self):
+        """复制选中的公式时给出 LaTeX 原文，图形本身没有文字。"""
+        data = super().createMimeDataFromSelection()
+        if "\ufffc" not in data.text():
+            return data
+        cursor = self.textCursor()
+        sources = []
+        block = self.document().findBlock(cursor.selectionStart())
+        while block.isValid() and block.position() < cursor.selectionEnd():
+            part = block.begin()
+            while not part.atEnd():
+                span = part.fragment()
+                if (source := span.charFormat().property(SOURCE)) and (
+                    cursor.selectionStart() <= span.position() < cursor.selectionEnd()
+                ):
+                    mark = "$$" if span.charFormat().property(DISPLAY) else "$"
+                    sources.append(mark + source + mark)
+                part += 1
+            block = block.next()
+        remaining = iter(sources)
+        plain = QMimeData()
+        plain.setText(re.sub("\ufffc", lambda _: next(remaining, ""), data.text()))
+        return plain
 
     def loadResource(self, kind, url):
         return None
 
     def paintEvent(self, event):
-        if self.panels:
-            layout = self.document().documentLayout()
+        if self.panels or self.marks:
             with QPainter(self.viewport()) as painter:
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-                painter.setPen(Qt.PenStyle.NoPen)
-                for kind, first, last in self.panels:
-                    top = layout.blockBoundingRect(first).top() - 7
-                    bottom = layout.blockBoundingRect(last).bottom() + 8
-                    rect = QRectF(0, top, self.viewport().width(), bottom - top)
-                    if kind == "code":
-                        painter.setBrush(QColor(COLORS["subtle"]))
-                        painter.drawRoundedRect(rect, 9, 9)
-                    else:
-                        # 引用只画一条竖线，和代码块的底色区分开。
-                        painter.setBrush(QColor(COLORS["brand_line"]))
-                        painter.drawRoundedRect(QRectF(0, top + 6, 3, rect.height() - 12), 1, 1)
+                for panel in self.panels:
+                    self._paint_panel(painter, *panel)
+                for mark in self.marks:
+                    self._paint_mark(painter, *mark)
         super().paintEvent(event)
         if self.streaming:
             # 光标不写入文档，选中或复制时不会混进正文。
@@ -418,8 +554,75 @@ class RichAnswer(TextBrowser):
                     rect.x() + 1, rect.y() + 2, 2, rect.height() - 4, QColor(COLORS["accent"])
                 )
 
+    def _paint_panel(self, painter, kind, first, last):
+        layout = self.document().documentLayout()
+        top = layout.blockBoundingRect(first).top() - 7
+        bottom = layout.blockBoundingRect(last).bottom() + (10 if kind == "code" else 8)
+        painter.setPen(Qt.PenStyle.NoPen)
+        if kind == "quote":
+            # 引用只画一条竖线，和代码块的底色区分开。
+            painter.setBrush(QColor(COLORS["brand_line"]))
+            painter.drawRoundedRect(QRectF(0, top + 6, 3, bottom - top - 12), 1, 1)
+            return
+        top -= _CODE_HEAD
+        width = self.viewport().width()
+        painter.setBrush(QColor(COLORS["subtle"]))
+        painter.drawRoundedRect(QRectF(0, top, width, bottom - top), 10, 10)
+        name = first.blockFormat().stringProperty(QTextFormat.Property.BlockCodeLanguage).strip()
+        name = _LANGUAGES.get(name.lower(), name[:20].capitalize())
+        font = self.font()
+        font.setPixelSize(12)
+        painter.setFont(font)
+        painter.setPen(QColor(COLORS["muted"]))
+        title = QRectF(14, top, width - 60, _CODE_HEAD)
+        painter.drawText(title, Qt.AlignmentFlag.AlignVCenter, name)
+        painter.setPen(QPen(QColor(COLORS["line"]), 1))
+        painter.drawLine(QPointF(0, top + _CODE_HEAD), QPointF(width, top + _CODE_HEAD))
+
+    def _paint_mark(self, painter, kind, block):
+        layout = block.layout()
+        if not layout.lineCount():
+            return
+        line = layout.lineAt(0)
+        origin = layout.position()
+        if kind == "rule":
+            y = round(origin.y() + line.y() + line.height() / 2) + 0.5
+            painter.setPen(QPen(QColor(COLORS["line"]), 1))
+            painter.drawLine(QPointF(0, y), QPointF(self.viewport().width(), y))
+            return
+        # 汉字的视觉中线在基线以上约 0.36 字高。
+        center = QPointF(
+            origin.x() + line.x() - 14, origin.y() + line.y() + line.ascent() - CHAT_FONT_PX * 0.36
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if kind == "dot":
+            painter.setBrush(QColor(COLORS["muted"]))
+            painter.drawEllipse(center, 2.5, 2.5)
+        elif kind == "ring":
+            painter.setPen(QPen(QColor(COLORS["muted"]), 1.1))
+            painter.drawEllipse(center, 2.3, 2.3)
+        elif kind == "todo":
+            painter.setPen(QPen(QColor(COLORS["control"]), 1.3))
+            painter.drawEllipse(center, 7, 7)
+        else:
+            painter.setBrush(QColor(COLORS["fill"]))
+            painter.drawEllipse(center, 7.5, 7.5)
+            tick = QPen(QColor(COLORS["inverse"]), 1.6)
+            tick.setCapStyle(Qt.PenCapStyle.RoundCap)
+            tick.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(tick)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            points = ((-3.2, 0.2), (-1, 2.5), (3.3, -2.2))
+            painter.drawPolyline(QPolygonF([center + QPointF(x, y) for x, y in points]))
+
     def _resize(self, size):
         self.setFixedHeight(ceil(size.height()) + 2)
+        self._sync_copiers()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_copiers()
 
 
 def avatar(name, size=35):

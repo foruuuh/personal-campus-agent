@@ -225,7 +225,8 @@ def tint(item, color, background="transparent", extra=""):
 def tint_links(item, markup):
     item.setProperty("linkMarkup", markup)
     item.setText(
-        f"<style>a {{ color: {COLORS['accent']}; text-decoration: none; }}</style>{markup}"
+        f"<style>a {{ color: {COLORS['accent']}; text-decoration: none; }}"
+        f"code {{ background: {COLORS['subtle']}; }}</style>{markup}"
     )
 
 

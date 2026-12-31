@@ -21,6 +21,7 @@ desktop = [
     "pyside6-essentials>=6.8,<7",
     "pyside6-webengine>=6.12,<7",
     "qtawesome>=1.4,<2",
+    "ziamath>=0.13,<0.14",
 ]
 mcp = [
     # 依赖的 cryptography 不再提供 Intel Mac 安装包，这类机器不装，外部工具保持关闭。

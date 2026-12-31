@@ -7,6 +7,9 @@ QFrame#replyActions { background:transparent; border:none; }
 QToolButton#replyAction { background:transparent; border:1px solid transparent; border-radius:8px; padding:0; }
 QToolButton#replyAction:enabled:hover, QToolButton#replyAction:checked { background:$soft; }
 QToolButton#replyAction:enabled:pressed, QToolButton#replyAction:checked:hover { background:$selection; }
+QToolButton#copyCode { background:transparent; border:1px solid transparent; border-radius:6px; padding:0; }
+QToolButton#copyCode:hover { background:$selection; }
+QToolButton#copyCode:focus { border:1px solid $focus; }
 QToolButton#jumpToLatest {
     background:$surface; border:1px solid $line; border-radius:17px; padding:0;
 }
