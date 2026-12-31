@@ -24,6 +24,7 @@ from app.campus.szu.sports.reservations import (
     cancellation_proposal,
     local_key,
 )
+from app.services.records import storage
 from app.services.sports_operations import candidates
 from app.services.sports_plans import SportsPlans
 
@@ -170,6 +171,11 @@ class BookingService:
         if self._closed:
             return None
         return self.session.request(fn, read_only=True)
+
+    @storage
+    def unverified_count(self) -> int:
+        """概览只读本机操作日志，不唤起校园会话。"""
+        return self.plans.operations.unverified_count()
 
     def history(self):
         def fetch(client):

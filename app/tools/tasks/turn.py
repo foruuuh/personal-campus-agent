@@ -219,7 +219,7 @@ class TaskTurn:
                 )
                 or self.turn.memory.context_epoch() != self.turn.epoch
             ):
-                return self._stop("未获授权共享任务，本轮已停止查询。可在「正在做」中本机查看。")
+                return self._stop("未获授权共享任务，本轮已停止查询。可在「待办」中本机查看。")
             self.visible.update({(t.id, t.version): t for t in new})
             logger.info("[Tasks] 本轮已授权 %d 条结构化记录", len(new))
         today = self.turn.today
@@ -478,7 +478,7 @@ class TaskTurn:
             filters=TaskFilters(), snapshot=ViewSnapshot(tuple(map(_ref, saved))), operation="add"
         )
         self.turn.working.record(focus)
-        lines = [f"本机已添加任务 {len(saved)} 项，已加入「正在做」。"]
+        lines = [f"本机已添加任务 {len(saved)} 项，已加入「待办」。"]
         lines.extend(
             f"{i}. {t.data.title} · {t.data.due or '未设日期'} · {PRIORITY[t.data.priority]}"
             for i, t in enumerate(saved, 1)
@@ -635,7 +635,7 @@ class TaskTurn:
             )
         except TaskConflict:
             return self._stop("待办或授权已变化，本次未删除。")
-        receipt = f"已移至「已取消」 {len(saved)} 项，可在「正在做」中恢复。\n" + "\n".join(
+        receipt = f"已移至「已取消」 {len(saved)} 项，可在「待办」中恢复。\n" + "\n".join(
             f"{i}. {t.data.title}" for i, t in enumerate(saved, 1)
         )
         self.turn.memory.pending_action = None

@@ -289,7 +289,7 @@ class TaskCard(QFrame):
             elif key in seen:
                 error = "有重复的待办，请修改标题或取消勾选。"
             elif key in self.existing:
-                error = "「正在做」中已有同名待办，请修改标题或取消勾选。"
+                error = "「待办」中已有同名待办，请修改标题或取消勾选。"
             seen.add(key)
         self.error.setText(error)
         self.error.setVisible(bool(error))

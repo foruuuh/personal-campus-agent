@@ -3,20 +3,24 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QHeaderView,
+    QMessageBox,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from app.desktop.menus import Menu, PlainEdit
-from app.desktop.theme import ACCENT, MUTED, THEMES, glyph, label
+from app.desktop.theme import ACCENT, MUTED, THEMES, glyph, icon, label
 from app.services import CampusSystem, StorageError
 
 
@@ -35,6 +39,21 @@ def choices(items, value=None):
     if value is not None:
         box.setCurrentIndex(box.findData(value))
     return box
+
+
+class FieldForm(QFormLayout):
+    """让 Qt 保留标签与输入控件的关联，字段名和字段值分层显示。"""
+
+    def __init__(self):
+        super().__init__()
+        self.setHorizontalSpacing(16)
+        self.setVerticalSpacing(11)
+        self.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+
+    def add_field(self, title, field):
+        self.addRow(title, field)
+        self.labelForField(field).setObjectName("fieldLabel")
 
 
 class RecordTable(QTableWidget):
@@ -61,7 +80,8 @@ class RecordTable(QTableWidget):
         placeholder.setContentsMargins(0, 2, 0, 2)
         placeholder.addStretch()
         placeholder.addWidget(glyph(symbol, ACCENT, 29), 0, Qt.AlignmentFlag.AlignHCenter)
-        placeholder.addWidget(label(empty, 14, MUTED), 0, Qt.AlignmentFlag.AlignHCenter)
+        self.placeholder = label(empty, 14, MUTED)
+        placeholder.addWidget(self.placeholder, 0, Qt.AlignmentFlag.AlignHCenter)
         placeholder.addStretch()
         layout = QVBoxLayout(self.viewport())
         layout.setContentsMargins(0, 0, 0, 0)
@@ -70,6 +90,41 @@ class RecordTable(QTableWidget):
     def setRowCount(self, count):
         super().setRowCount(count)
         self.empty.setVisible(count == 0)
+
+
+class SettingSwitch(QCheckBox):
+    """整行只有一个开关，同一控件支持鼠标、键盘和读屏。"""
+
+    def __init__(self, title, hint, enabled):
+        super().__init__(objectName="settingRow")
+        self.setAccessibleName(title)
+        self.setAccessibleDescription(hint)
+        self.setChecked(enabled)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        column = QVBoxLayout(self)
+        # 使用独立的从左到右的文本区，右侧留给原生开关。
+        column.setContentsMargins(10, 7, 60, 7)
+        column.setSpacing(2)
+        for text, role, size in ((title, "settingName", 14), (hint, "settingHint", 12)):
+            if not text:
+                continue
+            line = label(text, size, role=role)
+            line.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+            line.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            line.setWordWrap(True)
+            line.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            column.addWidget(line)
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def sizeHint(self):
+        return self.layout().sizeHint().expandedTo(super().sizeHint())
+
+    def minimumSizeHint(self):
+        return self.layout().minimumSize()
 
 
 class Panel(QDialog):
@@ -88,7 +143,7 @@ class Panel(QDialog):
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         badge.setObjectName("softMark")
         heading.addWidget(badge)
-        heading.addWidget(label(title, 19, bold=True))
+        heading.addWidget(label(title, role="pageTitle"))
         heading.addStretch()
         self.body.addLayout(heading)
 
@@ -97,25 +152,12 @@ class Panel(QDialog):
         caption.setWordWrap(True)
         self.body.addWidget(caption)
 
-    def setting(self, title, hint, enabled):
-        self.body.addWidget(QFrame(objectName="line"))
-        row = QHBoxLayout()
-        row.setSpacing(20)
-        text = QVBoxLayout()
-        text.setSpacing(4)
-        text.addWidget(label(title, 14, bold=True))
-        detail = label(hint, 13, MUTED)
-        detail.setWordWrap(True)
-        text.addWidget(detail)
-        row.addLayout(text, 1)
-        toggle = QCheckBox()
-        toggle.setObjectName("switch")
-        toggle.setAccessibleName(title)
-        toggle.setToolTip(title)
-        toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        toggle.setChecked(enabled)
-        row.addWidget(toggle)
-        self.body.addLayout(row)
+    def setting(self, title, hint, enabled, *, group=None):
+        layout = group if group is not None else self.body
+        if group is None:
+            layout.addWidget(QFrame(objectName="line"))
+        toggle = SettingSwitch(title, hint, enabled)
+        layout.addWidget(toggle)
         return toggle
 
     def buttons(self, action=None, danger=False):
@@ -262,10 +304,63 @@ def fill_account_menu(menu, auth, choose):
         item("退出并忘记账号…", "forget")
 
 
+class ScheduleRow(QPushButton):
+    """二级面板只编辑草稿，点「应用设置」后才写入。"""
+
+    def __init__(self, title, service, editor, describe):
+        super().__init__(objectName="scheduleRow")
+        self.setAutoDefault(False)
+        self.setAccessibleName(title)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.service = service
+        self.editor = editor
+        self.describe = describe
+        self.summary = label("", 13, MUTED)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(11, 0, 10, 0)
+        row.setSpacing(6)
+        for child in (label(title, role="settingName"), self.summary, glyph("caret-right", MUTED, 14)):
+            child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            row.addWidget(child)
+        row.setStretch(0, 1)
+        self.clicked.connect(self.edit)
+        self.load()
+
+    def load(self):
+        try:
+            self.saved = self.service.options()
+        except StorageError:
+            self.saved = None
+        self.preview(self.saved)
+
+    def preview(self, options):
+        self.draft = options
+        if options is None:
+            text = "读取失败，点击重试"
+        else:
+            text = self.describe(options) if options.enabled else "已关闭"
+        self.summary.setText(text)
+        self.setAccessibleDescription(text)
+
+    def edit(self):
+        if self.draft is None:
+            self.load()
+            if self.draft is None:
+                return
+        dialog = self.editor(self.draft)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.preview(dialog.values())
+        dialog.deleteLater()
+
+
 class Preferences(Panel):
     def __init__(self, parent):
+        from app.desktop.briefing_panel import BriefingSettings
+        from app.desktop.reminders import ReminderSettings, lead_label
+
         super().__init__(parent, "偏好设置", "sliders-horizontal")
-        self.setMinimumWidth(465)
+        self.setMinimumWidth(468)
+        self.body.setSpacing(11)
         self.account_action = None
         self.account = QPushButton("校园账号")
         self.account.setAutoDefault(False)
@@ -273,41 +368,107 @@ class Preferences(Panel):
         self.account_menu.aboutToShow.connect(self.refresh_account)
         self.account.setMenu(self.account_menu)
         self.top.addWidget(self.account)
-        self.info(
-            "外观与动效会保存在本机。"
-            if parent.model
-            else "当前未配置模型。填写项目中的 .env 后重启应用。"
-        )
+        interface = self.section()
         appearance = QHBoxLayout()
-        appearance.addWidget(label("外观", 14, bold=True))
+        appearance.setContentsMargins(11, 6, 10, 4)
+        appearance.addWidget(label("外观主题", role="settingName"))
         appearance.addStretch()
-        self.theme = QComboBox()
-        self.theme.setAccessibleName("外观")
+        tabs = QFrame(objectName="appearanceOptions")
+        options = QHBoxLayout(tabs)
+        options.setContentsMargins(3, 3, 3, 3)
+        options.setSpacing(2)
+        self.theme = QButtonGroup(self)
+        symbols = {"light": "sun", "dark": "moon", "system": "desktop"}
         for key, title in THEMES.items():
-            self.theme.addItem(title, key)
-        self.theme.setCurrentIndex(self.theme.findData(parent.appearance))
-        appearance.addWidget(self.theme)
-        self.body.addLayout(appearance)
-        self.motion = self.setting("界面动效", "消息淡入与侧栏过渡", parent.motion)
-        self.local = self.setting(
-            "仅使用本地命令", "在这台电脑上查看资料、任务和学习偏好。", parent.local
+            item = QPushButton(icon(symbols[key]), title, objectName="appearanceOption")
+            item.setAutoDefault(False)
+            item.setCursor(Qt.CursorShape.PointingHandCursor)
+            item.setCheckable(True)
+            item.setProperty("appearance", key)
+            item.setChecked(key == parent.appearance)
+            self.theme.addButton(item)
+            options.addWidget(item)
+        appearance.addWidget(tabs)
+        interface.addLayout(appearance)
+        self.motion = self.setting("界面动效", "", parent.motion, group=interface)
+        schedule = self.section("通知与提醒")
+        self.daily = ScheduleRow(
+            "每日简报",
+            parent.service.briefing,
+            lambda options: BriefingSettings(
+                self, options, self.local.isChecked(), action="确定"
+            ),
+            lambda options: f"{options.hour:02d}:{options.minute:02d}",
         )
+        self.reminders = ScheduleRow(
+            "待办提醒",
+            parent.service.reminders,
+            lambda options: ReminderSettings(self, options, action="确定"),
+            lambda options: lead_label(options.lead_minutes),
+        )
+        schedule.addWidget(self.daily)
+        schedule.addWidget(self.reminders)
+        behavior = self.section("对话与记忆")
+        local_hint = (
+            "仅使用本机命令，不向模型发送消息"
+            if parent.model
+            else "未配置模型，请填写 .env 后重启应用"
+        )
+        self.local = self.setting("本地模式", local_hint, parent.local, group=behavior)
         self.local.setEnabled(bool(parent.model))
         self.recall = self.setting(
-            "自动带入相关记忆",
-            "带入已勾选的核心记忆和相关摘要。关闭后助手仍可按需查询。",
-            parent.recall,
+            "自动引用记忆",
+            "带入核心记忆和相关摘要，关闭后仍可按需查询",
+            parent.recall, group=behavior,
         )
         self.extract = self.setting(
-            "回复后在后台学习",
-            "模型会分析本轮问答、最近两轮摘录和允许使用的相关摘要。",
-            parent.extract,
+            "回复后提炼记忆",
+            "模型分析本轮问答、最近两轮摘录和已授权摘要",
+            parent.extract, group=behavior,
         )
         for box in (self.recall, self.extract):
             box.setDisabled(parent.local)
             self.local.toggled.connect(box.setDisabled)
-        self.body.addSpacing(4)
         self.buttons("应用设置")
+        # 开关由两个标签叠放，不能压缩到单行控件的最小高度。
+        self.setMinimumHeight(self.sizeHint().height())
+
+    def section(self, title=None):
+        section = QVBoxLayout()
+        section.setSpacing(6)
+        if title:
+            section.addWidget(label(title, role="fieldLabel"))
+        group = QFrame(objectName="settingGroup")
+        layout = QVBoxLayout(group)
+        layout.setContentsMargins(5, 4, 5, 4)
+        layout.setSpacing(0)
+        section.addWidget(group)
+        self.body.addLayout(section)
+        return layout
+
+    def accept(self):
+        window = self.parent()
+        schedules = ((self.reminders, window.task_alerts), (self.daily, window.briefing))
+        changes = [(row, ctl) for row, ctl in schedules if row.draft != row.saved]
+        saved = ""
+        try:
+            for row, controller in changes:
+                if not controller.current() or row.service is not controller.service:
+                    QMessageBox.warning(self, "账号已变化", "请重新打开偏好设置。")
+                    return
+                if row.saved != row.service.options():
+                    row.load()
+                    QMessageBox.warning(self, "设置已更新", f"请重新核对{row.accessibleName()}。")
+                    return
+            for row, controller in changes:
+                row.saved = row.service.configure(row.draft)
+                saved = f"{row.accessibleName()}已保存。"
+                if row is self.reminders:
+                    controller.refresh()
+        except StorageError:
+            QMessageBox.warning(self, "未能保存", f"{saved}{row.accessibleName()}暂时无法保存，请重试。")
+            return
+        super().accept()
 
     def refresh_account(self):
         fill_account_menu(self.account_menu, self.parent().service.auth, self.choose_account)

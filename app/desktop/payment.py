@@ -30,7 +30,7 @@ class PaymentDialog(QDialog):
         self.body.setSpacing(12)
         head = QHBoxLayout()
         head.addWidget(glyph("credit-card", ACCENT, 22))
-        head.addWidget(label("校方支付", 17, bold=True))
+        head.addWidget(label("校方支付", role="pageTitle"))
         head.addStretch()
         self.state = label("正在核对订单…", 13, bold=True, role="badge")
         head.addWidget(self.state)

@@ -37,7 +37,7 @@ HERE = Path(__file__).parent / "assets"
 LIGHT = {
     "ink": "#242125",
     "canvas": "#faf9f9",
-    "rail": "#fcfbfb",
+    "rail": "#f6f3f4",
     "scroll": "#d7cdd0",
     "focus": "#b48194",
     "surface": "#ffffff",

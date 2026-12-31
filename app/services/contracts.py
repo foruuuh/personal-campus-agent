@@ -14,6 +14,7 @@ from app.campus.szu.sports.reservations import (
     UNPAID,
     PAID,
     RULES,
+    RULE_SECTIONS,
     RULE_SOURCE,
     ORDERS_URL,
 )
@@ -54,6 +55,7 @@ __all__ = [
     "UNPAID",
     "PAID",
     "RULES",
+    "RULE_SECTIONS",
     "RULE_SOURCE",
     "ORDERS_URL",
     "INDEPENDENT",
@@ -100,6 +102,7 @@ __all__ = [
     "INTERVALS",
     "InboxOptions",
     "Overview",
+    "OverviewTask",
     "ReviewItem",
     "NOTICE_CATEGORIES",
     "TaskPreview",
@@ -118,13 +121,20 @@ __all__ = [
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class OverviewTask:
+    key: int
+    title: str
+    when: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class Overview:
     name: str
-    tasks: tuple[tuple[str, str], ...]
+    tasks: tuple[OverviewTask, ...]
     today_count: int
+    tomorrow_count: int
     unread: int
-    headlines: tuple[str, ...]
-    recommended: bool
+    recommended: int
 
 
 @dataclass(frozen=True, slots=True)

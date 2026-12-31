@@ -1,8 +1,9 @@
 """校方写入前落盘。日志没有提交参数和登录凭证，只能用来比对订单。"""
 
 from datetime import datetime
+from time import time
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.campus.szu.sports.models import CHINA, SportsError, clocks
@@ -51,6 +52,17 @@ class SportsOperations:
             SportsOperation.owner_id == self.owner,
             SportsOperation.account_key == local_key(account),
         )
+
+    def unverified_count(self) -> int:
+        """当前工作区尚未开始、提交结果待核对的预约，不含取消请求。"""
+        query = select(func.count()).select_from(SportsOperation).where(
+            SportsOperation.owner_id == self.owner,
+            SportsOperation.action == "book",
+            SportsOperation.status == "unverified",
+            SportsOperation.starts > int(time()),
+        )
+        with self.sessions() as db:
+            return db.scalar(query) or 0
 
     def check(self, proposal):
         action, target = _target(proposal)

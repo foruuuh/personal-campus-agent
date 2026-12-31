@@ -2,7 +2,7 @@
 
 from datetime import UTC, time
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -16,6 +16,7 @@ from app.desktop.long_term import LongTermPanel
 from app.desktop.menus import LineEdit, PlainEdit
 from app.desktop.portrait_panel import PortraitPanel
 from app.desktop.records_panel import RecordsPanel
+from app.desktop.rows import Row, install_rows
 from app.desktop.theme import ACCENT, MUTED, icon, label, tip_text
 from app.services.contracts import EDUCATION_LABELS, LABELS, SharePolicy, StaleClaim, StorageError
 
@@ -45,6 +46,46 @@ def scope_name(claim):
     if claim.only_on:
         return str(claim.only_on)
     return "个人资料" if claim.kind == "profile" else "长期偏好"
+
+
+def ordered_claims(claims):
+    return sorted(
+        claims,
+        key=lambda c: (
+            c.only_on is not None,
+            -c.only_on.toordinal() if c.only_on else 0,
+            list(LABELS).index(c.field),
+        ),
+    )
+
+
+def claim_summary(claim):
+    value = format_value(claim)
+    caption = scope_name(claim)
+    if claim.field == "grade":
+        value += " 年级"
+    elif claim.field in ("focus_minutes", "break_minutes"):
+        period = "专注" if claim.field == "focus_minutes" else "休息"
+        value = f"{period} {value} 分钟"
+    else:
+        caption = f"{LABELS[claim.field]}  ·  {caption}"
+    return value, caption
+
+
+def claim_item(claim, permission):
+    value, caption = claim_summary(claim)
+    row = Row(
+        value,
+        caption,
+        permission,
+        tone="accent" if claim.policy == SharePolicy.LOCAL else "muted",
+    )
+    item = QTableWidgetItem(value)
+    item.setData(Qt.ItemDataRole.UserRole, row)
+    description = f"{caption}，{value}，{permission}"
+    item.setData(Qt.ItemDataRole.AccessibleTextRole, description)
+    item.setToolTip(tip_text(description))
+    return item
 
 
 class Correction(Panel):
@@ -92,18 +133,19 @@ class MemoryPanel(Panel):
     def __init__(self, parent, memory):
         super().__init__(parent, "个人记忆", "brain")
         self.memory = memory
-        self.resize(748, 562)
+        self.resize(748, 594)
         self.setMinimumWidth(580)
         if memory.portrait:
-            self.settings = button(self.top, "核心与整理", self.show_long_term)
+            self.settings = button(self.top, "记忆设置", self.show_long_term)
+            self.settings.setToolTip("管理核心记忆、自动记录和后台整理")
             self.settings.setIcon(icon("sliders-horizontal"))
             self.about = button(self.top, "关于我", self.show_portrait)
             self.about.setObjectName("portraitLink")
             self.about.setIcon(icon("user-circle", ACCENT))
             self.about.setToolTip("查看和管理个人画像")
         navigation = QHBoxLayout()
-        navigation.addWidget(label("资料与学习偏好", 14, bold=True))
-        self.count = label("", 12, role="counter")
+        navigation.addWidget(label("资料与学习偏好", role="itemTitle"))
+        self.count = label("", 12, MUTED)
         navigation.addWidget(self.count)
         navigation.addStretch()
         if memory.background:
@@ -116,14 +158,17 @@ class MemoryPanel(Panel):
             self.records_button.setToolTip("查看经历、事实与待审核记录")
         self.body.addLayout(navigation)
         self.table = RecordTable(
-            ["记忆项", "当前值", "适用范围", "共享权限"],
-            stretch=1,
+            ["资料与学习偏好"],
+            stretch=0,
             symbol="brain",
             empty="还没有保存的资料或学习偏好",
         )
+        install_rows(self.table)
         self.table.setAccessibleName("资料与学习偏好")
         self.body.addWidget(self.table, 1)
-        self.heading = label("来源记录", 13, bold=True)
+        self.heading = label("来源记录", role="fieldLabel")
+        self.source_text = label("", 13, MUTED)
+        self.source_text.setWordWrap(True)
         self.sources = QComboBox()
         self.sources.setObjectName("organizerSource")
         self.sources.setAccessibleName("来源记录")
@@ -132,6 +177,7 @@ class MemoryPanel(Panel):
         )
         line = QHBoxLayout()
         line.addWidget(self.heading)
+        line.addWidget(self.source_text, 1)
         line.addWidget(self.sources, 1)
         self.body.addLayout(line)
         self.original = button(line, "查看原话", self.open_original)
@@ -258,17 +304,8 @@ class MemoryPanel(Panel):
                 # 故障提示由经历面板展示，资料、画像仍然可以操作。
                 count = None
             self.records_button.setText(f"经历与事实 · {count} 待审" if count else "经历与事实")
-        self.claims = sorted(
-            self.memory.list_claims(),
-            key=lambda c: (
-                c.only_on is not None,
-                -c.only_on.toordinal() if c.only_on else 0,
-                list(LABELS).index(c.field),
-            ),
-        )
-        self.table.blockSignals(True)
-        self.table.setRowCount(len(self.claims))
-        self.count.setText(str(len(self.claims)))
+        self.claims = ordered_claims(self.memory.list_claims())
+        self.count.setText(f"{len(self.claims)} 项")
         self.count.setVisible(bool(self.claims))
         core = (
             {i.id for i in self.memory.long_term.list() if i.access == "core"}
@@ -276,24 +313,21 @@ class MemoryPanel(Panel):
             else set()
         )
         current = 0
-        for i, claim in enumerate(self.claims):
-            if selected == claim.id:
-                current = i
-            permission = (
-                "仅本机"
-                if claim.policy == SharePolicy.LOCAL
-                else "核心记忆"
-                if claim.id in core
-                else "按需使用"
-            )
-            for j, text in enumerate(
-                (LABELS[claim.field], format_value(claim), scope_name(claim), permission)
-            ):
-                item = QTableWidgetItem(text)
-                item.setToolTip(tip_text(text))
-                self.table.setItem(i, j, item)
-        self.table.setCurrentCell(current, 0)
-        self.table.blockSignals(False)
+        with QSignalBlocker(self.table):
+            self.table.setRowCount(len(self.claims))
+            for i, claim in enumerate(self.claims):
+                if selected == claim.id:
+                    current = i
+                permission = (
+                    "仅本机"
+                    if claim.policy == SharePolicy.LOCAL
+                    else "核心记忆"
+                    if claim.id in core
+                    else "按需使用"
+                )
+                self.table.setItem(i, 0, claim_item(claim, permission))
+            if self.claims:
+                self.table.setCurrentCell(current, 0)
         self.select_row(self.table.currentRow())
 
     def select_row(self, row):
@@ -301,21 +335,21 @@ class MemoryPanel(Panel):
         self.sources.clear()
         for control in (self.forget, self.policy, self.edit):
             control.setVisible(bool(self.claim) and not self.memory.temporary)
-        self.sources.setVisible(bool(self.claim))
-        self.original.setVisible(bool(self.claim))
-        self.heading.setVisible(bool(self.claim))
+        evidence = self.claim.evidence if self.claim else ()
+        self.sources.setVisible(len(evidence) > 1)
+        self.source_text.setVisible(len(evidence) == 1)
+        self.heading.setVisible(bool(evidence))
         if self.memory.temporary:
-            self.note.setText("临时对话仅供查看，可在普通对话中更改记忆。")
+            self.note.setText("临时对话只可查看，请在普通对话中修改。")
         elif self.claim:
-            self.note.setText("更正、忘记或设为仅本机后，相关旧问答仍可查看，后续不再自动发送。")
+            self.note.setText("更正、忘记或设为仅本机后，相关旧问答保留，不再自动发送。")
         else:
-            self.note.setText("可在普通对话中告诉助手你的学习偏好，或用 /help 查看设置方法。")
-        if not self.claim:
-            return
-        self.policy.setText(
-            "改为按需使用" if self.claim.policy == SharePolicy.LOCAL else "设为仅本机"
-        )
-        for entry in self.claim.evidence:
+            self.note.setText("在普通对话里告诉助手你的称呼、专业或学习偏好。")
+        if self.claim:
+            self.policy.setText(
+                "改为按需使用" if self.claim.policy == SharePolicy.LOCAL else "设为仅本机"
+            )
+        for entry in evidence:
             when = entry.recorded_at.replace(tzinfo=UTC).astimezone().strftime("%Y-%m-%d %H:%M")
             title = f"版本 {entry.version}  ·  {ORIGINS[entry.origin]}  ·  {when}"
             if entry.origin == "chat":
@@ -324,11 +358,14 @@ class MemoryPanel(Panel):
                 else:
                     title += "  ·  原会话已删除" if entry.archived_at else "  ·  原话未归档"
             self.sources.addItem(title)
-        self.select_source(0)
+        self.source_text.setText(self.sources.currentText() if len(evidence) == 1 else "")
+        self.select_source(self.sources.currentIndex())
 
     def select_source(self, index):
         self.sources.setToolTip(self.sources.currentText())
-        self.original.setEnabled(index >= 0 and bool(self.claim.evidence[index].turn_id))
+        available = index >= 0 and bool(self.claim.evidence[index].turn_id)
+        self.original.setVisible(available)
+        self.original.setEnabled(available)
 
     def open_original(self):
         entry = self.claim.evidence[self.sources.currentIndex()]

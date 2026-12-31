@@ -1,0 +1,7 @@
+/* 地图与场馆的页头操作。按钮在紧凑窗口下仍保留文字。 */
+QFrame#head QPushButton#serviceAction {
+    padding:0 4px; min-height:32px; font-size:13px; color:$muted;
+}
+QFrame#head QPushButton#serviceAction:enabled:hover { color:$accent; background:$soft; }
+QFrame#head QPushButton#serviceAction:enabled:pressed { background:$selection; }
+QFrame#head QPushButton#serviceAction:disabled { color:$control; }

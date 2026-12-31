@@ -2,19 +2,17 @@
 
 from datetime import UTC
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
-    QFormLayout,
     QHBoxLayout,
     QHeaderView,
     QMessageBox,
     QTableWidgetItem,
 )
 
-from app.desktop.dialogs import Panel, RecordTable, button, choices
+from app.desktop.dialogs import FieldForm, Panel, RecordTable, button, choices
 from app.desktop.menus import LineEdit, PlainEdit
 from app.desktop.theme import MUTED, icon, label, tip_text
 from app.services.contracts import BASIS, CATEGORIES, SCENES, STYLES, StorageError, display
@@ -43,10 +41,7 @@ class PortraitEditor(Panel):
         self.value.setMaxLength(500)
         if entry and entry.category != "preference":
             self.value.setText(entry.value)
-        form = QFormLayout()
-        form.setSpacing(10)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form = FieldForm()
         for title, widget in (
             ("维度", self.category),
             ("场景", self.scene),
@@ -54,7 +49,7 @@ class PortraitEditor(Panel):
             ("协作方式", self.style_choice),
             ("内容", self.value),
         ):
-            form.addRow(title, widget)
+            form.add_field(title, widget)
         self.fields = form
         self.body.addLayout(form)
         self.local = self.setting(
@@ -137,7 +132,7 @@ class PortraitPanel(Panel):
         self.details.setWordWrap(True)
         self.body.addWidget(self.details)
         evidence = QHBoxLayout()
-        self.heading = label("来源记录", 13, bold=True)
+        self.heading = label("来源记录", role="fieldLabel")
         evidence.addWidget(self.heading)
         self.sources = QComboBox()
         self.sources.setAccessibleName("画像来源")
@@ -149,7 +144,7 @@ class PortraitPanel(Panel):
         self.original = button(evidence, "查看原话", self.show_source)
         self.sources.currentIndexChanged.connect(self.check_source)
         self.body.addLayout(evidence)
-        self.note = label("当前要求优先，待核实的偏好不会套用。临时对话不使用画像。", 12, MUTED)
+        self.note = label("待核实的偏好不会生效，临时对话不使用画像。", 12, MUTED)
         self.note.setWordWrap(True)
         self.body.addWidget(self.note)
         actions = QHBoxLayout()
@@ -214,7 +209,7 @@ class PortraitPanel(Panel):
         ):
             item.setVisible(bool(self.entry))
         if not self.entry:
-            self.details.setText("可手动添加画像，或在普通对话中告诉助手你的目标和偏好。")
+            self.details.setText("点击「添加画像」记录个人目标或偏好。")
             return
         try:
             sources = self.store.sources(self.entry)
@@ -236,6 +231,7 @@ class PortraitPanel(Panel):
         self.check_source()
 
     def check_source(self):
+        self.original.setVisible(bool(self.sources.currentData()))
         self.original.setEnabled(bool(self.sources.currentData()))
 
     def show_source(self):

@@ -1,14 +1,16 @@
 """按业务用途提供历史、待办和记忆操作。权限与版本核对继续由领域层执行。"""
 
 from dataclasses import fields
-from datetime import date
+from datetime import date, timedelta
 from functools import wraps
 
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.history import ChatScope, History
 from app.memory import MemoryManager, records
-from app.services.contracts import Evidence, PortraitItem, StorageError, TaskConflict, Overview
+from app.services.contracts import (
+    Evidence, Overview, OverviewTask, PortraitItem, StorageError, TaskConflict,
+)
 from app.tools.tasks import quick_list
 
 
@@ -78,7 +80,7 @@ class TaskService:
     def complete(self, key, version):
         current = next((t for t in self._board.tasks() if t.id == key), None)
         if current is None or current.version != version:
-            raise TaskConflict("待办已变化，请先在「正在做」核对最新进展。")
+            raise TaskConflict("待办已变化，请先在「待办」核对最新进展。")
         return self._board.save(
             current.data.model_copy(update={"status": "done"}), previous=current
         )
@@ -233,22 +235,32 @@ class SessionService:
         tasks = self.board.list_tasks()
         due_today = {t.id for t in tasks if t.data.due and t.data.due[:10] == today.isoformat()}
 
+        tomorrow = (today + timedelta(days=1)).isoformat()
+
         def when(t):
             due = t.data.due
             if not due:
                 return "待安排"
             if t.overdue(today):
                 return "已逾期"
-            return (due[11:] or "全天") if t.id in due_today else due[5:10].replace("-", "/")
+            if t.id in due_today:
+                return due[11:] or "今天"
+            if due[:10] == tomorrow:
+                return "明天"
+            day = date.fromisoformat(due[:10])
+            if 1 < (day - today).days <= 7:
+                prefix = "周" if day.weekday() > today.weekday() else "下周"
+                return prefix + "一二三四五六日"[day.weekday()]
+            return due[:10].removeprefix(f"{today.year}-").replace("-", "/")
 
         upcoming = sorted(tasks, key=lambda t: (t.id not in due_today, t.data.due or "9999", t.id))
-        unread, titles, recommended = self._notices.headlines()
+        unread, recommended = self._notices.overview_counts()
         return Overview(
             profile.name if profile else "同学",
-            tuple((when(t), t.data.title) for t in upcoming[:2]),
+            tuple(OverviewTask(t.id, t.data.title, when(t)) for t in upcoming[:3]),
             len(due_today),
+            sum(1 for t in tasks if t.data.due and t.data.due.startswith(tomorrow)),
             unread,
-            titles,
             recommended,
         )
 

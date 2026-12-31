@@ -128,16 +128,23 @@ class Starters(QWidget):
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 5, 0, 0)
         row = QHBoxLayout()
-        row.setSpacing(10)
-        row.addStretch()
+        row.setSpacing(9)
         self.buttons = [Suggestion(compose) for _ in range(3)]
         for item in self.buttons:
             row.addWidget(item)
-        self.cycle = button("arrows-clockwise", "", "换一组建议", self.swap, color=MUTED, size=17)
+        self.cycle = button(
+            "arrows-clockwise", "换一组", "换一组建议", self.swap, color=MUTED, size=15
+        )
         row.addWidget(self.cycle)
         row.addStretch()
         column.addLayout(row)
-        column.addStretch(1)
+        self.compact = False
+
+    def fit(self, width):
+        compact = width < 635
+        if self.compact != compact:
+            self.compact = compact
+            self.populate()
 
     def set_local(self, local):
         if self.local == local:
@@ -159,9 +166,12 @@ class Starters(QWidget):
             ]
         elif self.campus:
             options = [
-                ("check-circle", "本周待办", "帮我看看本周还有哪些待办，按截止时间排一下。"),
-                ("bell", "公文速览", "最近有哪些值得关注的公文？帮我简要整理一下。"),
-                ("basketball", "查场地", "帮我查一下今天还有哪些可预约的运动场地。"),
+                ("check-circle", "本周待办" if self.compact else "帮我排一下本周待办",
+                 "帮我看看本周还有哪些待办，按截止时间排一下。"),
+                ("bell", "公文速览" if self.compact else "最近有哪些重要公文",
+                 "最近有哪些值得关注的公文？帮我简要整理一下。"),
+                ("basketball", "查场地" if self.compact else "今天还有哪些场地",
+                 "帮我查一下今天还有哪些可预约的运动场地。"),
             ]
         else:
             options = [

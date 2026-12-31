@@ -14,6 +14,12 @@ QDialog QPushButton#organizerLink {
 }
 QDialog QPushButton#organizerLink:enabled:hover { background:$soft; }
 QDialog QPushButton#organizerLink:focus { border-color:$focus; }
+QDialog QPushButton#disclosure {
+    text-align:left; font-size:13px; color:$accent; padding:6px 3px;
+    background:transparent; border-color:transparent;
+}
+QDialog QPushButton#disclosure:enabled:hover { background:$soft; }
+QDialog QPushButton#disclosure:focus { border-color:$focus; }
 
 /* 简报按原有顺序呈现，每行可直接打开对应来源。 */
 QDialog QPushButton#briefingEntry {
@@ -25,3 +31,19 @@ QDialog QPushButton#briefingEntry:hover, QDialog QPushButton#briefingEntry:focus
 QDialog QPushButton#briefingEntry:pressed { background:$subtle; }
 QLabel#briefingMark { background:$soft; border-radius:11px; }
 QLabel#briefingMark[kind="notice"], QLabel#briefingMark[kind="goal"] { background:$subtle; }
+
+/* 双行列表用原生选择模型，焦点、悬停和选中态由行委托绘制。 */
+QTableWidget#twoLineList {
+    background:$surface; border:1px solid $line; border-radius:13px;
+    padding:5px; outline:none; font-size:14px; selection-background-color:transparent;
+}
+QTableWidget#twoLineList::item:selected { background:transparent; }
+QFrame#taskWorkspace {
+    background:$surface; border:1px solid $line; border-radius:14px;
+}
+QFrame#taskWorkspace QTableWidget#twoLineList {
+    border:none; selection-background-color:transparent; padding:7px;
+}
+QFrame#taskInspector { border:none; border-left:1px solid $line; }
+QFrame#taskInspector[stacked="true"] { border:none; border-top:1px solid $line; }
+QLineEdit#taskSearch { padding:6px 10px; font-size:13px; }

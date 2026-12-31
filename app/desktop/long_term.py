@@ -59,20 +59,20 @@ class Organizer:
 
 class LongTermPanel(Panel):
     def __init__(self, parent, memory):
-        super().__init__(parent, "核心与整理", "brain")
+        super().__init__(parent, "记忆设置", "brain")
         self.resize(610, 610)
         self.store = memory.long_term
         self.epoch = memory.context_epoch()
         settings = self.store.options()
-        self.info(
-            "核心记忆优先用于普通对话，其他画像按需检索。协作偏好按场景使用。更改内容后需重新勾选。"
-        )
+        self.count = label("", 12, role="counter")
+        self.top.addWidget(self.count)
+        self.info("普通对话优先使用勾选的记忆。修改内容后需重新勾选。")
         self.items = [i for i in self.store.list() if i.pinnable]
         self.table = RecordTable(
             ["核心", "内容", "类别", "场景"],
             stretch=1,
             symbol="brain",
-            empty="暂无可选资料，请先在个人记忆或关于我中添加",
+            empty="暂无可选记忆，可在「关于我」添加",
         )
         self.table.setAccessibleName("核心记忆")
         self.table.setMinimumHeight(145)
@@ -91,18 +91,17 @@ class LongTermPanel(Panel):
                 cell.setToolTip(tip_text(text))
                 self.table.setItem(row, col, cell)
         self.body.addWidget(self.table, 1)
-        self.count = label("", 13)
-        self.body.addWidget(self.count)
+        self.count.setToolTip("仅本机、单日、专题和推断内容不可选。协作偏好按场景使用。")
         self.table.itemChanged.connect(self.refresh)
         self.refresh()
         self.auto_notes = self.setting(
-            "自动积累个人记忆",
-            "自动记录明确、低风险的兴趣、技能、习惯、目标和经历。关闭后，新建议需先审核。",
+            "自动保存记忆",
+            "仅保存明确、低风险的信息。关闭后，新建议需先审核。",
             settings.auto_notes,
         )
         self.background = self.setting(
-            "在本机后台整理",
-            "归档后合并重复的协作偏好。不额外调用模型。关闭时清空未处理的观察。",
+            "后台整理偏好",
+            "本机合并重复偏好。关闭会清空尚未处理的记录。",
             settings.background,
         )
         line = QHBoxLayout()
@@ -133,9 +132,7 @@ class LongTermPanel(Panel):
         ]
 
     def refresh(self):
-        self.count.setText(
-            f"已选 {len(self.selected())} / {CORE_LIMIT}　·　仅本机、单日、专题与推断内容不可选"
-        )
+        self.count.setText(f"核心记忆  {len(self.selected())} / {CORE_LIMIT}")
 
     def accept(self):
         try:

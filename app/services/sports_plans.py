@@ -102,7 +102,7 @@ class SportsPlans:
             try:
                 task = self.board.save(draft, interaction_id="sports-" + order.key)
                 plan.task_id = task.id
-                message = "已加入「正在做」。"
+                message = "已加入「待办」。"
             except TaskConflict:
                 message = "已有同名待办，未重复添加。"
         plan.pending = False

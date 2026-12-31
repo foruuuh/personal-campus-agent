@@ -156,7 +156,7 @@ class SchoolVerificationDialog(QDialog):
         body.setSpacing(14)
         head = QHBoxLayout()
         head.addWidget(glyph("shield-check", ACCENT, 22))
-        head.addWidget(label(self.windowTitle(), 17, bold=True))
+        head.addWidget(label(self.windowTitle(), role="pageTitle"))
         head.addStretch()
         head.addWidget(label("authserver.szu.edu.cn", 13, MUTED))
         body.addLayout(head)

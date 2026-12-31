@@ -3,48 +3,62 @@
 from dataclasses import replace
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
-    QFormLayout,
     QHBoxLayout,
-    QHeaderView,
     QTableWidgetItem,
 )
 
-from app.desktop.dialogs import Panel, RecordTable, button, choices
+from app.desktop.dialogs import FieldForm, Panel, RecordTable, button, choices
 from app.desktop.menus import PlainEdit
+from app.desktop.rows import Row, install_rows
 from app.desktop.task_card import DueEditor, due_label
 from app.desktop.theme import ACCENT, DANGER, MUTED, icon, label, tint, tip_text
 from app.services.contracts import StorageError, TaskConflict
 
 
+def lead_label(minutes):
+    if minutes == 0:
+        return "不提前"
+    if minutes == 1440:
+        return "提前 1 天"
+    if minutes % 60 == 0:
+        return f"提前 {minutes // 60} 小时"
+    return f"提前 {minutes} 分钟"
+
+
 class ReminderSettings(Panel):
-    def __init__(self, parent, options):
+    def __init__(self, parent, options, *, action="保存设置"):
         super().__init__(parent, "提醒设置", "sliders-horizontal")
         self.setMinimumWidth(440)
+        self.options = options
         self.enabled = self.setting(
-            "待办提醒", "应用运行时按本机时间提醒，每项逾期只提醒一次。", options.enabled
+            "待办提醒", "应用运行时生效，每项逾期只提醒一次", options.enabled
         )
         minutes = sorted({0, 15, 30, 60, 120, 1440, options.lead_minutes})
-        names = {0: "不提前", 60: "提前 1 小时", 120: "提前 2 小时", 1440: "提前 1 天"}
-        self.lead = choices(
-            {n: names.get(n, f"提前 {n} 分钟") for n in minutes}, options.lead_minutes
-        )
+        self.lead = choices({n: lead_label(n) for n in minutes}, options.lead_minutes)
         self.hour = choices({h: f"{h:02d}:00" for h in range(24)}, options.daily_hour)
-        form = QFormLayout()
-        form.setSpacing(10)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form = FieldForm()
         for title, control in (("定时待办", self.lead), ("全天待办", self.hour)):
             control.setAccessibleName(title)
-            form.addRow(title, control)
+            form.add_field(title, control)
         self.body.addLayout(form)
-        self.desktop = self.setting("系统通知", "同时尝试发送系统通知。", options.desktop_alerts)
+        self.desktop = self.setting("系统通知", "同时在系统通知中心提醒", options.desktop_alerts)
         for control in (self.lead, self.hour, self.desktop):
             control.setEnabled(options.enabled)
             self.enabled.toggled.connect(control.setEnabled)
-        self.buttons("保存设置")
+        self.buttons(action)
+
+    def values(self):
+        return replace(
+            self.options,
+            enabled=self.enabled.isChecked(),
+            lead_minutes=self.lead.currentData(),
+            daily_hour=self.hour.currentData(),
+            desktop_alerts=self.desktop.isChecked(),
+        )
 
 
 class ReminderPanel(Panel):
@@ -65,7 +79,7 @@ class ReminderPanel(Panel):
         overview.addWidget(self.selection_hint)
         self.body.addLayout(overview)
         self.table = RecordTable(
-            ["待办", "归属", "截止", "提醒"],
+            ["待办提醒"],
             stretch=0,
             symbol="check-circle",
             empty="暂无需要处理的待办",
@@ -73,9 +87,7 @@ class ReminderPanel(Panel):
         self.table.setAccessibleName("待处理的提醒")
         self.table.setMinimumHeight(150)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        header.resizeSection(1, 110)
+        install_rows(self.table)
         self.body.addWidget(self.table, 1)
         self.feedback = label("", 13, ACCENT)
         self.feedback.setWordWrap(True)
@@ -108,7 +120,7 @@ class ReminderPanel(Panel):
             if self.items:
                 parts.append(f"{len(self.items)} 项待处理")
             if overdue:
-                parts.append(f"{overdue} 项逾期，仅提醒一次")
+                parts.append(f"{overdue} 项逾期")
             self.summary.setText("  ·  ".join(parts))
             self.summary.setVisible(bool(parts))
         except StorageError:
@@ -121,16 +133,19 @@ class ReminderPanel(Panel):
             status = {"today": "今天到期", "soon": "即将到期", "overdue": "已逾期"}
             for i, reminder in enumerate(self.items):
                 task = reminder.task
-                fields = (
+                row = Row(
                     task.data.title,
-                    task.topic or "主聊天",
-                    due_label(task.data.due),
+                    f"{due_label(task.data.due)}  ·  {task.topic or '主聊天'}",
                     status[reminder.kind],
+                    "clock",
+                    "danger" if reminder.kind == "overdue" else "accent",
                 )
-                for j, value in enumerate(fields):
-                    cell = QTableWidgetItem(value)
-                    cell.setToolTip(tip_text(value))
-                    self.table.setItem(i, j, cell)
+                cell = QTableWidgetItem(row.title)
+                cell.setData(Qt.ItemDataRole.UserRole, row)
+                description = f"{row.title}，{row.subtitle}，{row.trailing}"
+                cell.setData(Qt.ItemDataRole.AccessibleTextRole, description)
+                cell.setToolTip(tip_text(description))
+                self.table.setItem(i, 0, cell)
         self.update_actions()
 
     def selected(self):
@@ -140,15 +155,17 @@ class ReminderPanel(Panel):
     def update_actions(self):
         chosen = self.selected()
         single = len(chosen) == 1
-        self.selection_hint.setVisible(len(self.items) > 1)
         self.selection_hint.setText(
-            f"已选 {len(chosen)} 项" if len(chosen) > 1 else "按住 Shift 可多选"
+            f"已选 {len(chosen)} 项" if len(chosen) > 1
+            else "按住 Shift 可多选" if len(self.items) > 1 and single
+            else "选中待办后可处理" if not chosen else ""
         )
+        self.selection_hint.setVisible(bool(self.items and self.selection_hint.text()))
         for control in (self.complete, self.reschedule, self.keep):
-            control.setVisible(bool(self.items))
+            control.setVisible(single)
             control.setEnabled(single)
         self.later.setVisible(self.alerts_enabled and single and chosen[0].kind != "overdue")
-        self.remove.setVisible(bool(self.items))
+        self.remove.setVisible(bool(chosen))
         self.remove.setEnabled(bool(chosen))
         self.remove.setText(f"删除 {len(chosen)} 项" if len(chosen) > 1 else "删除")
 
@@ -179,13 +196,7 @@ class ReminderPanel(Panel):
             return
         dlg = ReminderSettings(self, options)
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            new = replace(
-                options,
-                enabled=dlg.enabled.isChecked(),
-                lead_minutes=dlg.lead.currentData(),
-                daily_hour=dlg.hour.currentData(),
-                desktop_alerts=dlg.desktop.isChecked(),
-            )
+            new = dlg.values()
             self.apply(lambda: self.service.configure(new), "已保存提醒设置。")
         dlg.deleteLater()
 
@@ -226,7 +237,7 @@ class ReminderPanel(Panel):
         preview.setReadOnly(True)
         preview.setFixedHeight(min(260, len(tasks) * 48 + 40))
         dlg.body.addWidget(preview)
-        dlg.info("删除后移至「正在做 → 已取消」，可从那里恢复。")
+        dlg.info("删除后移至「待办 → 已取消」，可从那里恢复。")
         dlg.buttons("确认删除", danger=True)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.apply(

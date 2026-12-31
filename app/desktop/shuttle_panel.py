@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.desktop.theme import HEADER_HEIGHT, shortcut, tip_text
+from app.desktop.theme import HEADER_HEIGHT, icon, shortcut, tip_text
 from app.desktop.widgets import ACCENT, MUTED, button, glyph, label
 from app.services.contracts import CAMPUSES, CHINA, DIRECTIONS, ShuttleError
 
@@ -70,10 +70,16 @@ class ShuttlePanel(QWidget):
             )
         )
         row.addWidget(glyph("bus", ACCENT, 21))
-        row.addWidget(label("荔园小巴", 17, bold=True))
+        row.addWidget(label("荔园小巴", role="pageTitle"))
         row.addStretch()
         self.reload_btn = button(
-            "arrows-clockwise", "", "重新加载学校实时地图", self.reload, color=MUTED
+            "arrows-clockwise",
+            "刷新地图",
+            "重新加载学校实时地图",
+            self.reload,
+            role="serviceAction",
+            color=MUTED,
+            size=16,
         )
         row.addWidget(self.reload_btn)
         row.addWidget(QFrame(objectName="divider"))
@@ -137,7 +143,7 @@ class ShuttlePanel(QWidget):
         self.origin = _choice("上车站")
         self.destination = _choice("下车站（可选）")
         self.direction = _choice("行驶方向")
-        self.direction.addItem("自动方向", "")
+        self.direction.addItem("自动判断", "")
         for name in DIRECTIONS.values():
             self.direction.addItem(name, name)
         # 窄窗时将站点整体移至第二行，保留站名和方向的可读宽度。
@@ -158,11 +164,12 @@ class ShuttlePanel(QWidget):
         layout.addLayout(self.travel)
         actions = QHBoxLayout()
         actions.setSpacing(10)
-        self.meters = _choice("站距提醒阈值")
+        actions.addWidget(label("提醒距离", 12, MUTED))
+        self.meters = _choice("提醒距离")
         for meters in (0, 200, 400, 600, 800, 1000, 1200):
             self.meters.addItem(f"提前 {meters} 米" if meters else "到站附近", meters)
         self.meters.setCurrentIndex(3)
-        self.meters.setMinimumWidth(156)
+        self.meters.setMinimumWidth(136)
         actions.addWidget(self.meters)
         self.preview = label("", 13, ACCENT)
         self.preview.setWordWrap(True)
@@ -172,7 +179,8 @@ class ShuttlePanel(QWidget):
         self.submit.clicked.connect(self.book)
         actions.addWidget(self.submit)
         layout.addLayout(actions)
-        hint = label("30 分钟内仅提醒一次。可切回聊天，请保持应用运行和电脑唤醒。", 12, MUTED)
+        hint = label("有效 30 分钟，仅提醒一次。请保持应用运行、电脑唤醒。", 12, MUTED)
+        hint.setToolTip("切回聊天后，提醒仍在后台运行")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         self.campus.currentIndexChanged.connect(self.load_route)
@@ -197,12 +205,14 @@ class ShuttlePanel(QWidget):
 
     def reload(self):
         self.loading.setText("正在加载深大实时地图…")
+        self.loading.setToolTip("")
         self.placeholder.show()
         if not self.web:
             try:
                 self.web = _map(self)
             except ImportError:
-                self.loading.setText("缺少地图组件，请同步 desktop 依赖。上方到站提醒仍可使用。")
+                self.loading.setText("缺少地图组件，仍可设置到站提醒。")
+                self.loading.setToolTip("安装项目的 desktop 依赖后重新打开应用")
                 return
             self.web.loadFinished.connect(self.map_loaded)
             self.column.addWidget(self.web, 1)
@@ -214,13 +224,13 @@ class ShuttlePanel(QWidget):
         if ok:
             self.web.show()
         else:
-            self.loading.setText("地图暂时无法加载，请检查网络后刷新。\n你仍可以设置到站提醒。")
+            self.loading.setText("地图加载失败，可刷新或设置到站提醒。")
 
     def prefill(self, trip):
         if self.booking:
             self.show_feedback("已有到站提醒，可在这里查看当前路线。")
             return
-        self.form.show()
+        self._set_form(True)
         self.requested_trip = trip
         self.campus.blockSignals(True)
         self.campus.setCurrentIndex(self.campus.findData(trip.campus))
@@ -243,10 +253,23 @@ class ShuttlePanel(QWidget):
             return
         if self.form.isHidden():
             self.show_feedback("")
-            self.form.show()
+            self._set_form(True)
             self.load_route()
         else:
-            self.form.hide()
+            self._set_form(False)
+
+    def _set_form(self, opened):
+        self.form.setVisible(opened)
+        if self.booking:
+            symbol, text, tip = "bell-slash", "取消提醒", "停止本次等车"
+        elif opened:
+            symbol, text, tip = "caret-up", "收起设置", "收起到站提醒设置"
+        else:
+            symbol, text, tip = "bell", "到站提醒", "设置到站提醒"
+        self.remind.setIcon(icon(symbol, "white"))
+        self.remind.setText("  " + text)
+        self.remind.setAccessibleName(text)
+        self.remind.setToolTip(tip)
 
     def load_route(self):
         if self.route_job:
@@ -255,8 +278,8 @@ class ShuttlePanel(QWidget):
         self.origin.clear()
         self.destination.clear()
         self.origin.addItem("选择上车站", "")
-        self.destination.addItem("下车站（可选）", "")
-        self.preview.setText("正在读取学校站点…")
+        self.destination.addItem("不指定", "")
+        self.preview.setText("正在加载站点…")
         self.submit.setEnabled(False)
         self.submit.setText("开启提醒")
         self.route_job = self.service.load_route(self.campus.currentData())
@@ -292,7 +315,7 @@ class ShuttlePanel(QWidget):
     def update_trip(self):
         self.submit.setEnabled(False)
         if not self.route or not self.origin.currentData():
-            self.preview.setText("选择上车站，默认查看双向来车。")
+            self.preview.setText("请选择上车站")
             return
         try:
             trip = self.trip()
@@ -327,11 +350,8 @@ class ShuttlePanel(QWidget):
         if current is not self.booking:
             self.booking = current
             self.waiting.emit(bool(current))
-            self.remind.setText("  取消提醒" if current else "  到站提醒")
-            self.remind.setAccessibleName(self.remind.text().strip())
-            self.remind.setToolTip("停止本次等车" if current else "设置校园助手的本机提醒")
+            self._set_form(False)
             if current:
-                self.form.hide()
                 self._status(finished or "正在获取车辆位置…")
             else:
                 self.show_feedback(finished)

@@ -20,15 +20,15 @@ from app.desktop.theme import ACCENT, MUTED, glyph, icon, label
 
 
 class BriefingSettings(Panel):
-    def __init__(self, parent, options, local):
+    def __init__(self, parent, options, local, *, action="保存设置"):
         super().__init__(parent, "简报设置", "sliders-horizontal")
         self.setMinimumWidth(454)
         self.options = options
         self.enabled = self.setting(
-            "每日简报", "每天提醒一次，错过时在当天打开应用后补发。", options.enabled
+            "每日简报", "每天一次，错过后当天打开应用补发", options.enabled
         )
         time_line = QHBoxLayout()
-        time_line.addWidget(label("提醒时间", 14, bold=True))
+        time_line.addWidget(label("提醒时间", role="itemTitle"))
         time_line.addStretch()
         self.time = QTimeEdit(QTime(options.hour, options.minute))
         self.time.setDisplayFormat("HH:mm")
@@ -41,17 +41,17 @@ class BriefingSettings(Panel):
             "智能排序",
             "本地模式下暂停模型请求。"
             if local
-            else "每天最多一次，将候选公文标题、待办标题、截止时间、优先级和可共享的个人目标发送给当前模型，可能产生费用。",
+            else "每天最多调用一次模型，可能收费。\n发送公文和待办标题、截止时间、优先级及可共享目标。",
             options.use_model,
         )
         self.model.setEnabled(not local or options.use_model)
         self.desktop = self.setting(
-            "系统通知", "同时尝试发送系统通知，只显示条数。", options.desktop_alerts
+            "系统通知", "通知只显示条数", options.desktop_alerts
         )
         for control in (self.time, self.desktop):
             control.setEnabled(options.enabled)
             self.enabled.toggled.connect(control.setEnabled)
-        self.buttons("保存设置")
+        self.buttons(action)
 
     def values(self):
         time = self.time.time()
@@ -101,20 +101,20 @@ class BriefingEntry(QPushButton):
         body.setSpacing(5)
         header = QHBoxLayout()
         header.setSpacing(9)
-        header.addWidget(label(kind, 12, tone, bold=True))
+        header.addWidget(label(kind, 12, MUTED))
         if item.detail:
             header.addWidget(_line(item.detail, 12, MUTED), 1)
         else:
             header.addStretch()
         body.addLayout(header)
-        title = label(item.title, 15, bold=True)
+        title = label(item.title, role="itemTitle")
         title.setWordWrap(True)
         title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         body.addWidget(title)
         if entry.reason:
             body.addWidget(_line(entry.reason, 13, MUTED))
         if entry.goal:
-            body.addWidget(_line("关联目标  ·  " + entry.goal.title, 12, "success"))
+            body.addWidget(_line("关联目标  ·  " + entry.goal.title, 12, MUTED))
         row.addLayout(body, 1)
         row.addWidget(glyph("caret-right", MUTED, 15))
         for child in self.findChildren(QWidget):

@@ -2,31 +2,57 @@
 
 from datetime import UTC
 
-from PySide6.QtCore import QDate, QLocale, QSignalBlocker
+from PySide6.QtCore import QDate, QLocale, QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDateEdit,
     QDialog,
-    QFormLayout,
     QHBoxLayout,
     QMessageBox,
     QTableWidgetItem,
 )
 
-from app.desktop.dialogs import Panel, RecordTable, button, choices
+from app.desktop.dialogs import FieldForm, Panel, RecordTable, button, choices
 from app.desktop.menus import LineEdit, PlainEdit, use_step_menu
-from app.desktop.theme import ACCENT, MUTED, label, style_calendar, tip_text
+from app.desktop.rows import Row, install_rows
+from app.desktop.theme import MUTED, icon, label, style_calendar, tip_text
 from app.services.contracts import StaleClaim, StorageError
 
 KINDS = {"episode": "经历", "fact": "事实"}
 STATES = {"active": "当前", "pending": "待审核", "past": "历史版本"}
 
 
+def record_cells(item):
+    kind, status = KINDS[item.kind], STATES[item.status]
+    day = item.day.isoformat() if item.day else ""
+    parts = [kind]
+    if day:
+        parts.append(day)
+    if item.local_only:
+        parts.append("仅本机")
+    if item.version > 1 or item.status == "past":
+        parts.append(f"第 {item.version} 版")
+    subtitle = "  ·  ".join(parts)
+    row = Row(
+        item.title,
+        subtitle,
+        status,
+        tone="accent" if item.status == "pending" else "muted",
+        muted=item.status == "past",
+    )
+    title = QTableWidgetItem(item.title)
+    title.setData(Qt.ItemDataRole.UserRole, row)
+    title.setData(Qt.ItemDataRole.AccessibleTextRole, f"{item.title}，{subtitle}，{status}")
+    title.setToolTip(tip_text(item.title))
+    fields = (kind, day or "—", f"v{item.version}", status)
+    return (title, *(QTableWidgetItem(text) for text in fields))
+
+
 class RecordEditor(Panel):
     def __init__(self, parent, item=None):
         super().__init__(parent, "更新记忆" if item else "添加记忆", "pencil-simple")
-        self.resize(500, 420)
+        self.resize(500, 520)
         self.previous = item
         self.store = parent.store
         kind = item.kind if item else parent.kind.currentData()
@@ -52,15 +78,15 @@ class RecordEditor(Panel):
         self.day.setEnabled(self.dated.isChecked())
         self.dated.toggled.connect(self.day.setEnabled)
         line = QHBoxLayout()
+        line.setSpacing(12)
         line.addWidget(self.dated)
         line.addWidget(self.day)
         line.addStretch()
-        form = QFormLayout()
-        form.setSpacing(12)
-        form.addRow("类型", self.kind)
-        form.addRow("标题", self.title)
-        form.addRow("内容", self.content)
-        form.addRow("日期", line)
+        form = FieldForm()
+        form.add_field("类型", self.kind)
+        form.add_field("标题", self.title)
+        form.add_field("内容", self.content)
+        form.add_field("日期", line)
         self.body.addLayout(form, 1)
         scope = parent.scope_name(item) if item else "所有会话"
         self.local = self.setting(
@@ -100,13 +126,15 @@ class RecordEditor(Panel):
 class RecordsPanel(Panel):
     def __init__(self, parent, session):
         super().__init__(parent, "经历与事实", "book-open")
-        self.resize(740, 590)
+        self.resize(740, 612)
         self.setMinimumWidth(600)
         self.store = session.records
         self.topics = {t.id: t.name for t in session.portrait.topics()} if session.portrait else {}
         self.summary = label("", 13, MUTED)
         self.top.addWidget(self.summary)
-        button(self.top, "＋ 添加", lambda: self.edit()).setObjectName("primary")
+        add = button(self.top, "添加记忆", lambda: self.edit())
+        add.setIcon(icon("plus", "inverse"))
+        add.setObjectName("primary")
         row = QHBoxLayout()
         self.search = LineEdit()
         self.search.setObjectName("historySearch")
@@ -120,6 +148,7 @@ class RecordsPanel(Panel):
         self.kind.setAccessibleName("按类型筛选")
         self.status.setAccessibleName("按状态筛选")
         for box in (self.kind, self.status):
+            box.setObjectName("organizerFilter")
             box.currentIndexChanged.connect(self.filter_rows)
             row.addWidget(box)
         self.body.addLayout(row)
@@ -127,17 +156,20 @@ class RecordsPanel(Panel):
             ["标题", "类型", "事件日期", "版本", "状态"],
             stretch=0,
             symbol="book-open",
-            empty="当前范围还没有记录",
+            empty="暂无符合条件的记忆",
         )
-        self.table.setWordWrap(False)
+        install_rows(self.table)
         self.table.setAccessibleName("经历与事实")
         self.table.currentCellChanged.connect(self.select_row)
         self.body.addWidget(self.table, 1)
         meta = QHBoxLayout()
-        self.details = label("", 13, ACCENT)
+        self.details = label("", 13, MUTED)
         self.details.setWordWrap(True)
         meta.addWidget(self.details, 1)
+        self.reset_filters = button(meta, "清除筛选", self.reset_view)
+        self.reset_filters.setObjectName("organizerLink")
         self.versions = QComboBox()
+        self.versions.setObjectName("organizerSource")
         self.versions.setAccessibleName("查看关联版本")
         self.versions.activated.connect(self.show_version)
         meta.addWidget(self.versions)
@@ -147,7 +179,7 @@ class RecordsPanel(Panel):
         self.preview.setObjectName("record")
         self.preview.setAccessibleName("记忆内容")
         self.preview.setReadOnly(True)
-        self.preview.setFixedHeight(104)
+        self.preview.setFixedHeight(82)
         self.body.addWidget(self.preview)
         actions = QHBoxLayout()
         self.forget = button(actions, "忘记此项", self.remove)
@@ -183,17 +215,7 @@ class RecordsPanel(Panel):
         with QSignalBlocker(self.table):
             self.table.setRowCount(len(self.rows))
             for i, item in enumerate(self.rows):
-                cells = (
-                    item.title,
-                    KINDS[item.kind],
-                    item.day.isoformat() if item.day else "—",
-                    f"v{item.version}",
-                    STATES[item.status],
-                )
-                for j, text in enumerate(cells):
-                    cell = QTableWidgetItem(text)
-                    if j == 0:
-                        cell.setToolTip(tip_text(text))
+                for j, cell in enumerate(record_cells(item)):
                     self.table.setItem(i, j, cell)
             if self.rows:
                 self.table.setCurrentCell(0, 0)
@@ -207,6 +229,10 @@ class RecordsPanel(Panel):
             self.search.clear()
             self.kind.setCurrentIndex(0)
             self.status.setCurrentIndex(0)
+
+    def reset_view(self):
+        self.clear_filters()
+        self.filter_rows()
 
     def show_version(self):
         key = self.versions.currentData()
@@ -231,12 +257,14 @@ class RecordsPanel(Panel):
         self.preview.setVisible(item is not None)
         self.versions.clear()
         self.versions.hide()
+        filtered = bool(self.search.text().strip() or self.kind.currentIndex() or self.status.currentIndex())
+        self.reset_filters.setVisible(not item and filtered)
         if not item:
-            self.details.setText("可以手动添加，或调整筛选条件。")
+            self.details.setText("" if filtered else "点击「添加记忆」记录重要经历或决定。")
             return
         for r in self.records:
             if r.series == item.series:
-                self.versions.addItem(f"v{r.version} · {STATES[r.status]}", r.id)
+                self.versions.addItem(f"第 {r.version} 版 · {STATES[r.status]}", r.id)
         self.versions.setCurrentIndex(self.versions.findData(item.id))
         self.versions.setVisible(self.versions.count() > 1)
         source = f"问答 #{item.source_id}" if item.source_id is not None else "无关联原话"

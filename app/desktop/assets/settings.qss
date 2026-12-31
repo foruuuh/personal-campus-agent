@@ -1,0 +1,33 @@
+/* 操作名称和简短说明共享焦点，整行都可切换。 */
+QFrame#settingGroup { background:$surface; border:1px solid $line; border-radius:14px; }
+QFrame#appearanceOptions { background:$subtle; border-radius:10px; }
+QDialog QPushButton#appearanceOption {
+    background:transparent; border:1px solid transparent; border-radius:8px;
+    color:$muted; padding:5px 9px; font-size:13px;
+}
+QDialog QPushButton#appearanceOption:hover { color:$accent; background:$soft; }
+QDialog QPushButton#appearanceOption:checked {
+    background:$surface; color:$accent; font-weight:600; border-color:$line;
+}
+QDialog QPushButton#appearanceOption:focus { border-color:$focus; }
+QDialog QPushButton#scheduleRow {
+    background:transparent; border:1px solid transparent; border-radius:9px;
+    padding:0; min-height:38px;
+}
+QDialog QPushButton#scheduleRow:hover { background:$subtle; }
+QDialog QPushButton#scheduleRow:pressed { background:$soft; }
+QDialog QPushButton#scheduleRow:focus { border-color:$focus; }
+QCheckBox#settingRow {
+    border:1px solid transparent; border-radius:9px; padding-right:10px; spacing:0; min-height:38px;
+}
+QCheckBox#settingRow:enabled:hover { background:$subtle; }
+QCheckBox#settingRow:focus { border-color:$focus; }
+QCheckBox#settingRow::indicator {
+    background:transparent; border:none; width:36px; height:22px; image:url(campus:switch-off.svg);
+}
+QCheckBox#settingRow::indicator:checked { image:url(campus:switch-on.svg); }
+QCheckBox#settingRow::indicator:disabled { image:url(campus:switch-disabled.svg); }
+QCheckBox#settingRow::indicator:checked:disabled { image:url(campus:switch-disabled-on.svg); }
+QLabel#settingName { color:$ink; font-weight:500; }
+QLabel#settingHint { color:$muted; }
+QLabel#settingName:disabled, QLabel#settingHint:disabled { color:$secondary; }

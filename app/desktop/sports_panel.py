@@ -35,18 +35,24 @@ SCHEDULE_TTL = timedelta(minutes=1)
 def choice(name):
     box = QComboBox(objectName="shuttleChoice")
     box.setAccessibleName(name)
-    box.currentTextChanged.connect(lambda text: box.setToolTip(tip_text(text)))
+    box.currentTextChanged.connect(
+        lambda text: box.setToolTip(tip_text(f"{name} · {text}") if text else name)
+    )
     box.setMinimumContentsLength(3)
     box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     return box
 
 
 def fill(box, options, selected=None):
+    # 带占位符的 QComboBox 在添加第一项时不会自动选中；仅对空数据展示提示。
+    box.setPlaceholderText("")
     box.clear()
     for key, text in dict(options).items():
         box.addItem(text, key)
     if (index := box.findData(selected)) >= 0:
         box.setCurrentIndex(index)
+    if not box.count():
+        box.setPlaceholderText("未提供")
 
 
 def venue_header(venue):
@@ -150,8 +156,8 @@ class SportsPanel(QWidget):
         head = QFrame(objectName="head")
         head.setFixedHeight(HEADER_HEIGHT)
         row = QHBoxLayout(head)
-        row.setContentsMargins(24, 0, 20, 0)
-        row.setSpacing(7)
+        row.setContentsMargins(18, 0, 18, 0)
+        row.setSpacing(5)
         row.addWidget(
             button(
                 "list",
@@ -163,18 +169,29 @@ class SportsPanel(QWidget):
             )
         )
         row.addWidget(glyph("basketball", ACCENT, 21))
-        row.addWidget(label("体育场馆", 17, bold=True))
+        row.addWidget(label("体育场馆", role="pageTitle"))
         row.addStretch()
-        self.refresh = button("arrows-clockwise", "", "刷新场馆与余量", self.reload, color=MUTED)
+
+        def action(symbol, name, hint, handler):
+            control = button(
+                symbol, name, hint, handler, role="serviceAction", color=MUTED, size=16
+            )
+            control.setText(name)
+            row.addWidget(control)
+            return control
+
+        self.refresh = action("arrows-clockwise", "刷新", "刷新场馆与余量", self.reload)
+        action("question", "须知", "预约须知", lambda: show_rules(self))
+        self.account = action("user-circle", "账号", "管理校园账号", self.account_requested.emit)
         self.orders_btn = button(
-            "calendar-blank", "我的预约", "查看订单、支付和取消预约", self.orders, role="trace"
+            "calendar-blank",
+            "我的预约",
+            "查看订单、支付和取消预约",
+            self.orders,
+            role="primary",
+            color="white",
+            size=16,
         )
-        row.addWidget(self.refresh)
-        row.addWidget(button("question", "", "预约须知", lambda: show_rules(self), color=MUTED))
-        self.account = button(
-            "user-circle", "", "管理校园账号", self.account_requested.emit, color=MUTED
-        )
-        row.addWidget(self.account)
         row.addWidget(QFrame(objectName="divider"))
         row.addWidget(self.orders_btn)
         row.addWidget(
@@ -200,11 +217,12 @@ class SportsPanel(QWidget):
         mark.setObjectName("serviceMark")
         mark.setFixedSize(54, 54)
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        for control in (
-            mark,
-            label("查找可用场地", 18, bold=True),
-            label("选择校区和项目，查看可预约时段与余量", 13, MUTED),
-        ):
+        self.intro_title = label("场地查询", role="pageTitle")
+        self.intro_hint = label("", 13, MUTED)
+        self.intro_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.intro_hint.setWordWrap(True)
+        self.intro_hint.setFixedWidth(288)
+        for control in (mark, self.intro_title, self.intro_hint):
             center.addWidget(control, 0, Qt.AlignmentFlag.AlignHCenter)
         self.login = button(
             "sign-in",
@@ -232,7 +250,7 @@ class SportsPanel(QWidget):
             grid.setColumnStretch(i, (4, 6, 3, 5)[i])
             box.activated.connect(self.change)
         body.addWidget(self.filters)
-        self.info = label("", 12, MUTED)
+        self.info = label("", 13, MUTED)
         self.info.setWordWrap(True)
         self.info.setContentsMargins(24, 12, 24, 12)
         body.addWidget(self.info)
@@ -241,7 +259,7 @@ class SportsPanel(QWidget):
         columns.setContentsMargins(24, 0, 24, 20)
         columns.setSpacing(16)
         side = QFrame(objectName="sportsCard")
-        side.setFixedWidth(182)
+        side.setFixedWidth(192)
         left = QVBoxLayout(side)
         left.setContentsMargins(8, 12, 8, 8)
         left.setSpacing(8)
@@ -260,6 +278,10 @@ class SportsPanel(QWidget):
         self.times.itemClicked.connect(self.select_time)
         self.times.itemActivated.connect(self.select_time)
         left.addWidget(self.times)
+        self.empty_times = label("未获取到时段", 13, MUTED)
+        self.empty_times.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_times.hide()
+        left.addWidget(self.empty_times, 1)
         columns.addWidget(side)
         self.rooms = QScrollArea()
         self.rooms.setWidgetResizable(True)
@@ -273,6 +295,18 @@ class SportsPanel(QWidget):
         self.filters.setVisible(enabled)
         self.results.setVisible(enabled)
         self.intro.setVisible(not enabled)
+        self.info.setVisible(enabled)
+
+    def _set_status(self, text=""):
+        self.info.setText(text)
+        self.intro_hint.setText(
+            text
+            or (
+                "查看订单、付款或取消预约"
+                if self._pending_open == "orders"
+                else "按校区、项目和日期查看场地余量"
+            )
+        )
 
     def open_page(self, *, sport="", query=None, orders=False):
         self.show()
@@ -299,7 +333,7 @@ class SportsPanel(QWidget):
             return
         self.show_table(self.result is not None)
         if self.result is None:
-            self.info.clear()
+            self._set_status()
         self.connection_changed(ensure=True)
 
     def connection_changed(self, *, ensure=False):
@@ -309,7 +343,7 @@ class SportsPanel(QWidget):
         try:
             status = self.service.status()
         except StorageError as exc:
-            self.info.setText(str(exc))
+            self._set_status(str(exc))
             return
         self.update_login(status)
         if status.busy or status.paused:
@@ -329,9 +363,12 @@ class SportsPanel(QWidget):
             try:
                 status = self.service.status()
             except StorageError as exc:
-                self.info.setText(str(exc))
+                self._set_status(str(exc))
                 return
         action = "查看预约" if self._pending_open == "orders" else "查询场地"
+        self.intro_title.setText("我的预约" if self._pending_open == "orders" else "场地查询")
+        if self.intro.isVisible() and not self.info.text():
+            self._set_status()
         connecting = status.busy and not status.connected
         if connecting:
             caption = "正在连接…"
@@ -362,7 +399,7 @@ class SportsPanel(QWidget):
             self._pending_open = None
         self.job = job
         self.busy(job is not None)
-        self.info.setText(error)
+        self._set_status(error)
 
     def default_query(self):
         if self.requested_slot:
@@ -382,7 +419,7 @@ class SportsPanel(QWidget):
             self.times.clear()
             self.rooms.setWidget(QWidget())
             self.show_table(False)
-            self.info.clear()
+            self._set_status()
         elif event.kind == AuthKind.CONNECTING and self.isVisible() and not self.job:
             self.update_login()
         elif event.kind == AuthKind.ACCOUNT:
@@ -410,16 +447,18 @@ class SportsPanel(QWidget):
             query, interactive=interactive, refresh=refresh, cancelled=cancel
         )
         if self.job is None:
-            self.info.setText("场馆或校园账号正在使用中，请稍后刷新。")
+            self._set_status("场馆或校园账号正在使用中，请稍后刷新。")
             return
         self.warning = ""
         self.rooms.setWidget(QWidget())
         if not query.time_range:
             self.times.clear()
+            self.times.show()
+            self.empty_times.hide()
             self.slot_count.hide()
         self.cancel_query = cancel
         self.busy(True)
-        self.info.setText("正在查询剩余场地…" if query.time_range else "正在连接深大体育场馆…")
+        self._set_status("正在查询余量…" if query.time_range else "正在查询开放时段…")
         self.job.add_done_callback(self.arrived.emit)
 
     def busy(self, busy):
@@ -444,7 +483,7 @@ class SportsPanel(QWidget):
         if cancel and cancel.is_set():
             if self.isVisible():
                 self.show_table(False)
-                self.info.clear()
+                self._set_status()
                 self.connection_changed(ensure=True)
             return
         try:
@@ -452,13 +491,13 @@ class SportsPanel(QWidget):
         except (SportsError, CampusAuthError) as exc:
             self.show_table(False)
             self.result = None
-            self.info.setText(str(exc))
+            self._set_status(str(exc))
             self.update_login()
             return
         except Exception:
             self.show_table(False)
             self.result = None
-            self.info.setText("未能获取体育场馆数据，请稍后刷新。")
+            self._set_status("未能获取体育场馆数据，请稍后刷新。")
             return
         query = result.query
         self.requested_slot = None
@@ -488,6 +527,7 @@ class SportsPanel(QWidget):
             query.day.isoformat() if query.day else None,
         )
         if query.day and query.day not in result.dates:
+            self.day.setPlaceholderText("选择日期")
             self.day.setCurrentIndex(-1)
         self.times.clear()
         if not query.day and result.catalog and result.dates and self.isVisible():
@@ -499,22 +539,29 @@ class SportsPanel(QWidget):
         if result.availability == "unavailable":
             message = f"{query.time_range or '所选日期'} 暂无可预约。{message}"
         elif not message:
-            message = f"更新于 {result.checked_at:%H:%M:%S}（深圳时间）  ·  余量以校方实时结果为准"
-        self.info.setText(self.warning or message)
+            message = f"深圳时间 {result.checked_at:%H:%M} 更新  ·  以校方实时余量为准"
+        self._set_status(self.warning or message)
         selected = None
+        first_selectable = None
         self.slot_count.setText(str(len(result.slots)))
-        self.slot_count.show()
+        self.slot_count.setVisible(bool(result.slots))
+        self.times.setVisible(bool(result.slots))
+        self.empty_times.setVisible(not result.slots)
         for slot in result.slots:
             selectable = slot.enabled is True and not slot.elapsed
-            suffix = "" if selectable else f"  {slot.state}"
-            item = QListWidgetItem(slot.time + suffix)
+            item = QListWidgetItem(f"{slot.time}   {slot.state}")
+            item.setToolTip(tip_text(f"{slot.time} · {slot.state}"))
             item.setData(Qt.ItemDataRole.UserRole, slot.time)
             if not selectable:
                 item.setFlags(Qt.ItemFlag.NoItemFlags)
+            elif first_selectable is None:
+                first_selectable = item
             self.times.addItem(item)
             if selectable and slot.courts is not None:
                 selected = slot
                 self.times.setCurrentItem(item)
+        if first_selectable is not None and selected is None:
+            self.times.scrollToItem(first_selectable, TimeList.ScrollHint.PositionAtTop)
         self.display(selected)
 
     def options(self, sport, mode):
@@ -550,7 +597,7 @@ class SportsPanel(QWidget):
         row.setContentsMargins(16, 14, 16, 14)
         row.setSpacing(10)
         row.addWidget(glyph("moon-stars", ACCENT, 20))
-        title = label(f"当日 {len(result.slots)} 个场次均已结束", 14, bold=True)
+        title = label("当日场次已结束", 14, bold=True)
         title.setWordWrap(True)
         row.addWidget(title, 1)
         following = min((d for d in result.dates if d > result.query.day), default=None)
@@ -598,10 +645,10 @@ class SportsPanel(QWidget):
                 hint = (
                     self.result.message
                     or {
-                        "unchecked": "选择左侧时段，查看各场馆实时余量。",
-                        "available": "选择左侧时段，查看可预约场地。",
-                        "unavailable": "当前没有可选时段。",
-                        "unknown": "校方暂未提供足够信息，无法确认余量。",
+                        "unchecked": "选择左侧时段查看余量",
+                        "available": "选择左侧时段查看可约场地",
+                        "unavailable": "暂无可选时段，可更换日期",
+                        "unknown": "暂时无法确认余量",
                     }[self.result.availability]
                 )
                 if self.warning or not self.result.message:
@@ -653,12 +700,12 @@ class SportsPanel(QWidget):
 
     def order_request(self, action, job):
         if job is None:
-            self.info.setText("校园账号或场馆正在使用中，请稍后重试。")
+            self._set_status("校园账号或场馆正在使用中，请稍后重试。")
             return
         self.order_job = job
         self.action = action
         self.busy(True)
-        self.info.setText("正在核对校方订单…")
+        self._set_status("正在核对校方订单…")
         job.add_done_callback(self.booking_done.emit)
 
     def order_result(self, job):
@@ -670,9 +717,9 @@ class SportsPanel(QWidget):
         self.update_login()
         try:
             value = job.result()
-            self.info.clear()
+            self._set_status()
             if self.action == "receipt":
-                self.info.setText(value.text)
+                self._set_status(value.text)
                 self.rooms.setWidget(QWidget())
                 self.times.clearSelection()
                 if value.status == "pending_payment" and value.payment_ref:
@@ -688,8 +735,8 @@ class SportsPanel(QWidget):
                 if decision:
                     self.order_request("receipt", self.service.bookings.decide(value, decision))
                 else:
-                    self.info.setText("未提交变更。")
+                    self._set_status("未提交变更。")
         except (SportsError, CampusAuthError) as exc:
-            self.info.setText(str(exc))
+            self._set_status(str(exc))
         except Exception:
-            self.info.setText("暂时无法核对结果，请查看校方「我的预约」。")
+            self._set_status("暂时无法核对结果，请查看校方「我的预约」。")

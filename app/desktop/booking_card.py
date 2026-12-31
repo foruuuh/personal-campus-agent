@@ -15,9 +15,9 @@ from PySide6.QtWidgets import (
     QHeaderView,
 )
 
-from app.desktop.dialogs import RecordTable
+from app.desktop.dialogs import Panel, RecordTable, button
 from app.desktop.theme import ACCENT, MUTED, glyph, label, tip_text
-from app.services.contracts import BookingDecision, RULES, RULE_SOURCE, ORDERS_URL
+from app.services.contracts import BookingDecision, RULE_SECTIONS, RULE_SOURCE, ORDERS_URL
 
 
 class BookingCard(QFrame):
@@ -77,7 +77,7 @@ class BookingCard(QFrame):
             text = "确认后向学校申请取消预约。取消成功后会关闭提醒，并移除未改动的关联待办。退费以校方记录为准。"
         else:
             options = QHBoxLayout()
-            self.task = QCheckBox("加入「正在做」")
+            self.task = QCheckBox("加入「待办」")
             self.task.setChecked(True)
             options.addWidget(self.task)
             options.addStretch()
@@ -152,7 +152,7 @@ def show_orders(parent, orders):
     dialog.resize(895, 470)
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(20, 18, 20, 18)
-    layout.addWidget(label(f"我的预约  ·  {len(orders)} 条", 18, bold=True))
+    layout.addWidget(label(f"我的预约  ·  {len(orders)} 条", role="pageTitle"))
     table = RecordTable(
         ["日期与时段", "场馆与场地", "费用", "状态", ""],
         stretch=1,
@@ -208,18 +208,22 @@ def show_orders(parent, orders):
 
 
 def show_rules(parent):
-    dialog = QDialog(parent)
-    dialog.setWindowTitle("预约须知")
-    dialog.setFixedWidth(450)
-    layout = QVBoxLayout(dialog)
-    layout.setContentsMargins(24, 22, 24, 22)
-    layout.setSpacing(15)
-    layout.addWidget(label("体育场馆预约须知", 18, bold=True))
-    tips = label(RULES)
-    tips.setWordWrap(True)
-    layout.addWidget(tips)
-    btn = QPushButton("查看深圳大学预订说明")
-    btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(RULE_SOURCE)))
-    layout.addWidget(btn)
+    dialog = Panel(parent, "预约须知", "basketball")
+    dialog.setFixedWidth(580)
+    for title, text in RULE_SECTIONS:
+        dialog.body.addWidget(QFrame(objectName="line"))
+        row = QHBoxLayout()
+        row.setSpacing(22)
+        row.addWidget(label(title, role="fieldLabel"), 0, Qt.AlignmentFlag.AlignTop)
+        details = label(text)
+        details.setWordWrap(True)
+        row.addWidget(details, 1, Qt.AlignmentFlag.AlignTop)
+        dialog.body.addLayout(row)
+    actions = QHBoxLayout()
+    source = button(actions, "查看校方原文", lambda: QDesktopServices.openUrl(QUrl(RULE_SOURCE)))
+    source.setObjectName("organizerLink")
+    actions.addStretch()
+    button(actions, "关闭", dialog.accept)
+    dialog.body.addLayout(actions)
     dialog.exec()
     dialog.deleteLater()

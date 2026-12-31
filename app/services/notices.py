@@ -192,15 +192,12 @@ class NoticeService:
         )
 
     @storage
-    def headlines(self):
-        """仅从本地收件箱选取两条标题，无须检查账号状态。"""
-        if self._inbox.options().personalized:
-            page = self.page(recommended=True, offset=0, limit=2, unread_only=True)
-            if page.items:
-                return page.all_unread, tuple(item.title for item in page.items), True
+    def overview_counts(self):
+        """首页只统计本机未读和其中的推荐，不取正文、不触发同步。"""
         unread = self._inbox.unread_count()
-        items = self._inbox.list_notices(unread_only=bool(unread), offset=0, limit=2)
-        return unread, tuple(item.title for item in items), False
+        matches = recommendations(self._inbox) if unread else {}
+        related = self._inbox.count(notice_ids=tuple(matches), unread_only=True) if matches else 0
+        return unread, related
 
     @storage
     def preview(self, key):

@@ -514,7 +514,7 @@ def result_cards(events, *, table=False, source=False, receipts=(), presentation
         "notice": ("bell", "公文通", "打开收件箱", "open_inbox"),
         "shuttle": ("bus", "荔园小巴", "查看地图与提醒", "open_shuttle"),
         "sports": ("basketball", "体育场馆", "查看场馆", "open_sports"),
-        "tasks": ("check-circle", "正在做", "管理待办", "show_tasks"),
+        "tasks": ("check-circle", "待办", "管理待办", "show_tasks"),
     }
     receipt_keys = {(item.tool, item.operation_id) for item in receipts}
     receipt_links = {}
