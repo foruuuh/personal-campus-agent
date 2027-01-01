@@ -142,6 +142,10 @@ class ExternalShelf(QFrame):
         self.scroll.setWidget(page)
         self.refresh()
 
+    def set_local(self, local):
+        self.local = local
+        self.refresh()
+
     def refresh(self):
         for link in self.service.links if self.service else ():
             self.rows[link.name].display(*self.describe(link), link.config.enabled)
@@ -160,7 +164,7 @@ class ExternalShelf(QFrame):
 
     def change(self, name, switch, enabled, feature=None):
         try:
-            self.service.set_enabled(name, enabled, feature=feature, connect=not self.local)
+            self.service.set_enabled(name, enabled, feature=feature)
         except (OSError, ValueError):
             with QSignalBlocker(switch):
                 switch.setChecked(not enabled)

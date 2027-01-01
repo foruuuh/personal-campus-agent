@@ -82,15 +82,14 @@ class MCPService:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: Thread | None = None
         self._closed = False
+        self._paused = False
         self._over_budget = ""
 
     @property
     def active(self) -> list[Link]:
         return [link for link in self.links if link.config.enabled]
 
-    def set_enabled(
-        self, name: str, enabled: bool, *, feature: int | None = None, connect: bool = True
-    ) -> None:
+    def set_enabled(self, name: str, enabled: bool, *, feature: int | None = None) -> None:
         """保存服务或其中一项功能的开关并立即生效。写入失败时抛出 OSError 或 ValueError，状态不变。"""
         with self._lock:
             index = next(i for i, link in enumerate(self.links) if link.name == name)
@@ -108,18 +107,36 @@ class MCPService:
                 features = [*old.config.features]
                 features[feature] = changed
                 changed = old.config.model_copy(update={"features": features})
-            self.links[index] = Link(name, changed)
-            if old.state != "idle" and self._loop:
-                self._retired = [x for x in self._retired if x.task and not x.task.done()]
-                self._retired.append(old)
-                self._loop.call_soon_threadsafe(self._end, old)
-        if changed.enabled and connect:
+            self._replace(index, changed)
+        if changed.enabled:
             self.start()
+
+    def allow(self, on: bool) -> None:
+        """本地模式下不连接任何外部服务，已有的连接立即断开。"""
+        with self._lock:
+            if self._closed:
+                return
+            self._paused = not on
+            if self._paused:
+                for index, link in enumerate(self.links):
+                    if link.state != "idle":
+                        self._replace(index, link.config)
+        if on:
+            self.start()
+
+    def _replace(self, index: int, config: ServerConfig) -> None:
+        """换上新的连接对象，旧连接在后台收尾。调用时须持有锁。"""
+        old = self.links[index]
+        self.links[index] = Link(old.name, config)
+        if old.state != "idle" and self._loop:
+            self._retired = [x for x in self._retired if x.task and not x.task.done()]
+            self._retired.append(old)
+            self._loop.call_soon_threadsafe(self._end, old)
 
     def start(self) -> None:
         """在后台连接，立即返回。重复调用只会重试已断开且过了等待期的服务。"""
         with self._lock:
-            if self._closed or not self.active:
+            if self._closed or self._paused or not self.active:
                 return
             if find_spec("mcp") is None:
                 for link in self.active:
@@ -141,6 +158,8 @@ class MCPService:
 
     def tools(self, check: Callable[[], None] = lambda: None) -> list[ExternalTool]:
         """当前可用的外部工具。声明合计超出上限时，靠后的不提供。"""
+        if self._paused:
+            return []
         self.start()
         for link in self.active:
             while not link.settled.wait(0.05) and monotonic() < link.patience:
@@ -164,18 +183,27 @@ class MCPService:
             SessionNotFoundError,
         )
 
-        link = next(x for x in self.links if x.name == tool.server)
-        client, loop = link.client, self._loop
-        if client is None or loop is None:
-            return self._unavailable(tool, "外部服务已断开")
-        future = asyncio.run_coroutine_threadsafe(
-            client.call_tool(tool.name, args, read_timeout_seconds=link.config.timeout), loop
-        )
+        # 工具清单在一轮对话开始时就定下了，期间用户可能关掉开关，所以每次调用都重新核对。
+        # 与 set_enabled 共用一把锁，开关一旦关闭就不会再有新的调用发出。
+        with self._lock:
+            if not self._permitted(tool):
+                return self._unavailable(tool)
+            link = next(x for x in self.links if x.name == tool.server)
+            client, loop = link.client, self._loop
+            if client is None or loop is None:
+                return self._unavailable(tool, "外部服务已断开")
+            if all(t.name != tool.name for t in link.tools):
+                return self._unavailable(tool, "外部服务不再提供这个工具")
+            future = asyncio.run_coroutine_threadsafe(
+                client.call_tool(tool.name, args, read_timeout_seconds=link.config.timeout), loop
+            )
         # 比服务超时略长，后台循环意外停住时也不会一直占用本轮对话。
         deadline = monotonic() + link.config.timeout + 5
         try:
             while not wait([future], 0.1).done:
                 check()
+                if not self._permitted(tool):
+                    return self._unavailable(tool)
                 if monotonic() > deadline:
                     return self._unavailable(tool, "外部服务响应超时")
             return to_result(tool.server, future.result())
@@ -197,8 +225,16 @@ class MCPService:
         finally:
             future.cancel()
 
-    @staticmethod
-    def _unavailable(tool: ExternalTool, reason: str) -> ToolResult:
+    def _permitted(self, tool: ExternalTool) -> bool:
+        config = next((x.config for x in self.links if x.name == tool.server), None)
+        if self._paused or config is None or not config.enabled:
+            return False
+        return tool.name in (*config.allowed("tools"), *config.allowed("trusted_tools"))
+
+    def _unavailable(self, tool: ExternalTool, reason: str = "") -> ToolResult:
+        if not self._permitted(tool):
+            # 关闭开关会切断连接，此时要说明是用户关的，而不是服务出了故障。
+            reason = "用户已关闭这项功能"
         return ToolResult.from_payload(
             {"status": "unavailable", "source": tool.server, "reason": reason}
         )

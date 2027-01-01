@@ -266,6 +266,7 @@ class Window(QWidget):
         middle.addStretch()
         self.notices = NoticePanel(service.notices)
         service.notices.allow_model(not self.local)
+        service.mcp.allow(not self.local)
         self.notices.identity_changed.connect(self.refresh_identity)
         self.notices.unread_changed.connect(self.update_unread)
         self.notices.unread_changed.connect(self.dashboard.unread_changed)
@@ -1756,6 +1757,8 @@ class Window(QWidget):
             return
         self.local = local
         self.service.notices.allow_model(not self.local)
+        self.service.mcp.allow(not self.local)
+        self.external_shelf.set_local(self.local)
         self.briefing.start()
         if self.local or not self.extract:
             self.organizer.learning.cancel()

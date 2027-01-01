@@ -8,6 +8,7 @@ from app.services.contracts import parse_markdown
 LINE_BREAK = "\u2028"
 # 公式在 Markdown 里先用单个私有字符占位，排版后换成图形。
 _FIRST_MARK = 0xE000
+_FENCE_HEAD = re.compile(r"(?:`{3,}|~{3,})[ \t]*[^\s`]*")
 _FENCE = re.compile(r"\s*(```|~~~)")
 # 刚写到一半、单独出现时还没有意义的标记。
 _MARK_ONLY = re.compile(r"[\s>]*(#{1,6}|\d{1,3}[.)]?|[-*+_=~|:\s]*|`{1,2})\s*")
@@ -18,15 +19,21 @@ _DIVIDER = re.compile(r"\s*\|?[\s:|-]*-[\s:|-]*\|?\s*")
 _RULE = re.compile(r" {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*")
 _HEADING = re.compile(r" {0,3}#{1,6}\s")
 _BR = re.compile(r"[ \t]*<br\s*/?>[ \t]*", re.I)
-_MATH_BLOCK = re.compile(r"\\\[(.+?)\\\]|\$\$(.+?)\$\$", re.S)
+# $$ 也可能是普通文字，只在同一段内配对。
+_MATH_BLOCK = re.compile(r"\\\[(.+?)\\\]|\$\$((?:(?!\n[ \t]*\n).)+?)\$\$", re.S)
 # 单个 $ 也用于金额和变量名，只认紧贴内容、两侧不接字母数字的一对。
 _MATH_INLINE = re.compile(
     r"\\\((.+?)\\\)|(?<![\w$\\])\$(?![\s$])((?:\\(?:text|mathrm|textbf)\{[^{}$\n]*\}|[^$\n\u4e00-\u9fff])+?)(?<![\s\\])\$(?![\w$])",
     re.A,
 )
+# $ 开头的变量名很常见，写出十来个字符还没有数学记号，就按普通文字显示。
 _OPEN_MATH = re.compile(
-    r"\\\((?:(?!\\\)).)*$|(?<![\w$\\])\$(?![\s\d$])[^$\u4e00-\u9fff]{0,120}$", re.A
+    r"\\\((?:(?!\\\)).){0,200}$"
+    r"|(?<![\w$\\])\$(?![\s\d$])"
+    r"(?:[^$\u4e00-\u9fff]{0,12}|(?=[^$]*[\\^_={}+<>])[^$\u4e00-\u9fff]{0,80})$",
+    re.A,
 )
+_FORMULA_TEXT = re.compile(r"\\(?:text|mathrm|textbf|mathbf)\{[^{}]*\}?")
 # 只写出开头的转义符、<br> 和 $$。
 _HALF = re.compile(r"(?<!\\)\\$|<(?:b(?:r\s*/?)?)?$")
 
@@ -94,6 +101,57 @@ def polish(text):
     return "\n".join(shown), formulas
 
 
+def mark_fences(text):
+    """Qt 会把相邻的代码块并成一块。给每块的语言名加上编号，显示时再去掉。"""
+    if text.count("```") + text.count("~~~") < 3:
+        return text
+    lines = text.split("\n")
+    fences = [n for n in parse_markdown(text).walk() if n.type == "fence"]
+    for index, node in enumerate(fences):
+        start = node.map[0]
+        lines[start] = _FENCE_HEAD.sub(rf"\g<0>@{index}", lines[start], 1)
+    return "\n".join(lines)
+
+
+def fence_language(name):
+    return re.sub(r"@\d+$", "", name.strip())
+
+
+def _hide_code(text):
+    """把代码换成等长的空字符，查找公式标记时不会误认，位置也不变。"""
+
+    def blank(part):
+        return "\0" * len(part)
+
+    shown, fenced = [], False
+    for line in text.split("\n"):
+        fence = bool(_FENCE.match(line))
+        fenced ^= fence
+        if fence or fenced:
+            shown.append(blank(line))
+            continue
+        line = _CODE.sub(lambda hit: blank(hit[0]), line)
+        head, mark, tail = line.partition("`")
+        shown.append(head + blank(mark + tail))
+    return "\n".join(shown)
+
+
+def _open_formula(text):
+    """尚未写完的独立公式从哪里开始。已经另起一段、写到了中文，或很长还没有数学记号，说明那只是普通文字。"""
+    visible = _hide_code(text)
+    starts = [at] if (at := visible.rfind("\\[")) >= 0 and "\\]" not in visible[at:] else []
+    if visible.count("$$") % 2:
+        starts.append(visible.rfind("$$"))
+    for at in sorted(starts):
+        tail = _FORMULA_TEXT.sub("", visible[at + 2 :])
+        prose = re.search(r"\n[ \t]*\n\s*\S|[\u4e00-\u9fff]|\0", tail) or (
+            len(tail) > 40 and not re.search(r"[\\^_={}+<>]", tail)
+        )
+        if not prose and len(tail) < 1500:
+            return at
+    return None
+
+
 def _in_fence(lines):
     return sum(bool(_FENCE.match(line)) for line in lines) % 2 == 1
 
@@ -106,20 +164,16 @@ def tidy(text):
         if re.fullmatch(r"\s*(`{1,3}|~{1,3})\s*", lines[-1]):
             lines.pop()
         return "\n".join(lines)
-    if "`" not in lines[-1]:
-        lines[-1] = _HALF.sub("", lines[-1])
-        text = "\n".join(lines)
+    if hit := _HALF.search(_hide_code(text)):
+        text = text[: hit.start()]
+        lines = text.split("\n")
     # 公式写完再显示，避免先露出源码。
-    for opening, closing in (("\\[", "\\]"), ("$$", "$$")):
-        head, found, tail = text.rpartition(opening)
-        unfinished = text.count("$$") % 2 if opening == closing else closing not in tail
-        if found and unfinished and not _in_fence(head.split("\n")):
-            return tidy(head.rstrip())
-    if "`" not in lines[-1]:
-        closed = _MATH_INLINE.sub(lambda hit: "\0" * len(hit[0]), lines[-1])
-        if hit := _OPEN_MATH.search(closed):
-            lines[-1] = lines[-1][: hit.start()]
-            text = "\n".join(lines)
+    if (at := _open_formula(text)) is not None:
+        return tidy(text[:at].rstrip())
+    closed = _MATH_INLINE.sub(lambda hit: "\0" * len(hit[0]), _hide_code(text).split("\n")[-1])
+    if hit := _OPEN_MATH.search(closed):
+        lines[-1] = lines[-1][: hit.start()]
+        text = "\n".join(lines)
     if lines[-1].strip() and _MARK_ONLY.fullmatch(lines[-1]):
         return "\n".join(lines[:-1])
     line = lines[-1]

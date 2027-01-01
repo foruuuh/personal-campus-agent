@@ -36,8 +36,6 @@ def main():
         with open_service() as service:
             window = Window(service, None if args.local else model_name(), local=args.local)
             app.campus_window = window
-            if not args.local:
-                service.mcp.start()
             app.setWindowIcon(window.windowIcon())
             # 为菜单栏、Dock 和窗口标题留出空间。
             available = window.screen().availableGeometry()
