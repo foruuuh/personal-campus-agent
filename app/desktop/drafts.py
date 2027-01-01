@@ -8,17 +8,18 @@ from app.services.contracts import parse_markdown
 LINE_BREAK = "\u2028"
 # 公式在 Markdown 里先用单个私有字符占位，排版后换成图形。
 _FIRST_MARK = 0xE000
-_FENCE_HEAD = re.compile(r"(?:`{3,}|~{3,})[ \t]*[^\s`]*")
 _FENCE = re.compile(r"\s*(```|~~~)")
 # 刚写到一半、单独出现时还没有意义的标记。
 _MARK_ONLY = re.compile(r"[\s>]*(#{1,6}|\d{1,3}[.)]?|[-*+_=~|:\s]*|`{1,2})\s*")
 _OPEN_LINK = re.compile(r"(?<!\\)!?\[([^\[\]]*)(\](\([^()\s]*)?)?$")
-_CODE = re.compile(r"`[^`]*`")
+_CODE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", re.S)
 _GAP = re.compile(r"(?<=[，。：；！？、）」》])(\*{0,2}) +(?=[\u4e00-\u9fff])")
 _DIVIDER = re.compile(r"\s*\|?[\s:|-]*-[\s:|-]*\|?\s*")
 _RULE = re.compile(r" {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*")
 _HEADING = re.compile(r" {0,3}#{1,6}\s")
 _BR = re.compile(r"[ \t]*<br\s*/?>[ \t]*", re.I)
+_BLOCK_START = re.compile(r"\\\[|\$\$")
+_PARAGRAPH = re.compile(r"\n[ \t]*\n")
 # $$ 也可能是普通文字，只在同一段内配对。
 _MATH_BLOCK = re.compile(r"\\\[(.+?)\\\]|\$\$((?:(?!\n[ \t]*\n).)+?)\$\$", re.S)
 # 单个 $ 也用于金额和变量名，只认紧贴内容、两侧不接字母数字的一对。
@@ -101,22 +102,6 @@ def polish(text):
     return "\n".join(shown), formulas
 
 
-def mark_fences(text):
-    """Qt 会把相邻的代码块并成一块。给每块的语言名加上编号，显示时再去掉。"""
-    if text.count("```") + text.count("~~~") < 3:
-        return text
-    lines = text.split("\n")
-    fences = [n for n in parse_markdown(text).walk() if n.type == "fence"]
-    for index, node in enumerate(fences):
-        start = node.map[0]
-        lines[start] = _FENCE_HEAD.sub(rf"\g<0>@{index}", lines[start], 1)
-    return "\n".join(lines)
-
-
-def fence_language(name):
-    return re.sub(r"@\d+$", "", name.strip())
-
-
 def _hide_code(text):
     """把代码换成等长的空字符，查找公式标记时不会误认，位置也不变。"""
 
@@ -136,19 +121,27 @@ def _hide_code(text):
     return "\n".join(shown)
 
 
-def _open_formula(text):
-    """尚未写完的独立公式从哪里开始。已经另起一段、写到了中文，或很长还没有数学记号，说明那只是普通文字。"""
-    visible = _hide_code(text)
-    starts = [at] if (at := visible.rfind("\\[")) >= 0 and "\\]" not in visible[at:] else []
-    if visible.count("$$") % 2:
-        starts.append(visible.rfind("$$"))
-    for at in sorted(starts):
-        tail = _FORMULA_TEXT.sub("", visible[at + 2 :])
-        prose = re.search(r"\n[ \t]*\n\s*\S|[\u4e00-\u9fff]|\0", tail) or (
+def _open_formula(visible):
+    """跳过完整公式，仅收起末尾未完成的公式。代码和空行两侧的标记独立配对。"""
+    if "$$" not in visible and "\\[" not in visible:
+        return None
+    start = visible.rfind("\0") + 1
+    for gap in _PARAGRAPH.finditer(visible, start, len(visible.rstrip())):
+        start = gap.end()
+    while hit := _BLOCK_START.search(visible, start):
+        closing = "$$" if hit[0] == "$$" else "\\]"
+        end = visible.find(closing, hit.end())
+        if end >= 0:
+            start = end + len(closing)
+            continue
+        # 限长只计算内容，连续输入起始标记时一次处理，避免反复递归。
+        tail = _BLOCK_START.sub("", _FORMULA_TEXT.sub("", visible[hit.end() :]))
+        prose = re.search(r"[\u4e00-\u9fff]", tail) or (
             len(tail) > 40 and not re.search(r"[\\^_={}+<>]", tail)
         )
         if not prose and len(tail) < 1500:
-            return at
+            return hit.start()
+        break
     return None
 
 
@@ -164,13 +157,16 @@ def tidy(text):
         if re.fullmatch(r"\s*(`{1,3}|~{1,3})\s*", lines[-1]):
             lines.pop()
         return "\n".join(lines)
-    if hit := _HALF.search(_hide_code(text)):
+    visible = _hide_code(text)
+    if hit := _HALF.search(visible):
         text = text[: hit.start()]
-        lines = text.split("\n")
+        visible = visible[: hit.start()]
     # 公式写完再显示，避免先露出源码。
-    if (at := _open_formula(text)) is not None:
-        return tidy(text[:at].rstrip())
-    closed = _MATH_INLINE.sub(lambda hit: "\0" * len(hit[0]), _hide_code(text).split("\n")[-1])
+    if (at := _open_formula(visible)) is not None:
+        text = text[:at].rstrip()
+        visible = visible[: len(text)]
+    lines = text.split("\n")
+    closed = _MATH_INLINE.sub(lambda hit: "\0" * len(hit[0]), visible.rsplit("\n", 1)[-1])
     if hit := _OPEN_MATH.search(closed):
         lines[-1] = lines[-1][: hit.start()]
         text = "\n".join(lines)
@@ -240,13 +236,25 @@ def close_gaps(text):
     return "\n".join(lines)
 
 
-def keep_breaks(text):
+def keep_breaks(text, *, fence_languages: dict[str, str] | None = None):
     """模型的单个换行多半是有意分行。CommonMark 会把它变成空格，中文之间还会多出空隙。"""
     if "\n" not in text.strip("\n"):
         return text
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    nodes = [n for n in parse_markdown("\n".join(lines)).walk() if n.type == "paragraph"]
-    for node in reversed(nodes):
+    paragraphs = []
+    for node in parse_markdown("\n".join(lines)).walk():
+        if node.type == "paragraph":
+            paragraphs.append(node)
+        elif node.type == "fence" and fence_languages is not None:
+            # Qt 只保留每行的语言，连续的同语言代码块会失去边界。
+            # 借用语言字段传递源行号，排版时再还原语言，代码正文不变。
+            start = node.map[0]
+            key = f"fence-{start}"
+            before, marker, info = lines[start].partition(node.markup)
+            if marker:
+                fence_languages[key] = info.split()[0] if info.strip() else ""
+                lines[start] = before + marker + key
+    for node in reversed(paragraphs):
         content = node.children[0].content.split("\n")
         start, end = node.map
         if len(content) < 2 or end - start < len(content):

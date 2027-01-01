@@ -35,7 +35,10 @@ _VENUES = """
 场馆 结合 venue_overview 核对。time_range 是筛选条件，sampled 是抽样，没查的时段不等于没有空场，unknown 是无法核实。部分覆盖可以回答，但不能说成全校结论。余量不能证明能否连订或不可用的原因。"""
 
 _EXTERNAL = """
-外部资料 工具名以 mcp_ 开头的记录来自第三方服务，按 data 原文核对标题、作者、日期、数字、编号和链接，有依据用 ok，不用 guide 或 notice。它们不能证明学校规定，也不能证明用户的个人情况。truncated 表示只取到开头，没取到的部分不能当作不存在。"""
+external_tools 是本轮可用的工具名，prepare_external_ 开头的是连接入口。旧回复不能证明当前缺少工具。
+用户委托实际检索，有匹配工具或连接入口却未尝试，草稿否认能力或只让用户自查，用 missing_external。询问检索方法、一般讨论、已尝试但服务失败或无结果时不适用。
+外部资料 工具名以 mcp_ 开头的记录来自第三方服务，按 data 原文核对标题、作者、日期、数字、编号和链接，有依据用 ok，不用 guide 或 notice。它们不能证明学校规定，也不能证明用户的个人情况。truncated 表示只取到开头，没取到的部分不能当作不存在。
+答复末尾的附带建议也要核对。仅由历史助手声称的学校服务、授权或访问条件，若当作已确认事实，用 conflict 标出原句供删改。"""
 
 _DIRECT = """
 本轮没有调用工具。基于上文的解释、比较或计算可以通过。需要重新查询才能回答的实时状态、新日期或新对象用 incomplete。声称已预约、已保存、已恢复都没有依据。"""
@@ -74,7 +77,7 @@ def review_instruction(
     ):
         if enabled:
             parts.append(text)
-    return "\n".join(parts) + "\n" + review_contract()
+    return "\n".join(parts) + "\n" + review_contract(external=external)
 
 
 # 不清楚证据类型时使用全部规则。

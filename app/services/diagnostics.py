@@ -8,6 +8,8 @@ def trace_line(event: Event):
     match event.kind:
         case Kind.THINKING:
             return f"[Agent Loop] 第 {event.text} 次模型请求"
+        case Kind.TOOL_CATALOG:
+            return f"[MCP] 本次提供给模型的工具 · {event.text}"
         case Kind.TOOL_STARTED:
             return f"[Tool Call] {event.tool}"
         case Kind.TOOL_FINISHED:

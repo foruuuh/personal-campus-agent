@@ -33,8 +33,6 @@ def main():
                 stream.reconfigure(encoding="utf-8")
     try:
         with open_service() as service:
-            if not args.local:
-                service.mcp.start()
             session = service.session(MAIN, personal_mode=not args.confirm_reads)
             chat_loop(session, args)
     except (StorageError, OSError):
@@ -135,6 +133,8 @@ def chat_loop(session, args):
                 archive=False,
                 task_cards=False,
                 live_services=False,
+                # 终端只在普通问答注册已启用的外部工具，不开启校园在线服务。
+                allow_mcp=not args.local,
             )
         except ValueError as exc:
             print(str(exc))

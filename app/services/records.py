@@ -340,6 +340,7 @@ class SessionService:
         stream: bool = True,
         task_cards: bool = True,
         live_services: bool = True,
+        allow_mcp: bool | None = None,
         read_only: bool = False,
     ):
         from app.services.chat import ChatRun
@@ -360,5 +361,6 @@ class SessionService:
             stream=stream,
             task_cards=task_cards,
             live_services=live_services,
+            allow_mcp=allow_mcp,
             read_only=read_only,
         )

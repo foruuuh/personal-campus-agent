@@ -7,6 +7,7 @@ from app.campus.szu.query import register_notice_tool
 from app.campus.szu.schemas import DetailFetch
 from app.campus.szu.shuttle import ShuttleService, ShuttleWatch, register_shuttle_tools
 from app.campus.szu.sports.tools import register_booking_tools, register_sports_tool
+from app.core.budget import dialogue
 from app.knowledge.catalog import source_line
 from app.knowledge.tools import guide_evidence, register_knowledge_tool
 from app.mcp import EXTERNAL_GUIDE, MCPService, register_mcp_tools
@@ -134,8 +135,17 @@ def create_agent(
                 return extra
 
             # 只读请求同样可能声称查到了实时数据。写权限与核验需求相互独立。
+            # 用户重问时不能让历史里的能力说明经闲聊通道直接复现。
+            # 只决定是否核验，不推断意图，不替模型挑工具。
+            history, current = dialogue(prompt)
+            repeated = external and any(
+                row["role"] == "user" and row["content"] == current for row in history
+            )
             verify_context = (
-                state.read_only or context.follows_query or bool(context.previous_guides)
+                state.read_only
+                or context.follows_query
+                or bool(context.previous_guides)
+                or repeated
             )
             review = AnswerReview(
                 turn.tools,
@@ -154,6 +164,11 @@ def create_agent(
                     "content": prompt[0]["content"]
                     + OUTPUT_GUIDE
                     + (EXTERNAL_GUIDE if external else "")
+                    + (
+                        "\n用户再次提出了相同问题，请根据当前工具和资料重新判断。"
+                        if repeated
+                        else ""
+                    )
                     + f"一次最多调用 {MAX_CALLS_PER_ROUND} 个工具，可以分批。",
                 }
                 turn.tools.output = OutputPolicy(

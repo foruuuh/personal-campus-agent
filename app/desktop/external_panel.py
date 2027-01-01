@@ -1,15 +1,16 @@
 """外部工具侧栏。放行哪些工具由 mcp.json 决定，这里只管开关和连接状态。"""
 
+from pathlib import Path
+
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QMessageBox, QScrollArea, QVBoxLayout, QWidget
 
-from app.core.budget import BASE_DIR
 from app.desktop.dialogs import SettingSwitch
 from app.desktop.theme import ACCENT, HEADER_HEIGHT, MUTED, glyph, label
 from app.desktop.widgets import button
 
-GUIDE = BASE_DIR / "docs" / "mcp.md"
+GUIDE = Path(__file__).resolve().parents[2] / "docs" / "mcp.md"
 
 
 def _note(text):
@@ -63,7 +64,6 @@ class ExternalShelf(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent, objectName="memoryShelf")
         self.service = None
-        self.local = False
         self.rows = {}
         layout = QVBoxLayout(self)
         # 左侧留出 1px，标题栏不盖住分隔线。
@@ -116,8 +116,8 @@ class ExternalShelf(QFrame):
         self.timer.stop()
         super().hideEvent(event)
 
-    def reload(self, service, *, local=False):
-        self.service, self.local = service, local
+    def reload(self, service):
+        self.service = service
         self.rows = {}
         page = QWidget()
         items = QVBoxLayout(page)
@@ -142,10 +142,6 @@ class ExternalShelf(QFrame):
         self.scroll.setWidget(page)
         self.refresh()
 
-    def set_local(self, local):
-        self.local = local
-        self.refresh()
-
     def refresh(self):
         for link in self.service.links if self.service else ():
             self.rows[link.name].display(*self.describe(link), link.config.enabled)
@@ -153,8 +149,10 @@ class ExternalShelf(QFrame):
     def describe(self, link):
         if not link.config.enabled:
             return "未开启", "control"
-        if self.local:
+        if self.service.paused:
             return "本地模式下不使用", "control"
+        if seconds := self.service.retry_after(link.name):
+            return f"服务限流，{seconds} 秒后可重试", "warning"
         if link.state == "ready":
             return ("已连接", "success") if link.tools else ("已连接，但没有可用的功能", "warning")
         if link.state == "failed":

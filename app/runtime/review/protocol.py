@@ -54,6 +54,7 @@ class Verdict(BaseModel):
         "ok",
         "notice",
         "missing_notice",
+        "missing_external",
         "guide",
         "missing_guide",
         "action",
@@ -90,10 +91,12 @@ class Verdict(BaseModel):
             return None
 
 
-def review_contract() -> str:
+def review_contract(*, external: bool = False) -> str:
     """由同一个 Pydantic 契约生成字段清单，避免提示与实际解析器不一致。"""
     schema = Verdict.model_json_schema()
     verdicts = schema["properties"]["verdict"]["enum"]
+    if not external:
+        verdicts = [v for v in verdicts if v != "missing_external"]
     return (
         "\n只输出一个 JSON 对象，必填 verdict、operation。"
         + "verdict 只允许 "

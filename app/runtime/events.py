@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 class Kind(StrEnum):
     STARTED = "turn.started"
     THINKING = "model.started"
+    TOOL_CATALOG = "model.external_tools"
     DELTA = "message.delta"
     RESET = "message.reset"
     TOOL_STARTED = "tool.started"

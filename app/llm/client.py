@@ -20,7 +20,9 @@ from app.core.budget import (
 from app.core.config import settings
 from app.llm import transport
 from app.llm.retry import request_with_retry
+from app.mcp.tools import capability_note, external_names
 from app.memory.schemas import GlobalLiveExtraction, LiveExtraction, MemorySchema
+from app.runtime.events import Kind
 from app.runtime.loop import run_with_tools
 from app.runtime.output import Preview
 from app.runtime.review.prompts import (
@@ -319,6 +321,15 @@ def _request(messages, tool_choice, tools: ToolRegistry, on_delta=None):
             },
             *messages[1:],
         ]
+    external = (
+        external_names(s["function"]["name"] for s in schemas) if tool_choice != "none" else []
+    )
+    if external and messages[0].get("role") == "system":
+        system = messages[0]
+        messages = [
+            {**system, "content": system["content"] + capability_note(external)},
+            *messages[1:],
+        ]
     prepared = fit_request(
         messages, schemas, budget, executions=tools.executions, evidence=tools.evidence
     )
@@ -332,6 +343,8 @@ def _request(messages, tool_choice, tools: ToolRegistry, on_delta=None):
     }
     if schemas:
         options.update(tools=schemas, tool_choice=tool_choice)
+    if external:
+        tools.emit(Kind.TOOL_CATALOG, text="、".join(external))
 
     deadline = monotonic() + transport.REQUEST_SECONDS
 

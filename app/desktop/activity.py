@@ -15,8 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.desktop.theme import COLORS, DANGER, INK, MUTED, glyph, icon, label, tip_text
-from app.mcp.tools import server_of
-from app.services.contracts import GuidePreview, ShuttlePreview, SportsPreview, TaskPreview
+from app.services.contracts import GuidePreview, ShuttlePreview, SportsPreview, TaskPreview, server_of
 
 NAMES = {
     "search_campus_guides": "检索深大办事指南",
@@ -64,6 +63,8 @@ def tool_title(name: str) -> str:
     """样例里的外部工具有固定说法，其他由配置决定，只说明在用哪个服务。"""
     if name in NAMES:
         return NAMES[name]
+    if name.startswith("prepare_external_"):
+        return f"连接外部服务 {name.removeprefix('prepare_external_')}"
     if server := server_of(name):
         return f"查询外部服务 {server}"
     return "调用工具"
@@ -71,6 +72,7 @@ def tool_title(name: str) -> str:
 
 OK = {
     "ok",
+    "ready",
     "empty",
     "saved",
     "watching",

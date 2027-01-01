@@ -37,6 +37,7 @@ from app.runtime.events import (
     TaskPreview,
 )
 from app.knowledge.catalog import linked_guides
+from app.mcp.tools import server_of
 from app.memory.receipts import LABELS
 from app.memory.store import CORE_LIMIT, Options
 from app.tools.tasks import TaskReview
@@ -82,6 +83,7 @@ __all__ = [
     "STYLES",
     "display",
     "linked_guides",
+    "server_of",
     "SharePolicy",
     "StaleClaim",
     "EDUCATION_LABELS",

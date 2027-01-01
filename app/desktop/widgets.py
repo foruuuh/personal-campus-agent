@@ -43,15 +43,7 @@ from app.desktop.overview import Welcome
 from app.desktop.activity import LiveActivity, fade, reply_time
 from app.desktop.cards import ReceiptCard, result_cards, TaskToggle
 from app.desktop.choices import Followups
-from app.desktop.drafts import (
-    close_gaps,
-    fence_language,
-    keep_breaks,
-    mark_fences,
-    polish,
-    segments,
-    tidy,
-)
+from app.desktop.drafts import close_gaps, keep_breaks, polish, segments, tidy
 from app.desktop.formula import DISPLAY, OBJECT, SOURCE, FormulaObject
 from app.desktop.reply_blocks import NoticeCard, display_markdown, draft_table, task_view
 from app.services.contracts import GuidePreview, Result, SportsPreview
@@ -276,8 +268,9 @@ class RichAnswer(TextBrowser):
         self.links = []
         text, formulas = polish(text)
         visible, marker = display_markdown(close_gaps(text))
+        fence_languages = {}
         self.document().setMarkdown(
-            mark_fences(keep_breaks(visible)),
+            keep_breaks(visible, fence_languages=fence_languages),
             QTextDocument.MarkdownFeature.MarkdownDialectGitHub
             | QTextDocument.MarkdownFeature.MarkdownNoHTML,
         )
@@ -312,19 +305,22 @@ class RichAnswer(TextBrowser):
             and first.endswith("**")
             and first.count("**") == 2
         )
-        previous = fence = None
+        previous = None
         depth = 0
-        same = True
         after_heading = False
         while block.isValid():
             cursor.setPosition(block.position())
             fmt = block.blockFormat()
             code = fmt.hasProperty(QTextFormat.Property.BlockCodeFence)
+            fence = fmt.stringProperty(QTextFormat.Property.BlockCodeLanguage) if code else None
+            if fence in fence_languages:
+                fmt.setProperty(QTextFormat.Property.BlockCodeLanguage, fence_languages[fence])
             quote = fmt.intProperty(QTextFormat.Property.BlockQuoteLevel)
             rule = fmt.hasProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth)
             formula = block.blockNumber() in displayed
             table = cursor.currentTable()
             panel = "code" if code else "quote" if quote else None
+            section = (panel, fence) if panel else None
             fmt.setLineHeight(
                 122 if code else self.line_height,
                 QTextBlockFormat.LineHeightTypes.ProportionalHeight.value,
@@ -340,9 +336,7 @@ class RichAnswer(TextBrowser):
             depth, after_heading = level, bool(heading)
             if panel:
                 # 只记录块边界。窗口变宽或改变主题时按排版后的实际位置重画。
-                language = fmt.stringProperty(QTextFormat.Property.BlockCodeLanguage)
-                same, fence = language == fence, language
-                if previous == panel and same:
+                if previous == section:
                     kind, start, _ = self.panels[-1]
                     self.panels[-1] = kind, start, block
                     gap = 0 if code else 5
@@ -352,7 +346,7 @@ class RichAnswer(TextBrowser):
                 fmt.setLeftMargin(14 * max(1, quote))
                 fmt.setRightMargin(12)
                 fmt.setNonBreakableLines(False)
-            if previous and (previous != panel or not same):
+            if previous and previous != section:
                 gap += 9
             if rule:
                 fmt.clearProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth)
@@ -394,7 +388,7 @@ class RichAnswer(TextBrowser):
                     elif span.charFormat().fontFixedPitch():
                         self.inline_code.append((span.position(), span.length()))
                     fragment += 1
-            previous = panel
+            previous = section
             block = block.next()
         # 圆点和勾选框自己画，大小、间距和颜色才能与待办页一致。
         for kind, item in self.marks:
@@ -579,8 +573,7 @@ class RichAnswer(TextBrowser):
         width = self.viewport().width()
         painter.setBrush(QColor(COLORS["subtle"]))
         painter.drawRoundedRect(QRectF(0, top, width, bottom - top), 10, 10)
-        name = first.blockFormat().stringProperty(QTextFormat.Property.BlockCodeLanguage)
-        name = fence_language(name)
+        name = first.blockFormat().stringProperty(QTextFormat.Property.BlockCodeLanguage).strip()
         name = _LANGUAGES.get(name.lower(), name[:20].capitalize())
         font = self.font()
         font.setPixelSize(12)

@@ -290,7 +290,7 @@ ACCENT = COLORS["accent"]
 MUTED = COLORS["muted"]
 DANGER = COLORS["danger"]
 HEADER_HEIGHT = 64
-CHAT_FONT_PX = 15
+CHAT_FONT_PX = 14
 
 
 def shortcut(key: str) -> str:

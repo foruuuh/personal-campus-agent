@@ -660,7 +660,7 @@ class Window(QWidget):
         if self.shelf is self.external_shelf:
             self.close_shelves()
             return
-        self.external_shelf.reload(self.service.mcp, local=self.local)
+        self.external_shelf.reload(self.service.mcp)
         self.open_shelf(self.external_shelf)
 
     def refresh_external(self):
@@ -1002,7 +1002,7 @@ class Window(QWidget):
                 continue
             if hasattr(item, "mark") and item.mark.isChecked():
                 title, symbol = item.text, "bookmark-fill"
-            elif hasattr(item, "question") and not hasattr(item, "sender"):
+            elif hasattr(item, "question") and not isinstance(item, ReplyRow):
                 title, symbol = item.question, "chat-circle"
             else:
                 continue
@@ -1758,7 +1758,7 @@ class Window(QWidget):
         self.local = local
         self.service.notices.allow_model(not self.local)
         self.service.mcp.allow(not self.local)
-        self.external_shelf.set_local(self.local)
+        self.external_shelf.refresh()
         self.briefing.start()
         if self.local or not self.extract:
             self.organizer.learning.cancel()
@@ -1896,9 +1896,10 @@ class Window(QWidget):
                 self.receive(event.text)
             case Kind.TOOL_STARTED | Kind.TOOL_PROGRESS:
                 self.page.progress(event)
-                # 一旦进入工具，停止生成无法撤回已提交的操作。
-                self.stop.hide()
-                self.send.show()
+                # 等待外部连接时可以停止，已提交的操作无法用停止生成撤回。
+                self.stop.setVisible(event.can_stop)
+                self.stop.setEnabled(event.can_stop)
+                self.send.setVisible(not event.can_stop)
                 self.status.setText("正在使用工具…")
                 self.status.setVisible(self.page.activity is None)
             case Kind.TOOL_FINISHED:

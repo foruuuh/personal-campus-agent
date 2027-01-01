@@ -71,6 +71,10 @@ class Tool:
     nullable: bool = False
     # 外部服务自带参数声明时原样使用，不从 args_model 生成。
     parameters: dict | None = None
+    # 工具可能在一轮中途被用户关闭。声明和缓存均须遵守当前授权。
+    available: Callable[[], bool] | None = None
+    # 仅允许主动检查取消信号且没有写入行为的工具使用。
+    can_stop: bool = False
 
     def schema(self) -> dict:
         return {
@@ -170,7 +174,12 @@ class ToolRegistry:
         tool.preview_batch(args)
 
     def is_available(self, name: str) -> bool:
-        return name in self._tools and self.permissions.visible(name)
+        tool = self._tools.get(name)
+        return (
+            tool is not None
+            and self.permissions.visible(name)
+            and (tool.available is None or bool(tool.available()))
+        )
 
     def schemas(self) -> list[dict]:
         return [tool.schema() for tool in self._tools.values() if self.is_available(tool.name)]
@@ -203,6 +212,9 @@ class ToolRegistry:
 
     def _record(self, name, arguments, call_id, cached=None):
         """直接执行和模型调度共用事件与回执，不向客户端复制敏感参数。"""
+        tool = self._tools.get(name)
+        if cached is not None and tool and tool.available and not tool.available():
+            cached = None
         # 模型可在两次请求中复用 call_id，业务操作编号始终由本机分配。
         self.operation_id = (
             uuid4().hex if call_id and self.changes_state(name) and cached is None else ""
@@ -210,7 +222,8 @@ class ToolRegistry:
         info = dict(
             tool=name, call_id=call_id, cached=cached is not None, operation_id=self.operation_id
         )
-        self.emit(Kind.TOOL_STARTED, **info)
+        can_stop = bool(tool and tool.can_stop and not tool.changes_state and not self.run.change_attempted)
+        self.emit(Kind.TOOL_STARTED, **info, can_stop=can_stop)
         status = "error"
         try:
             result = cached if cached is not None else self._execute(name, arguments)
@@ -247,6 +260,10 @@ class ToolRegistry:
             return ToolResult.from_payload({"status": "cancelled"})
         if blocked := self.permissions.blocked(name):
             return ToolResult.from_payload({"status": blocked})
+        if tool.available and not tool.available():
+            return ToolResult.from_payload(
+                {"status": "unavailable", "reason": "工具已关闭或连接已变更，未发出请求"}
+            )
         if tool.changes_state:
             self.run.change_attempted = True
 

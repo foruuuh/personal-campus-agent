@@ -15,7 +15,7 @@ from app.knowledge.evidence import (
     extractive_answer,
     has_only_guides,
 )
-from app.mcp.tools import PREFIX
+from app.mcp.tools import PREFIX, external_names
 from app.runtime.events import GuidePreview, Kind
 from app.runtime.output import ApprovedBody, Revision
 from app.runtime.presentation import DisplayOptions
@@ -261,6 +261,9 @@ class AnswerReview:
         }
         if self.now:
             payload["campus_time"] = self.now.isoformat(timespec="minutes")
+        external = sorted(external_names(self.tools.names(keep="")))
+        if external:
+            payload["external_tools"] = external
         local = bool(self.tools.run.receipts)
         # 只有本轮实际执行的成功快照可生成界面，跨轮补证只用于引文核实。
         options = DisplayOptions(self.tools.executions)
@@ -283,7 +286,7 @@ class AnswerReview:
                 for e in records
             ),
             venues=bool(overview),
-            external=any(e.name.startswith(PREFIX) for e in records),
+            external=bool(external) or any(e.name.startswith(PREFIX) for e in records),
             receipts=local,
             display=bool(options.allowed),
         )
@@ -308,6 +311,14 @@ class AnswerReview:
         logger.info("[Review] %s", response.verdict)
         records = self.tools.evidence.cite(records, response.citations)
         issue = response.verdict
+        if issue == "missing_external":
+            # 复核只标明遗漏，不接收它生成的工具调用或参数。
+            return Revision(
+                "上一稿遗漏了与用户委托匹配的外部能力。请按当前清单自主选择工具并依据实际返回作答。"
+                if external
+                else "",
+                "本轮没有取得可核实的外部检索结果。",
+            )
         if issue == "action" and local:
             # 拒绝本身就是终态。只认与回执绑定的确认记录，不能用另一项操作的拒绝消除核验。
             declined = {

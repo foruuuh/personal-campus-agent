@@ -67,6 +67,7 @@ class ChatRun:
         stream=True,
         task_cards=True,
         live_services=True,
+        allow_mcp=None,
         read_only=False,
     ):
         self._session = session
@@ -81,6 +82,8 @@ class ChatRun:
         self._stream = stream
         self._task_cards = task_cards
         self._live_services = live_services
+        # 保留离线客户端的默认行为，终端可单独允许外部工具。
+        self._allow_mcp = live_services if allow_mcp is None else allow_mcp
         self._cancelled = StopFlag()
         self._lock = Condition()
         self._waiting = None
@@ -222,7 +225,7 @@ class ChatRun:
             else None,
             shuttle=self._app.shuttle.routes,
             shuttle_watch=self._app.shuttle.watch if features else None,
-            mcp=None if memory.temporary else self._app.mcp,
+            mcp=self._app.mcp if self._allow_mcp and not memory.temporary else None,
         )
         answer = agent.chat(self._question)
         self.state.complete()
